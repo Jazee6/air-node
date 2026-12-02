@@ -1,0 +1,107 @@
+# AirNode
+
+AirNode 是部署在 Cloudflare 上的开源控制面，由一名管理员集中管理多台 VPS 上的 Xray，为小团队的用户提供订阅与流量配额。
+
+## 角色
+
+**管理员 (Admin)**:
+部署并运营一个 AirNode 实例的人，管理节点、用户与配额。
+_Avoid_: 站长、Owner、运营者
+
+**用户 (User)**:
+使用订阅连接节点的团队成员，拥有自己的流量配额与到期时间。
+_Avoid_: 客户、会员、Account、Client
+
+**用户状态 (User Status)**:
+由禁用标记、已用流量、流量配额与到期时间推导出的用户当前状态，取值为 启用 / 超额 / 到期 / 禁用 之一；它从不被单独存储。
+_Avoid_: 停用、冻结、封禁
+
+**禁用 (Disabled)**:
+管理员手动关闭某个用户的状态，优先于其他所有状态，只能由管理员解除。
+_Avoid_: 封禁、Ban、停用
+
+**超额 (Over Quota)**:
+用户在当前重置周期内的已用流量达到流量配额时的状态，在配额提高或周期重置时自动解除。
+_Avoid_: 停用、流量用尽
+
+**到期 (Expired)**:
+当前时刻已超过用户到期时间时的状态，在续期后自动解除。
+_Avoid_: 过期、失效
+
+**代理凭据 (Proxy Credential)**:
+用户在所有入站上共用的身份秘密（VLESS 的 UUID、Hysteria2 的密码），总是与订阅令牌一起轮换。
+_Avoid_: UUID、密码、Key
+
+## 基础设施
+
+**控制面 (Control Plane)**:
+运行在 Cloudflare 上的 AirNode 本体，是用户、节点与配额的唯一事实来源。
+_Avoid_: 面板、后台、Master
+
+**节点 (Node)**:
+一台被 AirNode 管理、运行着 Agent 与 Xray 的 VPS。
+_Avoid_: 服务器、Server、VPS、机器
+
+**接入令牌 (Enrollment Token)**:
+管理员创建节点时生成的一次性秘密，Agent 用它完成首次登记后即失效。
+_Avoid_: 安装令牌、Join Key、Node Secret
+
+**节点调优 (Node Tuning)**:
+AirNode 对节点操作系统施加的一组预定义优化（网络栈、防火墙、Swap 与资源上限、时间同步），可随时重新应用与还原。
+_Avoid_: VPS 优化、系统优化、加速
+
+**路由策略 (Routing Policy)**:
+所有节点共用的、决定哪些目的地址不得经由代理访问的全局规则（如内网地址、BT）。
+_Avoid_: Routing Rules、ACL、黑名单
+
+**节点组 (Node Group)**:
+节点的命名集合，是向用户授予节点使用权的唯一单位。
+_Avoid_: 分组、线路、Tag、Plan
+
+**入站 (Inbound)**:
+节点上一个对外提供服务的协议端点（例如某端口上的 VLESS-Reality 或 Hysteria2），归属于唯一一个节点。
+_Avoid_: 线路、Listener、服务、Proxy
+
+**Agent**:
+运行在节点上的 AirNode 进程，代表控制面驱动该节点上的 Xray。
+_Avoid_: 客户端、Daemon、Slave
+
+## 流量
+
+**流量配额 (Quota)**:
+一个用户在一个重置周期内允许消耗的计费流量上限。
+_Avoid_: 套餐、额度、Limit
+
+**重置周期 (Reset Cycle)**:
+用户已用流量清零的时间规律，例如每月 1 日或每 30 天。
+_Avoid_: 账期、Billing Cycle
+
+**到期时间 (Expiry)**:
+用户可使用服务的截止时刻，与流量配额相互独立。
+_Avoid_: 有效期、过期日
+
+**流量倍率 (Traffic Multiplier)**:
+节点上的实际流量折算为计费流量时乘以的系数。
+_Avoid_: 费率、Rate
+
+**已用流量 (Usage)**:
+用户在当前重置周期内、经流量倍率折算后的计费流量之和。
+_Avoid_: 用量、消耗、Traffic
+
+## 订阅
+
+**订阅 (Subscription)**:
+用户导入客户端、用于获取其可用节点连接信息的一个 URL。
+_Avoid_: 订阅链接、Sub、配置链接
+
+**订阅令牌 (Subscription Token)**:
+嵌在订阅中、标识用户身份的不可猜测的秘密，是用户访问订阅与用户门户的唯一凭据，可被管理员重置。
+_Avoid_: Key、UUID、密码
+
+**订阅模板 (Subscription Template)**:
+某一客户端格式的完整配置骨架（含分流规则），AirNode 向其中注入用户可用的入站后生成订阅内容。
+_Avoid_: 规则模板、Profile、配置模板
+
+**用户门户 (User Portal)**:
+用户凭订阅令牌打开的只读页面，展示自己的已用流量、到期时间与订阅。
+_Avoid_: 用户中心、前台、Dashboard
