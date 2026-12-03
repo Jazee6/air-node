@@ -1,0 +1,31 @@
+{
+  "name": "airnode",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd apps/control-plane dev",
+    "build": "bun run --cwd apps/control-plane build",
+    "deploy": "bun run build && bun run --cwd apps/control-plane deploy",
+    "db:generate": "bun run --cwd apps/control-plane db:generate",
+    "db:migrate:local": "bun run --cwd apps/control-plane db:migrate:local",
+    "cf-typegen": "wrangler types apps/control-plane/worker-configuration.d.ts --env-file .dev.vars.example",
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun run --filter '*' test"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SETUP_TOKEN": {
+        "description": "Initialization token required on first visit to `/setup`. Generate one with `openssl rand -hex 32` and keep it private."
+      }
+    }
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.170.0"
+  }
+}

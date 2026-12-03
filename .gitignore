@@ -3,3 +3,10 @@
 /docs/*
 !/docs/adr/
 !/docs/agents/
+
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+*.tsbuildinfo
+apps/control-plane/src/web/paraglide/
