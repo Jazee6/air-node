@@ -45,12 +45,12 @@ type RealitySecurity struct {
 }
 
 type Inbound struct {
-	Tag            string          `json:"tag"`
-	Protocol       string          `json:"protocol"`
-	Port           int             `json:"port"`
-	Transport      Transport       `json:"transport"`
-	Security       RealitySecurity `json:"security"`
-	Flow           string          `json:"flow"`
+	Tag       string          `json:"tag"`
+	Protocol  string          `json:"protocol"`
+	Port      int             `json:"port"`
+	Transport Transport       `json:"transport"`
+	Security  RealitySecurity `json:"security"`
+	Flow      string          `json:"flow"`
 }
 
 type User struct {
