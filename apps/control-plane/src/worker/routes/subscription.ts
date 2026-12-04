@@ -1,9 +1,4 @@
-import {
-  CONTENT_TYPES,
-  FILE_EXTENSIONS,
-  detectFormat,
-  renderSubscription,
-} from "@airnode/domain";
+import { CONTENT_TYPES, FILE_EXTENSIONS, detectFormat, isBrowserRequest, renderSubscription } from "@airnode/domain";
 import { Hono } from "hono";
 import { readTemplates, subscriptionProxies, userByToken, userProxies, userView } from "../subscription.ts";
 import type { AppEnv } from "../types.ts";
@@ -15,7 +10,14 @@ const UPDATE_INTERVAL_HOURS = 12;
 export const subscriptionRoutes = new Hono<AppEnv>().get("/:token", async (c) => {
   const user = await userByToken(c.env.DB, c.req.param("token"));
   if (!user) return c.text("Not Found", 404);
-  const format = detectFormat(c.req.query("format"), c.req.header("user-agent"));
+  const query = c.req.query("format");
+  const userAgent = c.req.header("user-agent");
+  // 浏览器直接打开订阅地址时跳到用户门户
+  if (isBrowserRequest(query, userAgent, c.req.header("accept"))) {
+    c.header("cache-control", "no-store");
+    return c.redirect(`/u/${user.subscriptionToken}`, 302);
+  }
+  const format = detectFormat(query, userAgent);
   const [view, proxies, templates] = await Promise.all([
     userView(c.env.DB, user),
     userProxies(c.env.DB, user),

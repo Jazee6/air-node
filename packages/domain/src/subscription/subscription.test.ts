@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { CAPABILITIES, USER_AGENT_RULES, detectFormat, supports } from "./formats.ts";
+import { CAPABILITIES, USER_AGENT_RULES, detectFormat, isBrowserRequest, supports } from "./formats.ts";
 import {
   type SubscriptionProxy,
   filterForFormat,
@@ -25,6 +25,23 @@ const proxy = (name: string, extra: Partial<SubscriptionProxy> = {}): Subscripti
   },
   requires: ["vless-reality"],
   ...extra,
+});
+
+describe("isBrowserRequest", () => {
+  const html = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+  const safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15";
+
+  it("浏览器打开订阅地址", () => {
+    expect(isBrowserRequest(null, safari, html)).toBe(true);
+    expect(isBrowserRequest("bogus", safari, html)).toBe(true);
+  });
+
+  it("指定格式、已知客户端或不接受 HTML 时不算浏览器", () => {
+    expect(isBrowserRequest("links", safari, html)).toBe(false);
+    expect(isBrowserRequest(null, "clash-verge/v2.4.2", html)).toBe(false);
+    expect(isBrowserRequest(null, "v2rayN/7.0", "*/*")).toBe(false);
+    expect(isBrowserRequest(null, "Shadowrocket/2.2", null)).toBe(false);
+  });
 });
 
 describe("detectFormat", () => {

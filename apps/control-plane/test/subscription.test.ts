@@ -1,5 +1,7 @@
+import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { app } from "../src/worker/app.ts";
 import { connectedNode } from "./agent-helpers.ts";
 import { call, setupAdmin } from "./helpers.ts";
 
@@ -32,11 +34,14 @@ describe("订阅与用户门户", () => {
       cookie,
       body: { name: "Reality", port: 443, target: "www.example.com:443", serverNames: ["www.example.com"] },
     });
-    groupId = ((await (
-      await call("/api/admin/node-groups", { method: "POST", cookie, body: { name: "All", nodeIds: [agent.nodeId] } })
-    ).json()) as any).id;
-    userId = ((await (await call("/api/admin/users", { method: "POST", cookie, body: userBody([groupId]) })).json()) as any)
-      .id;
+    groupId = (
+      (await (
+        await call("/api/admin/node-groups", { method: "POST", cookie, body: { name: "All", nodeIds: [agent.nodeId] } })
+      ).json()) as any
+    ).id;
+    userId = (
+      (await (await call("/api/admin/users", { method: "POST", cookie, body: userBody([groupId]) })).json()) as any
+    ).id;
     token = ((await (await call(`/api/admin/users/${userId}`, { cookie })).json()) as any).subscriptionToken;
   });
 
@@ -55,6 +60,21 @@ describe("订阅与用户门户", () => {
     const [link] = decodeLinks(await res.text());
     expect(link).toMatch(/^vless:\/\/[0-9a-f-]{36}@203\.0\.113\.10:443\?/);
     expect(link).toContain("#Tokyo%20Reality");
+  });
+
+  it("浏览器打开订阅地址时跳转到用户门户", async () => {
+    // 测试环境的资源路由会把导航请求（Accept: text/html）交给静态资源，绕过 run_worker_first；
+    // 这里直接调用 Worker 的 Hono 应用
+    const accept = "text/html,application/xhtml+xml,*/*;q=0.8";
+    const get = (path: string) =>
+      app.request(path, { headers: { accept, "user-agent": "Mozilla/5.0 Safari/605.1.15" } }, env);
+    const browser = await get(`/s/${token}`);
+    expect(browser.status).toBe(302);
+    expect(browser.headers.get("location")).toBe(`/u/${token}`);
+    // 显式指定格式时仍返回订阅内容
+    expect((await get(`/s/${token}?format=links`)).status).toBe(200);
+    // 未知令牌不跳转
+    expect((await get("/s/AAAAAAAAAAAAAAAAAAAAAA")).status).toBe(404);
   });
 
   it("按 User-Agent 与 ?format= 选择格式", async () => {
@@ -83,7 +103,8 @@ describe("订阅与用户门户", () => {
 
     const custom = "mode: global\nproxy-groups:\n  - name: G\n    type: select\n    include-all-proxies: true\n";
     expect(
-      (await call("/api/admin/subscription-templates/mihomo", { method: "PUT", cookie, body: { body: custom } })).status,
+      (await call("/api/admin/subscription-templates/mihomo", { method: "PUT", cookie, body: { body: custom } }))
+        .status,
     ).toBe(200);
     const doc = parse(await (await call(`/s/${token}?format=mihomo`)).text()) as any;
     expect(doc.mode).toBe("global");
@@ -104,7 +125,11 @@ describe("订阅与用户门户", () => {
     expect(doc.proxies[0].server).toBe("127.0.0.1");
 
     const expire = Date.now() - 1000;
-    await call(`/api/admin/users/${userId}`, { method: "PUT", cookie, body: userBody([groupId], { expiresAt: expire }) });
+    await call(`/api/admin/users/${userId}`, {
+      method: "PUT",
+      cookie,
+      body: userBody([groupId], { expiresAt: expire }),
+    });
     const res = await call(`/s/${token}`);
     expect(decodeLinks(await res.text())[0]).toContain(encodeURIComponent("⚠️ 已到期"));
     expect(res.headers.get("subscription-userinfo")).toContain(`expire=${Math.floor(expire / 1000)}`);
@@ -120,7 +145,9 @@ describe("订阅与用户门户", () => {
   });
 
   it("重置令牌后旧订阅地址立即失效", async () => {
-    const res = (await (await call(`/api/admin/users/${userId}/reset-token`, { method: "POST", cookie })).json()) as any;
+    const res = (await (
+      await call(`/api/admin/users/${userId}/reset-token`, { method: "POST", cookie })
+    ).json()) as any;
     expect((await call(`/s/${token}`)).status).toBe(404);
     expect((await call(`/api/portal/${token}`)).status).toBe(404);
     expect((await call(`/s/${res.subscriptionToken}`)).status).toBe(200);

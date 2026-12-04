@@ -18,11 +18,29 @@ export function isSubscriptionFormat(value: string): value is SubscriptionFormat
 }
 
 /** 先看 ?format=，再看 User-Agent，其余返回 Base64 分享链接 */
-export function detectFormat(query: string | null | undefined, userAgent: string | null | undefined): SubscriptionFormat {
+export function detectFormat(
+  query: string | null | undefined,
+  userAgent: string | null | undefined,
+): SubscriptionFormat {
   if (query && isSubscriptionFormat(query)) return query;
   const ua = userAgent ?? "";
   for (const [pattern, format] of USER_AGENT_RULES) if (pattern.test(ua)) return format;
   return "links";
+}
+
+/**
+ * 浏览器直接打开订阅地址：没有指定格式、User-Agent 不是已知客户端、且 Accept 含 text/html。
+ * 此时应跳转到用户门户，而不是下载一份 Base64 文本。代理客户端拉取订阅一般不发 text/html。
+ */
+export function isBrowserRequest(
+  query: string | null | undefined,
+  userAgent: string | null | undefined,
+  accept: string | null | undefined,
+): boolean {
+  if (query && isSubscriptionFormat(query)) return false;
+  const ua = userAgent ?? "";
+  if (USER_AGENT_RULES.some(([pattern]) => pattern.test(ua))) return false;
+  return /\btext\/html\b/i.test(accept ?? "");
 }
 
 /** 入站在订阅中需要的能力 */
