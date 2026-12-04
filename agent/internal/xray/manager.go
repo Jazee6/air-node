@@ -88,7 +88,7 @@ func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) error 
 		return nil
 	}
 
-	candidate := m.ConfigPath + ".new"
+	candidate := candidatePath(m.ConfigPath)
 	if err := identity.WriteFileAtomic(candidate, cfg, 0o600); err != nil {
 		return err
 	}
@@ -274,4 +274,9 @@ func (r *ringBuffer) Reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.buf = nil
+}
+
+// candidatePath 返回待测试配置的路径。Xray 按扩展名判断配置格式，必须保留 .json 后缀。
+func candidatePath(configPath string) string {
+	return strings.TrimSuffix(configPath, ".json") + ".next.json"
 }

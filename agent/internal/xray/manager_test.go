@@ -14,10 +14,13 @@ import (
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
-// 用 shell 脚本冒充 xray：-test 总是通过；运行时若配置里有 9999 端口就立即退出（模拟端口被占用）
+// 用 shell 脚本冒充 xray：配置文件（最后一个参数）须以 .json 结尾，与真实 Xray 按扩展名识别格式一致；
+// -test 总是通过；运行时若配置里有 9999 端口就立即退出（模拟端口被占用）
 const fakeXray = `#!/bin/sh
+for config; do :; done
+case "$config" in *.json) ;; *) echo "Failed to get format of $config"; exit 1 ;; esac
 if [ "$2" = "-test" ]; then exit 0; fi
-if grep -q '"port": 9999' "$3"; then echo "listen tcp :9999: bind: address already in use"; exit 1; fi
+if grep -q '"port": 9999' "$config"; then echo "listen tcp :9999: bind: address already in use"; exit 1; fi
 exec sleep 60
 `
 
