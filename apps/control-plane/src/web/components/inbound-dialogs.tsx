@@ -28,7 +28,10 @@ const inboundSchema = () =>
     serverNames: v.pipe(
       v.string(),
       v.trim(),
-      v.check((s) => splitNames(s).length > 0 && splitNames(s).every((n) => /^[A-Za-z0-9.-]+$/.test(n)), m.inbound_server_names_invalid()),
+      v.check(
+        (s) => splitNames(s).length > 0 && splitNames(s).every((n) => /^[A-Za-z0-9.-]+$/.test(n)),
+        m.inbound_server_names_invalid(),
+      ),
     ),
   });
 
@@ -53,6 +56,19 @@ export function InboundDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  return (
+    <ResponsiveDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={inbound ? m.inbound_edit() : m.inbound_add()}
+      description={m.inbound_protocol_reality()}
+    >
+      <InboundForm nodeId={nodeId} inbound={inbound} onDone={() => onOpenChange(false)} />
+    </ResponsiveDialog>
+  );
+}
+
+function InboundForm({ nodeId, inbound, onDone }: { nodeId: string; inbound?: InboundItem; onDone: () => void }) {
   const queryClient = useQueryClient();
   const form = useForm({
     defaultValues: {
@@ -77,8 +93,7 @@ export function InboundDialog({
         }
         await queryClient.invalidateQueries({ queryKey: ["admin", "nodes"] });
         toast.add({ type: "success", title: m.saved() });
-        formApi.reset();
-        onOpenChange(false);
+        onDone();
       } catch (error) {
         if (error instanceof ApiError && (error.code === "port_conflict" || error.code === "port_reserved")) {
           const message = error.code === "port_reserved" ? m.inbound_port_reserved() : m.inbound_port_conflict();
@@ -117,34 +132,27 @@ export function InboundDialog({
   );
 
   return (
-    <ResponsiveDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={inbound ? m.inbound_edit() : m.inbound_add()}
-      description={m.inbound_protocol_reality()}
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
     >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void form.handleSubmit();
-        }}
-      >
-        <FieldGroup>
-          {text("name", m.name())}
-          {text("port", m.inbound_port(), { inputMode: "numeric" })}
-          {text("target", m.inbound_target(), { placeholder: "www.example.com:443" })}
-          {text("serverNames", m.inbound_server_names(), { placeholder: "www.example.com" })}
-          <form.Subscribe selector={(s) => s.isSubmitting}>
-            {(submitting) => (
-              <Button type="submit" className="w-fit" disabled={submitting}>
-                {submitting && <Spinner />}
-                {m.save()}
-              </Button>
-            )}
-          </form.Subscribe>
-        </FieldGroup>
-      </form>
-    </ResponsiveDialog>
+      <FieldGroup>
+        {text("name", m.name())}
+        {text("port", m.inbound_port(), { inputMode: "numeric" })}
+        {text("target", m.inbound_target(), { placeholder: "www.example.com:443" })}
+        {text("serverNames", m.inbound_server_names(), { placeholder: "www.example.com" })}
+        <form.Subscribe selector={(s) => s.isSubmitting}>
+          {(submitting) => (
+            <Button type="submit" className="w-fit" disabled={submitting}>
+              {submitting && <Spinner />}
+              {m.save()}
+            </Button>
+          )}
+        </form.Subscribe>
+      </FieldGroup>
+    </form>
   );
 }
 
@@ -158,8 +166,16 @@ export function CloneInboundDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  return (
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={m.inbound_clone_title({ name: inbound.name })}>
+      <CloneInboundForm inbound={inbound} onDone={() => onOpenChange(false)} />
+    </ResponsiveDialog>
+  );
+}
+
+function CloneInboundForm({ inbound, onDone }: { inbound: InboundItem; onDone: () => void }) {
   const queryClient = useQueryClient();
-  const { data: nodes } = useQuery({ ...nodesQuery, enabled: open });
+  const { data: nodes } = useQuery(nodesQuery);
   const form = useForm({
     defaultValues: { nodeId: inbound.nodeId, port: String(inbound.port) },
     validators: {
@@ -175,7 +191,7 @@ export function CloneInboundDialog({
         );
         await queryClient.invalidateQueries({ queryKey: ["admin", "nodes"] });
         toast.add({ type: "success", title: m.inbound_cloned() });
-        onOpenChange(false);
+        onDone();
       } catch (error) {
         if (error instanceof ApiError && (error.code === "port_conflict" || error.code === "port_reserved")) {
           const message = error.code === "port_reserved" ? m.inbound_port_reserved() : m.inbound_port_conflict();
@@ -193,62 +209,64 @@ export function CloneInboundDialog({
   const items = (nodes ?? []).map((n) => ({ value: n.id, label: n.name }));
 
   return (
-    <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={m.inbound_clone_title({ name: inbound.name })}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void form.handleSubmit();
-        }}
-      >
-        <FieldGroup>
-          <form.Field name="nodeId">
-            {(field) => (
-              <Field>
-                <FieldLabel htmlFor="clone-node">{m.inbound_clone_target()}</FieldLabel>
-                <Select items={items} value={field.state.value} onValueChange={(value) => value && field.handleChange(value)}>
-                  <SelectTrigger id="clone-node" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {items.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <FieldGroup>
+        <form.Field name="nodeId">
+          {(field) => (
+            <Field>
+              <FieldLabel htmlFor="clone-node">{m.inbound_clone_target()}</FieldLabel>
+              <Select
+                items={items}
+                value={field.state.value}
+                onValueChange={(value) => value && field.handleChange(value)}
+              >
+                <SelectTrigger id="clone-node" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {items.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
+        </form.Field>
+        <form.Field name="port">
+          {(field) => {
+            const invalid = !field.state.meta.isValid;
+            return (
+              <Field data-invalid={invalid}>
+                <FieldLabel htmlFor="clone-port">{m.inbound_port()}</FieldLabel>
+                <Input
+                  id="clone-port"
+                  inputMode="numeric"
+                  value={field.state.value}
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  aria-invalid={invalid}
+                />
+                {invalid && <FieldError errors={field.state.meta.errors} />}
               </Field>
-            )}
-          </form.Field>
-          <form.Field name="port">
-            {(field) => {
-              const invalid = !field.state.meta.isValid;
-              return (
-                <Field data-invalid={invalid}>
-                  <FieldLabel htmlFor="clone-port">{m.inbound_port()}</FieldLabel>
-                  <Input
-                    id="clone-port"
-                    inputMode="numeric"
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    aria-invalid={invalid}
-                  />
-                  {invalid && <FieldError errors={field.state.meta.errors} />}
-                </Field>
-              );
-            }}
-          </form.Field>
-          <form.Subscribe selector={(s) => s.isSubmitting}>
-            {(submitting) => (
-              <Button type="submit" className="w-fit" disabled={submitting}>
-                {submitting && <Spinner />}
-                {m.inbound_clone()}
-              </Button>
-            )}
-          </form.Subscribe>
-        </FieldGroup>
-      </form>
-    </ResponsiveDialog>
+            );
+          }}
+        </form.Field>
+        <form.Subscribe selector={(s) => s.isSubmitting}>
+          {(submitting) => (
+            <Button type="submit" className="w-fit" disabled={submitting}>
+              {submitting && <Spinner />}
+              {m.inbound_clone()}
+            </Button>
+          )}
+        </form.Subscribe>
+      </FieldGroup>
+    </form>
   );
 }

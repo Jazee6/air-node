@@ -23,9 +23,7 @@ export function InstallCommand({ enrollment }: { enrollment: Enrollment }) {
       <Field>
         <FieldLabel>{m.node_install_command()}</FieldLabel>
         <CopyField value={installCommand(enrollment.token)} label={m.node_install_command()} />
-        <FieldDescription>
-          {m.node_install_hint({ expiresAt: formatDateTime(enrollment.expiresAt) })}
-        </FieldDescription>
+        <FieldDescription>{m.node_install_hint({ expiresAt: formatDateTime(enrollment.expiresAt) })}</FieldDescription>
       </Field>
       <Field>
         <FieldLabel>{m.node_uninstall_command()}</FieldLabel>
@@ -97,19 +95,15 @@ export function CreateNodeDialog({ open, onOpenChange }: { open: boolean; onOpen
   const queryClient = useQueryClient();
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
 
-  function change(next: boolean) {
-    onOpenChange(next);
-    if (!next) setEnrollment(null);
-  }
-
   return (
     <ResponsiveDialog
       open={open}
-      onOpenChange={change}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => !next && setEnrollment(null)}
       title={enrollment ? m.node_install_title() : m.node_add()}
       footer={
         enrollment && (
-          <Button variant="outline" onClick={() => change(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {m.done()}
           </Button>
         )
@@ -185,20 +179,16 @@ export function ReinstallDialog({
     onError: () => toast.add({ type: "error", title: m.error_generic() }),
   });
 
-  function change(next: boolean) {
-    onOpenChange(next);
-    if (!next) setEnrollment(null);
-  }
-
   return (
     <ResponsiveDialog
       open={open}
-      onOpenChange={change}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => !next && setEnrollment(null)}
       title={m.node_install_title()}
       description={enrollment ? undefined : m.node_reinstall_description()}
       footer={
         enrollment ? (
-          <Button variant="outline" onClick={() => change(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {m.done()}
           </Button>
         ) : (

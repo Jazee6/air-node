@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
+import { useDialog } from "@/hooks/use-dialog";
 import { api, unwrap } from "@/lib/api";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { type UserItem, nodeGroupsQuery, portalUrl, subscriptionUrl, usersQuery } from "@/lib/users";
@@ -26,7 +27,7 @@ function UsersPage() {
   const { data, isPending } = useQuery(usersQuery);
   const groups = useQuery(nodeGroupsQuery);
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<UserItem | null>(null);
+  const editing = useDialog<UserItem>();
   const groupNames = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
 
   const resetToken = useMutation({
@@ -85,7 +86,7 @@ function UsersPage() {
       cell: ({ row }) => (
         <div className="flex justify-end gap-1">
           <CopyButton value={subscriptionUrl(row.original.subscriptionToken)} label={m.user_copy_subscription()} />
-          <Button variant="ghost" size="icon-sm" aria-label={m.user_edit()} onClick={() => setEditing(row.original)}>
+          <Button variant="ghost" size="icon-sm" aria-label={m.user_edit()} onClick={() => editing.show(row.original)}>
             <PencilIcon />
           </Button>
           <ConfirmAction
@@ -147,12 +148,7 @@ function UsersPage() {
         <DataTable columns={columns} data={data} />
       )}
       <UserDialog open={creating} onOpenChange={setCreating} />
-      <UserDialog
-        key={editing?.id}
-        user={editing ?? undefined}
-        open={editing !== null}
-        onOpenChange={(open) => !open && setEditing(null)}
-      />
+      <UserDialog user={editing.target ?? undefined} open={editing.open} onOpenChange={editing.onOpenChange} />
     </div>
   );
 }

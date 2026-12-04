@@ -111,7 +111,7 @@ export function UserDialog({
 }) {
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={user ? m.user_edit() : m.user_add()}>
-      {open && <UserForm user={user} onDone={() => onOpenChange(false)} />}
+      <UserForm user={user} onDone={() => onOpenChange(false)} />
     </ResponsiveDialog>
   );
 }

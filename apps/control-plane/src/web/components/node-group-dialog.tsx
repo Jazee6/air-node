@@ -24,7 +24,7 @@ export function NodeGroupDialog({
 }) {
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={group ? m.node_group_edit() : m.node_group_add()}>
-      {open && <NodeGroupForm group={group} onDone={() => onOpenChange(false)} />}
+      <NodeGroupForm group={group} onDone={() => onOpenChange(false)} />
     </ResponsiveDialog>
   );
 }

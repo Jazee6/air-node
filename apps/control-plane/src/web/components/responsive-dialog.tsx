@@ -21,6 +21,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 export function ResponsiveDialog({
   open,
   onOpenChange,
+  onOpenChangeComplete,
   title,
   description,
   children,
@@ -28,6 +29,8 @@ export function ResponsiveDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** 打开或关闭的动画结束后调用；需要重置的状态放在这里，避免关闭动画中内容跳变 */
+  onOpenChangeComplete?: (open: boolean) => void;
   title: string;
   description?: string;
   children: ReactNode;
@@ -36,7 +39,7 @@ export function ResponsiveDialog({
   const isMobile = useIsMobile();
   if (isMobile) {
     return (
-      <Drawer open={open} onOpenChange={onOpenChange}>
+      <Drawer open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete}>
         <DrawerContent>
           <DrawerHeader>
             <DrawerTitle>{title}</DrawerTitle>
@@ -49,7 +52,7 @@ export function ResponsiveDialog({
     );
   }
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>

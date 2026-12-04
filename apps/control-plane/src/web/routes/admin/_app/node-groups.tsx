@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
+import { useDialog } from "@/hooks/use-dialog";
 import { api, unwrap } from "@/lib/api";
 import { nodesQuery } from "@/lib/nodes";
 import { type NodeGroupItem, nodeGroupsQuery } from "@/lib/users";
@@ -24,7 +25,7 @@ function NodeGroupsPage() {
   const { data, isPending } = useQuery(nodeGroupsQuery);
   const nodes = useQuery(nodesQuery);
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<NodeGroupItem | null>(null);
+  const editing = useDialog<NodeGroupItem>();
   const nodeNames = new Map((nodes.data ?? []).map((n) => [n.id, n.name]));
 
   const remove = useMutation({
@@ -37,7 +38,11 @@ function NodeGroupsPage() {
   });
 
   const columns: ColumnDef<NodeGroupItem>[] = [
-    { accessorKey: "name", header: m.name(), cell: ({ row }) => <span className="font-medium">{row.original.name}</span> },
+    {
+      accessorKey: "name",
+      header: m.name(),
+      cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+    },
     {
       id: "nodes",
       header: m.nav_nodes(),
@@ -48,7 +53,12 @@ function NodeGroupsPage() {
       id: "actions",
       cell: ({ row }) => (
         <div className="flex justify-end gap-1">
-          <Button variant="ghost" size="icon-sm" aria-label={m.node_group_edit()} onClick={() => setEditing(row.original)}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={m.node_group_edit()}
+            onClick={() => editing.show(row.original)}
+          >
             <PencilIcon />
           </Button>
           <ConfirmAction
@@ -99,12 +109,7 @@ function NodeGroupsPage() {
         <DataTable columns={columns} data={data} />
       )}
       <NodeGroupDialog open={creating} onOpenChange={setCreating} />
-      <NodeGroupDialog
-        key={editing?.id}
-        group={editing ?? undefined}
-        open={editing !== null}
-        onOpenChange={(open) => !open && setEditing(null)}
-      />
+      <NodeGroupDialog group={editing.target ?? undefined} open={editing.open} onOpenChange={editing.onOpenChange} />
     </div>
   );
 }
