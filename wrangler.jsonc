@@ -3,34 +3,35 @@
   "name": "airnode",
   "main": "apps/control-plane/src/worker/index.ts",
   "compatibility_date": "2026-11-01",
+  "preview_urls": false,
   "observability": { "enabled": true },
   "assets": {
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     // 只有这些路径先进入 Worker，其余由 Static Assets 直接响应（SPA 回退）
-    "run_worker_first": ["/api/*", "/s/*", "/agent/*", "/install.sh", "/setup"]
+    "run_worker_first": ["/api/*", "/s/*", "/agent/*", "/install.sh", "/setup"],
   },
   "d1_databases": [
     {
       "binding": "DB",
       // 不写 database_id：部署时由 wrangler / Deploy 按钮自动创建
       "database_name": "airnode",
-      "migrations_dir": "apps/control-plane/migrations"
-    }
+      "migrations_dir": "apps/control-plane/migrations",
+    },
   ],
   "durable_objects": {
-    "bindings": [{ "name": "NODE_CONNECTION", "class_name": "NodeConnection" }]
+    "bindings": [{ "name": "NODE_CONNECTION", "class_name": "NodeConnection" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NodeConnection"] }],
   "workflows": [
     {
       "name": "airnode-certificate",
       "binding": "CERTIFICATE_WORKFLOW",
-      "class_name": "CertificateWorkflow"
-    }
+      "class_name": "CertificateWorkflow",
+    },
   ],
   "triggers": {
     // 每 5 分钟：周期切换、到期与离线检查；每天：汇总、清理与证书续期
-    "crons": ["*/5 * * * *", "0 3 * * *"]
-  }
+    "crons": ["*/5 * * * *", "0 3 * * *"],
+  },
 }
