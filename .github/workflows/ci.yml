@@ -35,3 +35,66 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
       - run: go test ./...
+
+  # 用真实程序校验：Agent 渲染的服务端配置与 Xray API，以及各格式的订阅
+  clients:
+    runs-on: ubuntu-latest
+    env:
+      # 与控制面固定的 Xray 版本一致（apps/control-plane/src/worker/constants.ts）
+      XRAY_VERSION: v26.11.9
+      # 内置 sing-box 模板要求 1.12+：同时校验最低版本与最新版本
+      SING_BOX_VERSIONS: 1.12.0 1.14.7
+      MIHOMO_VERSION: v1.19.34
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: Download clients
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p bin/xray
+          curl -fsSLo xray.zip "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip"
+          unzip -q xray.zip -d bin/xray
+          for v in $SING_BOX_VERSIONS; do
+            curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${v}/sing-box-${v}-linux-amd64.tar.gz" \
+              | tar -xzO "sing-box-${v}-linux-amd64/sing-box" > "bin/sing-box-${v}"
+            chmod +x "bin/sing-box-${v}"
+          done
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz" \
+            | gunzip > bin/mihomo
+          chmod +x bin/mihomo
+      - name: Agent against real Xray
+        working-directory: agent
+        env:
+          XRAY_BIN: ${{ runner.temp }}/bin/xray/xray
+        run: go test ./internal/xray -run 'TestAPIAgainstRealXray|TestRenderedConfigPassesXrayTest' -v
+      - name: Render subscription samples
+        run: bun packages/domain/scripts/render-samples.ts "$RUNNER_TEMP/subs"
+      - name: Check subscriptions
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          for v in $SING_BOX_VERSIONS; do
+            for f in subs/*.sing-box.json; do
+              echo "::group::sing-box ${v} ${f}"
+              "bin/sing-box-${v}" check -c "$f"
+              echo "::endgroup::"
+            done
+          done
+          for f in subs/*.mihomo.yaml; do
+            echo "::group::mihomo ${f}"
+            bin/mihomo -t -d mihomo-home -f "$f"
+            echo "::endgroup::"
+          done
+          for f in subs/*.xray-*.json; do
+            echo "::group::xray ${f}"
+            bin/xray/xray run -test -c "$f"
+            echo "::endgroup::"
+          done
