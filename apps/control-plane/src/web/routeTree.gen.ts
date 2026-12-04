@@ -15,7 +15,9 @@ import { Route as AdminAppRouteImport } from './routes/admin/_app'
 import { Route as AdminLoginRouteImport } from './routes/admin/login'
 import { Route as UTokenRouteImport } from './routes/u/$token'
 import { Route as AdminAppIndexRouteImport } from './routes/admin/_app/index'
+import { Route as AdminAppNodeGroupsRouteImport } from './routes/admin/_app/node-groups'
 import { Route as AdminAppSettingsRouteImport } from './routes/admin/_app/settings'
+import { Route as AdminAppUsersRouteImport } from './routes/admin/_app/users'
 import { Route as AdminAppNodesIndexRouteImport } from './routes/admin/_app/nodes/index'
 import { Route as AdminAppNodesNodeIdRouteImport } from './routes/admin/_app/nodes/$nodeId'
 
@@ -49,9 +51,19 @@ const AdminAppIndexRoute = AdminAppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AdminAppRoute,
 } as any)
+const AdminAppNodeGroupsRoute = AdminAppNodeGroupsRouteImport.update({
+  id: '/node-groups',
+  path: '/node-groups',
+  getParentRoute: () => AdminAppRoute,
+} as any)
 const AdminAppSettingsRoute = AdminAppSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => AdminAppRoute,
+} as any)
+const AdminAppUsersRoute = AdminAppUsersRouteImport.update({
+  id: '/users',
+  path: '/users',
   getParentRoute: () => AdminAppRoute,
 } as any)
 const AdminAppNodesIndexRoute = AdminAppNodesIndexRouteImport.update({
@@ -71,7 +83,9 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AdminAppRouteWithChildren
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
+  '/admin/node-groups': typeof AdminAppNodeGroupsRoute
   '/admin/settings': typeof AdminAppSettingsRoute
+  '/admin/users': typeof AdminAppUsersRoute
   '/admin/': typeof AdminAppIndexRoute
   '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
   '/admin/nodes/': typeof AdminAppNodesIndexRoute
@@ -81,7 +95,9 @@ export interface FileRoutesByTo {
   '/setup': typeof SetupRoute
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
+  '/admin/node-groups': typeof AdminAppNodeGroupsRoute
   '/admin/settings': typeof AdminAppSettingsRoute
+  '/admin/users': typeof AdminAppUsersRoute
   '/admin': typeof AdminAppIndexRoute
   '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
   '/admin/nodes': typeof AdminAppNodesIndexRoute
@@ -93,7 +109,9 @@ export interface FileRoutesById {
   '/admin/_app': typeof AdminAppRouteWithChildren
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
+  '/admin/_app/node-groups': typeof AdminAppNodeGroupsRoute
   '/admin/_app/settings': typeof AdminAppSettingsRoute
+  '/admin/_app/users': typeof AdminAppUsersRoute
   '/admin/_app/': typeof AdminAppIndexRoute
   '/admin/_app/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
   '/admin/_app/nodes/': typeof AdminAppNodesIndexRoute
@@ -106,7 +124,9 @@ export interface FileRouteTypes {
     | '/admin'
     | '/admin/login'
     | '/u/$token'
+    | '/admin/node-groups'
     | '/admin/settings'
+    | '/admin/users'
     | '/admin/'
     | '/admin/nodes/$nodeId'
     | '/admin/nodes/'
@@ -116,7 +136,9 @@ export interface FileRouteTypes {
     | '/setup'
     | '/admin/login'
     | '/u/$token'
+    | '/admin/node-groups'
     | '/admin/settings'
+    | '/admin/users'
     | '/admin'
     | '/admin/nodes/$nodeId'
     | '/admin/nodes'
@@ -127,7 +149,9 @@ export interface FileRouteTypes {
     | '/admin/_app'
     | '/admin/login'
     | '/u/$token'
+    | '/admin/_app/node-groups'
     | '/admin/_app/settings'
+    | '/admin/_app/users'
     | '/admin/_app/'
     | '/admin/_app/nodes/$nodeId'
     | '/admin/_app/nodes/'
@@ -185,11 +209,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminAppIndexRouteImport
       parentRoute: typeof AdminAppRoute
     }
+    '/admin/_app/node-groups': {
+      id: '/admin/_app/node-groups'
+      path: '/node-groups'
+      fullPath: '/admin/node-groups'
+      preLoaderRoute: typeof AdminAppNodeGroupsRouteImport
+      parentRoute: typeof AdminAppRoute
+    }
     '/admin/_app/settings': {
       id: '/admin/_app/settings'
       path: '/settings'
       fullPath: '/admin/settings'
       preLoaderRoute: typeof AdminAppSettingsRouteImport
+      parentRoute: typeof AdminAppRoute
+    }
+    '/admin/_app/users': {
+      id: '/admin/_app/users'
+      path: '/users'
+      fullPath: '/admin/users'
+      preLoaderRoute: typeof AdminAppUsersRouteImport
       parentRoute: typeof AdminAppRoute
     }
     '/admin/_app/nodes/': {
@@ -210,14 +248,18 @@ declare module '@tanstack/react-router' {
 }
 
 interface AdminAppRouteChildren {
+  AdminAppNodeGroupsRoute: typeof AdminAppNodeGroupsRoute
   AdminAppSettingsRoute: typeof AdminAppSettingsRoute
+  AdminAppUsersRoute: typeof AdminAppUsersRoute
   AdminAppIndexRoute: typeof AdminAppIndexRoute
   AdminAppNodesNodeIdRoute: typeof AdminAppNodesNodeIdRoute
   AdminAppNodesIndexRoute: typeof AdminAppNodesIndexRoute
 }
 
 const AdminAppRouteChildren: AdminAppRouteChildren = {
+  AdminAppNodeGroupsRoute: AdminAppNodeGroupsRoute,
   AdminAppSettingsRoute: AdminAppSettingsRoute,
+  AdminAppUsersRoute: AdminAppUsersRoute,
   AdminAppIndexRoute: AdminAppIndexRoute,
   AdminAppNodesNodeIdRoute: AdminAppNodesNodeIdRoute,
   AdminAppNodesIndexRoute: AdminAppNodesIndexRoute,

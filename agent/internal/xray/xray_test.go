@@ -171,12 +171,12 @@ func TestRender(t *testing.T) {
 	}
 	in := got["inbounds"].([]any)[0].(map[string]any)
 	clients := in["settings"].(map[string]any)["clients"].([]any)
-	if len(clients) != 3 {
-		t.Fatalf("clients = %d, want 2 users + test credential", len(clients))
+	if len(clients) != 2 {
+		t.Fatalf("clients = %d, want 2 users", len(clients))
 	}
-	last := clients[2].(map[string]any)
-	if last["email"] != "test@01JDV7Q4ZB8M6N1K2P3R4S5T70" || last["flow"] != "xtls-rprx-vision" {
-		t.Errorf("test client = %v", last)
+	first := clients[0].(map[string]any)
+	if first["email"] != "01JDV7Q4ZB8M6N1K2P3R4S5T71" || first["flow"] != "xtls-rprx-vision" || first["id"] != "c1b2d3e4-0000-4000-8000-000000000001" {
+		t.Errorf("client = %v", first)
 	}
 	reality := in["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
 	if reality["target"] != "www.example.com:443" || reality["privateKey"] == "" {

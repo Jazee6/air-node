@@ -5,7 +5,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { InferResponseType } from "hono/client";
 import { PlusIcon, Trash2Icon } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import * as v from "valibot";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
@@ -35,10 +35,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ApiError, api, authStateQuery, unwrap } from "@/lib/api";
 import { describeUserAgent, formatDateTime } from "@/lib/format";
 import { routingPolicyQuery } from "@/lib/nodes";
+import { templatesQuery } from "@/lib/users";
 import { passkeyErrorMessage } from "@/lib/passkey";
 import { m } from "@/paraglide/messages.js";
 import type { RoutingPolicyInput } from "../../../../shared/routing-policy.ts";
@@ -66,6 +68,7 @@ function SettingsPage() {
     <div className="flex w-full max-w-3xl min-w-0 flex-col gap-10">
       <InstanceSection />
       <RoutingPolicySection />
+      <TemplateSection />
       <PasskeySection />
       <SessionSection />
     </div>
@@ -245,6 +248,148 @@ function RoutingPolicyForm({ initial }: { initial: RoutingPolicyInput }) {
           </form.Subscribe>
         </FieldGroup>
       </FieldSet>
+    </form>
+  );
+}
+
+// ---------------- 订阅模板 ----------------
+
+type TemplateRow = InferResponseType<(typeof api.admin)["subscription-templates"]["$get"], 200>[number];
+type TemplateFormat = TemplateRow["format"];
+
+const FORMAT_LABELS: Record<TemplateFormat, string> = { mihomo: "mihomo", "sing-box": "sing-box", xray: "Xray JSON" };
+
+function templateError(code: string): string {
+  switch (code) {
+    case "invalid_yaml":
+      return m.template_invalid_yaml();
+    case "invalid_json":
+      return m.template_invalid_json();
+    case "missing_all_placeholder":
+      return m.template_missing_all({ placeholder: "{all}" });
+    case "proxy_tag_reserved":
+      return m.template_proxy_tag_reserved();
+    default:
+      return m.template_invalid();
+  }
+}
+
+function TemplateSection() {
+  const { data, isPending } = useQuery(templatesQuery);
+  const [format, setFormat] = useState<TemplateFormat>("mihomo");
+  if (isPending || !data) return <SectionSkeleton />;
+  const row = data.find((t) => t.format === format)!;
+  return (
+    <FieldSet className="min-w-0">
+      <FieldLegend>{m.settings_templates()}</FieldLegend>
+      <FieldDescription>{m.template_description({ placeholder: "{all}" })}</FieldDescription>
+      <Select
+        items={data.map((t) => ({ value: t.format, label: FORMAT_LABELS[t.format] }))}
+        value={format}
+        onValueChange={(next) => next && setFormat(next as TemplateFormat)}
+      >
+        <SelectTrigger className="w-full sm:w-72" aria-label={m.template_format()}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {data.map((t) => (
+            <SelectItem key={t.format} value={t.format}>
+              {FORMAT_LABELS[t.format]}
+              {t.override !== null && <Badge variant="secondary">{m.template_custom()}</Badge>}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <TemplateForm key={format + (row.override ?? "")} row={row} />
+    </FieldSet>
+  );
+}
+
+function TemplateForm({ row }: { row: TemplateRow }) {
+  const queryClient = useQueryClient();
+  const restore = useMutation({
+    mutationFn: () => unwrap(api.admin["subscription-templates"][":format"].$delete({ param: { format: row.format } })),
+    onSuccess: () => {
+      toast.add({ type: "success", title: m.template_restored() });
+      return queryClient.invalidateQueries({ queryKey: templatesQuery.queryKey });
+    },
+    onError: () => toast.add({ type: "error", title: m.error_generic() }),
+  });
+  const form = useForm({
+    defaultValues: { body: row.override ?? row.builtin },
+    validators: {
+      onSubmit: v.object({ body: v.pipe(v.string(), v.nonEmpty(m.template_invalid())) }),
+    },
+    onSubmit: async ({ value, formApi }) => {
+      try {
+        await unwrap(
+          api.admin["subscription-templates"][":format"].$put({ param: { format: row.format }, json: value }),
+        );
+        toast.add({ type: "success", title: m.saved() });
+        await queryClient.invalidateQueries({ queryKey: templatesQuery.queryKey });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 400) {
+          formApi.setFieldMeta("body", (meta) => ({
+            ...meta,
+            errorMap: { ...meta.errorMap, onSubmit: [{ message: templateError(error.code) }] },
+          }));
+          return;
+        }
+        toast.add({ type: "error", title: m.error_generic() });
+      }
+    },
+  });
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <FieldGroup>
+        <form.Field name="body">
+          {(field) => {
+            const invalid = !field.state.meta.isValid;
+            return (
+              <Field data-invalid={invalid}>
+                <FieldLabel htmlFor="template-body" className="sr-only">
+                  {m.settings_templates()}
+                </FieldLabel>
+                <Textarea
+                  id="template-body"
+                  rows={16}
+                  spellCheck={false}
+                  className="max-h-[60svh] font-mono text-xs"
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  aria-invalid={invalid}
+                />
+                {invalid && <FieldError errors={field.state.meta.errors} />}
+              </Field>
+            );
+          }}
+        </form.Field>
+        <div className="flex flex-wrap gap-2">
+          <form.Subscribe selector={(s) => s.isSubmitting}>
+            {(submitting) => (
+              <Button type="submit" disabled={submitting}>
+                {submitting && <Spinner />}
+                {m.save()}
+              </Button>
+            )}
+          </form.Subscribe>
+          {row.override !== null && (
+            <ConfirmAction
+              trigger={<Button variant="outline">{m.template_restore()}</Button>}
+              title={m.template_restore_title()}
+              description={m.template_restore_description()}
+              confirmLabel={m.template_restore()}
+              onConfirm={() => restore.mutateAsync()}
+            />
+          )}
+        </div>
+      </FieldGroup>
     </form>
   );
 }

@@ -7,6 +7,7 @@ import {
   HEARTBEAT_PING,
   HEARTBEAT_PONG,
   type HelloMessage,
+  type PatchMessage,
   type StatusMessage,
 } from "@airnode/protocol";
 import { ulid } from "@airnode/domain";
@@ -15,6 +16,7 @@ import { eq } from "drizzle-orm";
 import * as v from "valibot";
 import { ONLINE_GRACE_MS } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
+import { diffUsers } from "./desired-diff.ts";
 import { buildDesiredState } from "./desired-state.ts";
 
 /** Worker 验签通过后转发给 DO 时附带的来源 IP */
@@ -155,14 +157,31 @@ export class NodeConnection extends DurableObject<Env> {
 
   // ---------------- RPC ----------------
 
-  /** 重新构建期望状态；内容变化时递增 revision 并推送给在线的 Agent */
+  /**
+   * 重新构建期望状态；内容变化时递增 revision 并推送给在线的 Agent。
+   * 只有用户变化时推送 patch（Agent 经 AlterInbound 热增删用户），否则推送全量状态。
+   */
   async push(nodeId: string): Promise<number> {
     const state = await buildDesiredState(this.env.DB, nodeId);
     const stored = await this.ctx.storage.get<Desired>("desired");
-    if (stored && JSON.stringify(stored.state) === JSON.stringify(state)) return stored.revision;
+    const ops = stored ? diffUsers(stored.state, state) : null;
+    if (stored && ops?.length === 0) return stored.revision;
     const desired = { revision: (stored?.revision ?? 0) + 1, state };
     await this.ctx.storage.put("desired", desired);
-    for (const ws of this.ctx.getWebSockets()) this.send(ws, desired);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (stored && ops) {
+        const patch: PatchMessage = {
+          type: "patch",
+          id: ulid(),
+          baseRevision: stored.revision,
+          revision: desired.revision,
+          ops,
+        };
+        ws.send(JSON.stringify(patch));
+      } else {
+        this.send(ws, desired);
+      }
+    }
     return desired.revision;
   }
 

@@ -317,3 +317,82 @@ func TestSlowApplySurvivesReconnect(t *testing.T) {
 		t.Fatal("no ack after reconnect")
 	}
 }
+
+func TestEffectiveAndNextExpiry(t *testing.T) {
+	now := time.UnixMilli(10_000)
+	past, future, far := int64(10_000), int64(10_500), int64(10_000+int64(time.Hour/time.Millisecond))
+	st := protocol.DesiredState{Users: []protocol.User{
+		{ID: "expired", ExpiresAt: &past},
+		{ID: "soon", ExpiresAt: &future},
+		{ID: "later", ExpiresAt: &far},
+		{ID: "forever"},
+	}}
+	eff := Effective(st, now)
+	if len(eff.Users) != 3 || eff.Users[0].ID != "soon" {
+		t.Fatalf("effective = %v", eff.Users)
+	}
+	if len(st.Users) != 4 {
+		t.Fatal("Effective must not modify the input")
+	}
+	if d, ok := NextExpiry(st.Users, now); !ok || d != 500*time.Millisecond {
+		t.Fatalf("next = %v %v", d, ok)
+	}
+	if d, ok := NextExpiry([]protocol.User{{ID: "later", ExpiresAt: &far}}, now); !ok || d != time.Minute {
+		t.Fatalf("next expiry must be capped: %v", d)
+	}
+	if _, ok := NextExpiry([]protocol.User{{ID: "forever"}}, now); ok {
+		t.Fatal("no expiry expected")
+	}
+}
+
+// ADR-0004：与控制面断连时，到期的用户仍会在本地被移除，已应用的 revision 不变
+func TestLocalExpiryWhileDisconnected(t *testing.T) {
+	key, _ := identity.NewKey()
+	dir := t.TempDir()
+	expires := time.Now().Add(300 * time.Millisecond).UnixMilli()
+	st := state(443)
+	st.Users = []protocol.User{{ID: "u1", Credential: "c1", ExpiresAt: &expires}, {ID: "u2", Credential: "c2"}}
+	raw, _ := json.Marshal(applied{Revision: 7, State: &st})
+	if err := os.WriteFile(dir+"/"+appliedFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	xr := &fakeXray{}
+	a := &Agent{
+		// 不可达的控制面
+		ID:       &identity.Identity{Server: "http://127.0.0.1:1", NodeID: "node1", PrivateKey: key},
+		StateDir: dir,
+		Xray:     xr,
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = a.Run(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		xr.mu.Lock()
+		n := len(xr.applied)
+		var last protocol.DesiredState
+		if n > 0 {
+			last = xr.applied[n-1]
+		}
+		xr.mu.Unlock()
+		if n >= 2 {
+			if len(last.Users) != 1 || last.Users[0].ID != "u2" {
+				t.Fatalf("users after expiry = %v", last.Users)
+			}
+			break
+		}
+		if n == 1 && len(last.Users) != 2 {
+			t.Fatalf("initial users = %v", last.Users)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired user was not removed locally")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if a.revision() != 7 {
+		t.Fatalf("revision = %d, want 7", a.revision())
+	}
+}

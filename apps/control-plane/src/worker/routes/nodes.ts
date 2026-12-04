@@ -1,4 +1,4 @@
-import { ulid, vlessRealityLink } from "@airnode/domain";
+import { ulid } from "@airnode/domain";
 import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
@@ -58,22 +58,9 @@ function presentNode(node: NodeRow, live: NodeLiveInfo) {
   return { ...rest, enrolled: agentPublicKey !== null, live };
 }
 
-function presentInbound(inbound: InboundRow, node: Pick<NodeRow, "name" | "publicIp">) {
+function presentInbound(inbound: InboundRow) {
   const { privateKey: _secret, ...security } = inbound.security;
-  const testLink =
-    inbound.testCredential && node.publicIp
-      ? vlessRealityLink({
-          credential: inbound.testCredential,
-          host: node.publicIp,
-          port: inbound.port,
-          flow: inbound.flow,
-          serverName: security.serverNames[0] ?? "",
-          publicKey: security.publicKey,
-          shortId: security.shortIds[0] ?? "",
-          name: `${node.name} ${inbound.name}`,
-        })
-      : null;
-  return { ...inbound, security, testLink };
+  return { ...inbound, security };
 }
 
 async function newEnrollmentToken(db: Db, nodeId: string) {
@@ -144,7 +131,7 @@ export const nodeRoutes = new Hono<AppEnv>()
         .orderBy(asc(schema.inbound.sortOrder), asc(schema.inbound.createdAt)),
       liveInfo(c.env, node),
     ]);
-    return c.json({ ...presentNode(node, live), inbounds: inbounds.map((i) => presentInbound(i, node)) });
+    return c.json({ ...presentNode(node, live), inbounds: inbounds.map(presentInbound) });
   })
   .patch("/nodes/:id", vValidator("param", IdParam), vValidator("json", NodeInput), async (c) => {
     const { id } = c.req.valid("param");
@@ -201,7 +188,6 @@ export const nodeRoutes = new Hono<AppEnv>()
         transport: { type: "raw" },
         security: await newRealitySecurity(body.target, body.serverNames),
         flow: "xtls-rprx-vision",
-        testCredential: crypto.randomUUID(),
       });
       await pushDesiredState(c.env, [nodeId]);
       return c.json({ id }, 201);
@@ -237,7 +223,7 @@ export const nodeRoutes = new Hono<AppEnv>()
     await pushDesiredState(c.env, [deleted.nodeId]);
     return c.json({ ok: true as const });
   })
-  /** 克隆到另一个（或同一个）节点：复制配置，重新生成密钥与测试凭据 */
+  /** 克隆到另一个（或同一个）节点：复制配置，重新生成密钥 */
   .post("/inbounds/:id/clone", vValidator("param", IdParam), vValidator("json", CloneInput), async (c) => {
     const { id } = c.req.valid("param");
     const body = c.req.valid("json");
@@ -259,7 +245,6 @@ export const nodeRoutes = new Hono<AppEnv>()
       transport: source.transport,
       security: await newRealitySecurity(source.security.target, source.security.serverNames),
       flow: source.flow,
-      testCredential: crypto.randomUUID(),
     });
     await pushDesiredState(c.env, [body.nodeId]);
     return c.json({ id: newId }, 201);

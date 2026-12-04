@@ -51,7 +51,6 @@ type Inbound struct {
 	Transport      Transport       `json:"transport"`
 	Security       RealitySecurity `json:"security"`
 	Flow           string          `json:"flow"`
-	TestCredential string          `json:"testCredential,omitempty"`
 }
 
 type User struct {

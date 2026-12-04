@@ -53,15 +53,10 @@ export const DesiredInbound = v.object({
   security: RealitySecurity,
   /** VLESS flow，例如 xtls-rprx-vision */
   flow: v.string(),
-  /**
-   * M1 的临时测试凭据（UUID），只加到本入站上，用于手工构造 vless:// 链接验证连通。
-   * M2 上线用户后移除。
-   */
-  testCredential: v.optional(v.string()),
 });
 export type DesiredInbound = v.InferOutput<typeof DesiredInbound>;
 
-/** 下发到节点的用户（M2 起填充） */
+/** 下发到节点的启用用户，按 id 排序 */
 export const DesiredUser = v.object({
   id: Id,
   /** 代理凭据（VLESS UUID） */

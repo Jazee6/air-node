@@ -11,6 +11,8 @@ import { getDb, schema } from "../db/index.ts";
 import { vValidator } from "../lib/validator.ts";
 import { readSettings, writeSettings } from "../settings.ts";
 import { nodeRoutes } from "./nodes.ts";
+import { templateRoutes } from "./templates.ts";
+import { userRoutes } from "./users.ts";
 import type { AppEnv } from "../types.ts";
 
 const IdParam = v.object({ id: v.pipe(v.string(), v.minLength(1)) });
@@ -143,4 +145,6 @@ export const adminRoutes = new Hono<AppEnv>()
     await writeSettings(c.env.DB, settings);
     return c.json(settings);
   })
-  .route("/", nodeRoutes);
+  .route("/", nodeRoutes)
+  .route("/", userRoutes)
+  .route("/", templateRoutes);

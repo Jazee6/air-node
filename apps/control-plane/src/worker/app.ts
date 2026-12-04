@@ -3,8 +3,10 @@ import { adminRoutes } from "./routes/admin.ts";
 import { agentRoutes } from "./routes/agent.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { installRoutes } from "./routes/install.ts";
+import { portalRoutes } from "./routes/portal.ts";
 import { publicRoutes } from "./routes/public.ts";
 import { isInitialized, setupRoutes } from "./routes/setup.ts";
+import { subscriptionRoutes } from "./routes/subscription.ts";
 import type { AppEnv } from "./types.ts";
 
 const api = new Hono<AppEnv>()
@@ -19,11 +21,13 @@ const api = new Hono<AppEnv>()
   .route("/setup", setupRoutes)
   .route("/auth", authRoutes)
   .route("/admin", adminRoutes)
-  .route("/public", publicRoutes);
+  .route("/public", publicRoutes)
+  .route("/portal", portalRoutes);
 
 export const app = new Hono<AppEnv>()
   .route("/api", api)
   .route("/agent", agentRoutes)
+  .route("/s", subscriptionRoutes)
   .route("/", installRoutes)
   // /setup 先进入 Worker：初始化完成后返回真正的 404，否则交回 SPA
   .get("/setup", async (c) => {

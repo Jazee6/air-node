@@ -20,7 +20,7 @@ function NotFound() {
         <EmptyTitle>{m.not_found()}</EmptyTitle>
       </EmptyHeader>
       <EmptyContent>
-        <Button variant="outline" render={<Link to="/" />}>
+        <Button variant="outline" nativeButton={false} render={<Link to="/" />}>
           {m.back_home()}
         </Button>
       </EmptyContent>

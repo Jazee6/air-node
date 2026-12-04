@@ -1,92 +1,9 @@
-import {
-  HEADER_NODE,
-  HEADER_SIGNATURE,
-  HEADER_TIMESTAMP,
-  HEARTBEAT_PING,
-  HEARTBEAT_PONG,
-  signingPayload,
-} from "@airnode/protocol";
+import { HEARTBEAT_PING, HEARTBEAT_PONG, signingPayload } from "@airnode/protocol";
 import { beforeAll, describe, expect, it } from "vitest";
 import signatureFixture from "../../../packages/protocol/fixtures/crypto/ed25519-signature.json";
 import { verifyEd25519 } from "../src/worker/lib/crypto.ts";
+import { TestAgent, hello, inbox } from "./agent-helpers.ts";
 import { ORIGIN, call, setupAdmin } from "./helpers.ts";
-
-const b64url = (buf: ArrayBuffer) =>
-  btoa(String.fromCharCode(...new Uint8Array(buf))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-
-class TestAgent {
-  keys!: CryptoKeyPair;
-  publicKey = "";
-  nodeId = "";
-
-  async init() {
-    this.keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
-    this.publicKey = b64url((await crypto.subtle.exportKey("raw", this.keys.publicKey)) as ArrayBuffer);
-    return this;
-  }
-
-  enroll(token: string) {
-    return call("/agent/v1/enroll", {
-      method: "POST",
-      body: { token, publicKey: this.publicKey, hostname: "vps-1", os: "debian 12", arch: "amd64" },
-    });
-  }
-
-  async signedHeaders(path: string, timestamp = Math.floor(Date.now() / 1000), nodeId = this.nodeId) {
-    const sig = await crypto.subtle.sign(
-      { name: "Ed25519" },
-      this.keys.privateKey,
-      new TextEncoder().encode(signingPayload(nodeId, timestamp, path)),
-    );
-    return {
-      upgrade: "websocket",
-      [HEADER_NODE]: nodeId,
-      [HEADER_TIMESTAMP]: String(timestamp),
-      [HEADER_SIGNATURE]: b64url(sig),
-    };
-  }
-
-  async connect(headers?: Record<string, string>) {
-    return call("/agent/v1/connect", { headers: headers ?? (await this.signedHeaders("/agent/v1/connect")) });
-  }
-}
-
-/** 收集 WebSocket 消息，按需等待下一条 */
-function inbox(ws: WebSocket) {
-  const queue: any[] = [];
-  const waiters: ((m: any) => void)[] = [];
-  ws.addEventListener("message", (e) => {
-    const data = typeof e.data === "string" && e.data.startsWith("{") ? JSON.parse(e.data) : e.data;
-    const w = waiters.shift();
-    if (w) w(data);
-    else queue.push(data);
-  });
-  return {
-    next: () =>
-      new Promise<any>((resolve, reject) => {
-        if (queue.length) return resolve(queue.shift());
-        const timer = setTimeout(() => reject(new Error("timeout waiting for message")), 2000);
-        waiters.push((m) => {
-          clearTimeout(timer);
-          resolve(m);
-        });
-      }),
-    pending: () => queue.length,
-  };
-}
-
-const hello = (revision: number) =>
-  JSON.stringify({
-    type: "hello",
-    id: crypto.randomUUID(),
-    protocolVersion: 1,
-    agentVersion: "v0.1.0",
-    xrayVersion: "v26.11.9",
-    revision,
-    os: "debian 12",
-    arch: "amd64",
-    hostname: "vps-1",
-  });
 
 describe("Ed25519 跨语言签名", () => {
   it("Worker 能验证 Go Agent 生成的签名（共享 fixture）", async () => {
@@ -195,7 +112,6 @@ describe("节点接入", () => {
     expect(inbound).toMatchObject({ protocol: "vless", port: 443, flow: "xtls-rprx-vision" });
     expect(inbound.security.privateKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(inbound.security.shortIds[0]).toMatch(/^[0-9a-f]{16}$/);
-    expect(inbound.testCredential).toMatch(/^[0-9a-f-]{36}$/);
 
     // 端口冲突
     const conflict = await call(`/api/admin/nodes/${agent.nodeId}/inbounds`, {

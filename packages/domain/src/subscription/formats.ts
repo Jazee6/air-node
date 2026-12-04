@@ -1,0 +1,47 @@
+/** 订阅格式（architecture §7.4） */
+export const SUBSCRIPTION_FORMATS = ["mihomo", "sing-box", "links", "xray"] as const;
+export type SubscriptionFormat = (typeof SUBSCRIPTION_FORMATS)[number];
+
+/** 可由管理员覆盖模板的格式；分享链接没有模板 */
+export const TEMPLATE_FORMATS = ["mihomo", "sing-box", "xray"] as const;
+export type TemplateFormat = (typeof TEMPLATE_FORMATS)[number];
+
+/** User-Agent → 格式，按顺序匹配第一条 */
+export const USER_AGENT_RULES: readonly (readonly [RegExp, SubscriptionFormat])[] = [
+  [/mihomo|clash|stash/i, "mihomo"],
+  [/sing-box|\bSF[AIMT]\b/i, "sing-box"],
+  [/v2rayng|^xray/i, "xray"],
+];
+
+export function isSubscriptionFormat(value: string): value is SubscriptionFormat {
+  return (SUBSCRIPTION_FORMATS as readonly string[]).includes(value);
+}
+
+/** 先看 ?format=，再看 User-Agent，其余返回 Base64 分享链接 */
+export function detectFormat(query: string | null | undefined, userAgent: string | null | undefined): SubscriptionFormat {
+  if (query && isSubscriptionFormat(query)) return query;
+  const ua = userAgent ?? "";
+  for (const [pattern, format] of USER_AGENT_RULES) if (pattern.test(ua)) return format;
+  return "links";
+}
+
+/** 入站在订阅中需要的能力 */
+export type Capability = "vless-reality" | "xhttp" | "cert-pin-sha256";
+
+/**
+ * 客户端能力矩阵（docs/verification.md §3）。
+ * M2 只有 VLESS-Reality；XHTTP 与证书指纹固定在 M4 落地时据此过滤。
+ */
+export const CAPABILITIES: Record<SubscriptionFormat, ReadonlySet<Capability>> = {
+  mihomo: new Set(["vless-reality", "xhttp", "cert-pin-sha256"]),
+  // 官方 sing-box 不支持 XHTTP；证书固定用公钥哈希或内联 PEM，不支持整本证书 SHA-256
+  "sing-box": new Set(["vless-reality"]),
+  // vless:// 的 pcs 参数支持有限，hysteria2:// 的 pinSHA256 另行处理
+  links: new Set(["vless-reality", "xhttp"]),
+  xray: new Set(["vless-reality", "xhttp", "cert-pin-sha256"]),
+};
+
+export function supports(format: SubscriptionFormat, required: readonly Capability[]): boolean {
+  const caps = CAPABILITIES[format];
+  return required.every((c) => caps.has(c));
+}

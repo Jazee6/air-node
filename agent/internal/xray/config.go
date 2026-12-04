@@ -20,9 +20,6 @@ var privateCIDRs = []string{
 // UserEmail 是用户在 Xray 中的标识，按用户统计流量时用到。
 func UserEmail(userID string) string { return userID }
 
-// TestEmail 是入站测试凭据在 Xray 中的标识。
-func TestEmail(tag string) string { return "test@" + tag }
-
 type obj = map[string]any
 
 // Render 把期望状态渲染为完整的 Xray 配置（Agent 完全接管 Xray 配置）。
@@ -32,12 +29,9 @@ func Render(state protocol.DesiredState) ([]byte, error) {
 		if in.Protocol != "vless" || in.Security.Type != "reality" || in.Transport.Type != "raw" {
 			return nil, fmt.Errorf("inbound %s: unsupported %s/%s/%s", in.Tag, in.Protocol, in.Transport.Type, in.Security.Type)
 		}
-		clients := make([]any, 0, len(state.Users)+1)
+		clients := make([]any, 0, len(state.Users))
 		for _, u := range state.Users {
 			clients = append(clients, obj{"id": u.Credential, "email": UserEmail(u.ID), "flow": in.Flow})
-		}
-		if in.TestCredential != "" {
-			clients = append(clients, obj{"id": in.TestCredential, "email": TestEmail(in.Tag), "flow": in.Flow})
 		}
 		shortIDs := in.Security.ShortIDs
 		if shortIDs == nil {

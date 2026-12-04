@@ -4,7 +4,6 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { ArrowLeftIcon, CopyPlusIcon, PencilIcon, PlusIcon, ServerOffIcon, TerminalIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { ConfirmAction } from "@/components/confirm-action";
-import { CopyButton } from "@/components/copy-field";
 import { DataTable } from "@/components/data-table";
 import { CloneInboundDialog, InboundDialog } from "@/components/inbound-dialogs";
 import { RenameNodeDialog, ReinstallDialog } from "@/components/node-dialogs";
@@ -37,7 +36,7 @@ function NodeDetailPage() {
           </EmptyMedia>
           <EmptyTitle>{m.node_not_found()}</EmptyTitle>
         </EmptyHeader>
-        <Button variant="outline" render={<Link to="/admin/nodes" />}>
+        <Button variant="outline" nativeButton={false} render={<Link to="/admin/nodes" />}>
           {m.back()}
         </Button>
       </Empty>
@@ -77,7 +76,7 @@ function NodeView({ node }: { node: NodeDetail }) {
     <div className="flex w-full max-w-5xl min-w-0 flex-col gap-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <Button variant="ghost" size="icon-sm" aria-label={m.back()} render={<Link to="/admin/nodes" />}>
+          <Button variant="ghost" size="icon-sm" aria-label={m.back()} nativeButton={false} render={<Link to="/admin/nodes" />}>
             <ArrowLeftIcon />
           </Button>
           <h1 className="truncate font-heading text-xl font-semibold">{node.name}</h1>
@@ -211,7 +210,6 @@ function InboundSection({ node }: { node: NodeDetail }) {
       id: "actions",
       cell: ({ row }) => (
         <div className="flex justify-end gap-1">
-          {row.original.testLink && <CopyButton value={row.original.testLink} label={m.inbound_copy_test_link()} />}
           <Button variant="ghost" size="icon-sm" aria-label={m.inbound_edit()} onClick={() => setEditing(row.original)}>
             <PencilIcon />
           </Button>

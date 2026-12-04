@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { LayoutDashboardIcon, LogOutIcon, ServerIcon, SettingsIcon } from "lucide-react";
+import { BoxesIcon, LayoutDashboardIcon, LogOutIcon, ServerIcon, SettingsIcon, UsersIcon } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -29,7 +29,9 @@ export function AppSidebar() {
 
   const items = [
     { to: "/admin", label: m.nav_overview(), icon: LayoutDashboardIcon, exact: true },
+    { to: "/admin/users", label: m.nav_users(), icon: UsersIcon, exact: false },
     { to: "/admin/nodes", label: m.nav_nodes(), icon: ServerIcon, exact: false },
+    { to: "/admin/node-groups", label: m.nav_node_groups(), icon: BoxesIcon, exact: false },
     { to: "/admin/settings", label: m.nav_settings(), icon: SettingsIcon, exact: false },
   ] as const;
 

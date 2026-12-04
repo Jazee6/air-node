@@ -56,6 +56,8 @@ type Agent struct {
 
 	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
 	RetryInterval time.Duration
+	// Now 返回当前时刻，便于测试；默认 time.Now
+	Now func() time.Time
 
 	mu      sync.Mutex
 	applied applied
@@ -106,6 +108,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if a.RetryInterval == 0 {
 		a.RetryInterval = 30 * time.Second
+	}
+	if a.Now == nil {
+		a.Now = time.Now
 	}
 	a.loadApplied()
 	a.work = make(chan any, 64)
@@ -288,11 +293,26 @@ func (a *Agent) worker(ctx context.Context) {
 	a.mu.Lock()
 	local := a.applied
 	a.mu.Unlock()
+	expiry := time.NewTimer(time.Hour)
+	expiry.Stop()
+	armExpiry := func() {
+		a.mu.Lock()
+		st := a.applied.State
+		a.mu.Unlock()
+		expiry.Stop()
+		if st == nil {
+			return
+		}
+		if d, ok := NextExpiry(st.Users, a.Now()); ok {
+			expiry.Reset(d)
+		}
+	}
 	if local.State != nil {
 		// 先按本地状态拉起 Xray，不等待控制面（ADR-0004）
-		if err := a.Xray.Apply(ctx, *local.State); err != nil {
+		if err := a.Xray.Apply(ctx, Effective(*local.State, a.Now())); err != nil {
 			a.Log.Error("apply local state", "err", err)
 		}
+		armExpiry()
 	}
 
 	var retry *pending
@@ -303,6 +323,18 @@ func (a *Agent) worker(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-expiry.C:
+			// 本地按到期时间移除用户，断连时同样生效（ADR-0004）；不改变已应用的 revision
+			a.mu.Lock()
+			st := a.applied.State
+			a.mu.Unlock()
+			if st != nil {
+				if err := a.Xray.Apply(ctx, Effective(*st, a.Now())); err != nil {
+					a.Log.Error("apply local expiry", "err", err)
+				}
+			}
+			armExpiry()
+			continue
 		case msg = <-a.work:
 		case <-timer.C:
 			if retry == nil {
@@ -333,6 +365,7 @@ func (a *Agent) worker(ctx context.Context) {
 		}
 
 		ack := a.applyRevision(ctx, next.revision, next.state)
+		armExpiry()
 		a.send(ctx, ack)
 		timer.Stop()
 		retry = nil
@@ -376,7 +409,7 @@ func (a *Agent) status() protocol.Status {
 
 func (a *Agent) applyRevision(ctx context.Context, revision int64, state protocol.DesiredState) protocol.Ack {
 	current := a.revision()
-	if err := a.Xray.Apply(ctx, state); err != nil {
+	if err := a.Xray.Apply(ctx, Effective(state, a.Now())); err != nil {
 		a.Log.Error("apply desired state", "revision", revision, "err", err)
 		return failedAck(current, "xray", err)
 	}
@@ -399,6 +432,42 @@ func failedAck(revision int64, item string, err error) protocol.Ack {
 		OK:       false,
 		Errors:   []protocol.AckError{{Item: item, Message: err.Error()}},
 	}
+}
+
+// expiryRecheck 是到期检查的最长间隔：避免长时间的定时器因系统时钟调整而失准
+const expiryRecheck = time.Minute
+
+// Effective 返回 now 时刻实际生效的期望状态：去掉已到期的用户。
+func Effective(state protocol.DesiredState, now time.Time) protocol.DesiredState {
+	ms := now.UnixMilli()
+	users := make([]protocol.User, 0, len(state.Users))
+	for _, u := range state.Users {
+		if u.ExpiresAt != nil && ms >= *u.ExpiresAt {
+			continue
+		}
+		users = append(users, u)
+	}
+	state.Users = users
+	return state
+}
+
+// NextExpiry 返回距下一个尚未到期的用户到期还有多久（最长 expiryRecheck）；没有会到期的用户时 ok 为 false。
+func NextExpiry(users []protocol.User, now time.Time) (time.Duration, bool) {
+	ms := now.UnixMilli()
+	var earliest int64
+	found := false
+	for _, u := range users {
+		if u.ExpiresAt == nil || *u.ExpiresAt <= ms {
+			continue
+		}
+		if !found || *u.ExpiresAt < earliest {
+			earliest, found = *u.ExpiresAt, true
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	return min(time.Duration(earliest-ms)*time.Millisecond, expiryRecheck), true
 }
 
 // ApplyPatch 在期望状态的副本上执行增量操作。

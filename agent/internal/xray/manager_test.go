@@ -2,6 +2,7 @@ package xray
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -89,6 +90,102 @@ func TestManagerRollsBackWhenXrayExitsOnStart(t *testing.T) {
 	// 同样的期望状态再次应用不会重启
 	if err := m.Apply(ctx, stateWithPort(443)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type fakeAPI struct {
+	calls []string
+	fail  bool
+}
+
+func (f *fakeAPI) AddVlessUser(_ context.Context, tag, email, id, flow string) error {
+	if f.fail {
+		return errors.New("api down")
+	}
+	f.calls = append(f.calls, "add "+tag+" "+email+" "+id+" "+flow)
+	return nil
+}
+
+func (f *fakeAPI) RemoveUser(_ context.Context, tag, email string) error {
+	if f.fail {
+		return errors.New("api down")
+	}
+	f.calls = append(f.calls, "remove "+tag+" "+email)
+	return nil
+}
+
+func (m *Manager) pid() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.proc.cmd.Process.Pid
+}
+
+func TestManagerHotUpdatesUsers(t *testing.T) {
+	m := newTestManager(t)
+	api := &fakeAPI{}
+	m.API = api
+	ctx := context.Background()
+	s := stateWithPort(443)
+	s.Users = []protocol.User{{ID: "u1", Credential: "c1"}, {ID: "u2", Credential: "c2"}}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	pid := m.pid()
+
+	// u1 轮换凭据、u2 移除、u3 新增：先删后加，不重启
+	s.Users = []protocol.User{{ID: "u1", Credential: "c1b"}, {ID: "u3", Credential: "c3"}}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() != pid {
+		t.Fatal("xray was restarted")
+	}
+	want := []string{
+		"remove in1 u1", "remove in1 u2",
+		"add in1 u1 c1b xtls-rprx-vision", "add in1 u3 c3 xtls-rprx-vision",
+	}
+	if strings.Join(api.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %v", api.calls)
+	}
+	// 配置文件同步更新，意外重启后不会恢复旧用户
+	cfg, _ := os.ReadFile(m.ConfigPath)
+	if !strings.Contains(string(cfg), "c1b") || strings.Contains(string(cfg), "\"c2\"") {
+		t.Fatalf("config not updated: %s", cfg)
+	}
+
+	// 入站变化仍然重启
+	api.calls = nil
+	s.Inbounds[0].Port = 8443
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() == pid || len(api.calls) != 0 {
+		t.Fatal("inbound change should restart xray without API calls")
+	}
+
+	// API 失败时退回到重启
+	pid = m.pid()
+	api.fail = true
+	s.Users = []protocol.User{{ID: "u4", Credential: "c4"}}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() == pid {
+		t.Fatal("should restart when API fails")
+	}
+	cfg, _ = os.ReadFile(m.ConfigPath)
+	if !strings.Contains(string(cfg), "c4") {
+		t.Fatal("config not updated after fallback")
+	}
+}
+
+func TestDiffUsers(t *testing.T) {
+	rm, add := DiffUsers(
+		[]protocol.User{{ID: "a", Credential: "1"}, {ID: "b", Credential: "2"}},
+		[]protocol.User{{ID: "a", Credential: "1"}, {ID: "b", Credential: "3"}, {ID: "c", Credential: "4"}},
+	)
+	if len(rm) != 1 || rm[0].ID != "b" || len(add) != 2 || add[0].Credential != "3" || add[1].ID != "c" {
+		t.Fatalf("rm=%v add=%v", rm, add)
 	}
 }
 

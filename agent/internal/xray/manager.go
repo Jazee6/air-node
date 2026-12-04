@@ -30,12 +30,18 @@ type Manager struct {
 	// StartupGrace 是启动后观察进程是否立即退出的时长，默认 1.5 秒
 	StartupGrace time.Duration
 
+	// API 用于热增删用户；为 nil 时连接 APIListen
+	API UserAPI
+
 	mu      sync.Mutex
 	version string
 	bin     string
 	config  []byte
-	proc    *process
-	output  ringBuffer
+	// base 是去掉用户后的配置：与新状态的 base 相同说明只有用户变化，可以热更新
+	base   []byte
+	users  []protocol.User
+	proc   *process
+	output ringBuffer
 }
 
 type process struct {
@@ -71,9 +77,16 @@ func (m *Manager) Running() bool {
 	}
 }
 
-// Apply 让 Xray 达到期望状态。配置与版本都未变化且进程在运行时不做任何事。
+// Apply 让 Xray 达到期望状态。配置与版本都未变化且进程在运行时不做任何事；
+// 只有用户变化时经 HandlerService.AlterInbound 热增删，不重启 Xray。
 func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) error {
 	cfg, err := Render(state)
+	if err != nil {
+		return err
+	}
+	baseState := state
+	baseState.Users = nil
+	base, err := Render(baseState)
 	if err != nil {
 		return err
 	}
@@ -84,8 +97,23 @@ func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) error 
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.bin == bin && bytes.Equal(m.config, cfg) && m.aliveLocked() {
-		return nil
+	if m.bin == bin && m.aliveLocked() {
+		if bytes.Equal(m.config, cfg) {
+			return nil
+		}
+		if bytes.Equal(m.base, base) {
+			err := m.alterUsersLocked(ctx, state)
+			if err == nil {
+				// 同步写入配置文件：进程意外退出后按最新的用户重启
+				if err := identity.WriteFileAtomic(m.ConfigPath, cfg, 0o600); err != nil {
+					m.Log.Error("write xray config", "err", err)
+				}
+				m.config, m.users = cfg, state.Users
+				m.Log.Info("xray users updated", "users", len(state.Users))
+				return nil
+			}
+			m.Log.Warn("hot user update failed, restarting xray", "err", err)
+		}
 	}
 
 	candidate := candidatePath(m.ConfigPath)
@@ -105,9 +133,65 @@ func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) error 
 		m.rollbackLocked()
 		return err
 	}
-	m.bin, m.config, m.version = bin, cfg, state.XrayVersion
+	m.bin, m.config, m.base, m.users, m.version = bin, cfg, base, state.Users, state.XrayVersion
 	m.Log.Info("xray applied", "version", state.XrayVersion, "inbounds", len(state.Inbounds))
 	return nil
+}
+
+func (m *Manager) api() (UserAPI, error) {
+	if m.API == nil {
+		a, err := DialAPI(APIListen)
+		if err != nil {
+			return nil, err
+		}
+		m.API = a
+	}
+	return m.API, nil
+}
+
+// alterUsersLocked 按用户 ID 对比当前与目标用户，在每个入站上先删后加（凭据变化也是先删后加）
+func (m *Manager) alterUsersLocked(ctx context.Context, state protocol.DesiredState) error {
+	api, err := m.api()
+	if err != nil {
+		return err
+	}
+	remove, add := DiffUsers(m.users, state.Users)
+	for _, in := range state.Inbounds {
+		for _, u := range remove {
+			if err := api.RemoveUser(ctx, in.Tag, UserEmail(u.ID)); err != nil {
+				return err
+			}
+		}
+		for _, u := range add {
+			if err := api.AddVlessUser(ctx, in.Tag, UserEmail(u.ID), u.Credential, in.Flow); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// DiffUsers 返回需要删除与添加的用户；凭据变化的用户同时出现在两边。
+func DiffUsers(current, next []protocol.User) (remove, add []protocol.User) {
+	cur := make(map[string]protocol.User, len(current))
+	for _, u := range current {
+		cur[u.ID] = u
+	}
+	nxt := make(map[string]protocol.User, len(next))
+	for _, u := range next {
+		nxt[u.ID] = u
+	}
+	for _, u := range current {
+		if n, ok := nxt[u.ID]; !ok || n.Credential != u.Credential {
+			remove = append(remove, u)
+		}
+	}
+	for _, u := range next {
+		if c, ok := cur[u.ID]; !ok || c.Credential != u.Credential {
+			add = append(add, u)
+		}
+	}
+	return remove, add
 }
 
 // Stop 停止 Xray。

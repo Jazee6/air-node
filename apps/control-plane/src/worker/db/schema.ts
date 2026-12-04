@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
-import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import type { ResetCycle } from "@airnode/domain";
 import type { RealitySecurity } from "@airnode/protocol";
 
 const createdAt = () =>
@@ -129,10 +130,67 @@ export const inbound = sqliteTable(
     transport: text("transport", { mode: "json" }).$type<InboundTransport>().notNull(),
     security: text("security", { mode: "json" }).$type<InboundSecurity>().notNull(),
     flow: text("flow").notNull(),
-    /** M1 的临时测试凭据，M2 上线用户后移除 */
-    testCredential: text("test_credential"),
     sortOrder: integer("sort_order").notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("inbound_node_port_unique").on(t.nodeId, t.port)],
 );
+
+// ---------------- 用户与节点组 ----------------
+
+/** 用户：没有状态列，状态由规则推导（ADR-0003） */
+export const user = sqliteTable("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  /** 订阅令牌：128 位随机数（base64url），是访问订阅与用户门户的唯一凭据 */
+  subscriptionToken: text("subscription_token").notNull().unique(),
+  /** 代理凭据（VLESS UUID），总是与订阅令牌一起轮换 */
+  proxyCredential: text("proxy_credential").notNull().unique(),
+  /** 流量配额（字节），空表示不限 */
+  quotaBytes: integer("quota_bytes"),
+  resetCycle: text("reset_cycle", { mode: "json" }).$type<ResetCycle>().notNull(),
+  /** every(nDays) 的起算时刻 */
+  periodAnchor: integer("period_anchor", { mode: "timestamp_ms" }).notNull(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
+  note: text("note").notNull().default(""),
+  createdAt: createdAt(),
+});
+
+export const nodeGroup = sqliteTable("node_group", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  createdAt: createdAt(),
+});
+
+export const nodeGroupMember = sqliteTable(
+  "node_group_member",
+  {
+    groupId: text("group_id")
+      .notNull()
+      .references(() => nodeGroup.id, { onDelete: "cascade" }),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => node.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.groupId, t.nodeId] }), index("node_group_member_node_idx").on(t.nodeId)],
+);
+
+export const userNodeGroup = sqliteTable(
+  "user_node_group",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    groupId: text("group_id")
+      .notNull()
+      .references(() => nodeGroup.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.groupId] }), index("user_node_group_group_idx").on(t.groupId)],
+);
+
+/** 管理员按格式覆盖的订阅模板；没有记录时使用内置模板 */
+export const subscriptionTemplate = sqliteTable("subscription_template", {
+  format: text("format", { enum: ["mihomo", "sing-box", "xray"] }).primaryKey(),
+  body: text("body").notNull(),
+});
