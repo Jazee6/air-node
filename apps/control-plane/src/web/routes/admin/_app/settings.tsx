@@ -20,16 +20,28 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { Field, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { ApiError, api, authStateQuery, unwrap } from "@/lib/api";
 import { describeUserAgent, formatDateTime } from "@/lib/format";
+import { routingPolicyQuery } from "@/lib/nodes";
 import { passkeyErrorMessage } from "@/lib/passkey";
 import { m } from "@/paraglide/messages.js";
+import type { RoutingPolicyInput } from "../../../../shared/routing-policy.ts";
 import { LOCALES, type InstanceSettings, isValidTimeZone } from "../../../../shared/settings.ts";
 
 const settingsQuery = queryOptions({
@@ -53,6 +65,7 @@ function SettingsPage() {
   return (
     <div className="flex w-full max-w-3xl min-w-0 flex-col gap-10">
       <InstanceSection />
+      <RoutingPolicySection />
       <PasskeySection />
       <SessionSection />
     </div>
@@ -159,6 +172,69 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
               </Field>
             )}
           </form.Field>
+          <form.Subscribe selector={(s) => s.isSubmitting}>
+            {(submitting) => (
+              <Button type="submit" className="w-fit" disabled={submitting}>
+                {submitting && <Spinner />}
+                {m.save()}
+              </Button>
+            )}
+          </form.Subscribe>
+        </FieldGroup>
+      </FieldSet>
+    </form>
+  );
+}
+
+// ---------------- 路由策略 ----------------
+
+function RoutingPolicySection() {
+  const { data, isPending } = useQuery(routingPolicyQuery);
+  if (isPending || !data) return <SectionSkeleton />;
+  return <RoutingPolicyForm initial={data} />;
+}
+
+function RoutingPolicyForm({ initial }: { initial: RoutingPolicyInput }) {
+  const queryClient = useQueryClient();
+  const form = useForm({
+    defaultValues: initial,
+    onSubmit: async ({ value }) => {
+      try {
+        const saved = await unwrap(api.admin["routing-policy"].$put({ json: value }));
+        queryClient.setQueryData(routingPolicyQuery.queryKey, saved);
+        toast.add({ type: "success", title: m.saved() });
+      } catch {
+        toast.add({ type: "error", title: m.error_generic() });
+      }
+    },
+  });
+
+  const toggle = (name: keyof RoutingPolicyInput, label: string, description: string) => (
+    <form.Field name={name}>
+      {(field) => (
+        <Field orientation="horizontal">
+          <FieldContent>
+            <FieldLabel htmlFor={`routing-${name}`}>{label}</FieldLabel>
+            <FieldDescription>{description}</FieldDescription>
+          </FieldContent>
+          <Switch id={`routing-${name}`} checked={field.state.value} onCheckedChange={(checked) => field.handleChange(checked)} />
+        </Field>
+      )}
+    </form.Field>
+  );
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <FieldSet>
+        <FieldLegend>{m.settings_routing()}</FieldLegend>
+        <FieldGroup>
+          {toggle("blockPrivate", m.routing_block_private(), m.routing_block_private_description())}
+          {toggle("blockBittorrent", m.routing_block_bittorrent(), m.routing_block_bittorrent_description())}
           <form.Subscribe selector={(s) => s.isSubmitting}>
             {(submitting) => (
               <Button type="submit" className="w-fit" disabled={submitting}>

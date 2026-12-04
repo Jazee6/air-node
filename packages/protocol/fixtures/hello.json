@@ -1,0 +1,11 @@
+{
+  "type": "hello",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T6V",
+  "protocolVersion": 1,
+  "agentVersion": "v0.1.0",
+  "xrayVersion": "v26.11.9",
+  "revision": 3,
+  "os": "debian 12",
+  "arch": "amd64",
+  "hostname": "tokyo-1"
+}

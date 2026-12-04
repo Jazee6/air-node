@@ -1,0 +1,12 @@
+{
+  "type": "ack",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T76",
+  "revision": 4,
+  "ok": false,
+  "errors": [
+    {
+      "item": "xray",
+      "message": "xray -test failed: port 443 already in use"
+    }
+  ]
+}

@@ -1,0 +1,454 @@
+// Package agent 是常驻进程：保持与控制面的 WebSocket 连接，并让 Xray 达到期望状态。
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/Jazee6/air-node/agent/internal/identity"
+	"github.com/Jazee6/air-node/agent/internal/metrics"
+	"github.com/Jazee6/air-node/agent/internal/protocol"
+	"github.com/Jazee6/air-node/agent/internal/version"
+)
+
+const (
+	appliedFile = "applied.json"
+
+	heartbeatInterval = 30 * time.Second
+	// 超过这个时长没有收到任何消息（含心跳应答），即认为连接已断
+	deadAfter      = 90 * time.Second
+	statusInterval = 60 * time.Second
+	writeTimeout   = 10 * time.Second
+
+	minBackoff = time.Second
+	maxBackoff = time.Minute
+)
+
+// Xray 是 Agent 对 Xray 管理器的依赖，便于测试替换。
+type Xray interface {
+	Apply(ctx context.Context, state protocol.DesiredState) error
+	Version() *string
+	Running() bool
+}
+
+type Agent struct {
+	ID       *identity.Identity
+	StateDir string
+	Xray     Xray
+	Log      *slog.Logger
+	Metrics  *metrics.Sampler
+	// HTTPClient 用于建立 WebSocket 连接，默认为 http.DefaultClient
+	HTTPClient *http.Client
+
+	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
+	RetryInterval time.Duration
+
+	mu      sync.Mutex
+	applied applied
+	// work 保存控制面发来的期望状态与 patch，由 worker 按顺序串行处理
+	work chan any
+	// current 是当前的连接，断连时为 nil
+	current atomic.Pointer[conn]
+}
+
+// applied 是本地已应用的期望状态；断连或重启后仍据此运行 Xray（ADR-0004）
+type applied struct {
+	Revision int64                  `json:"revision"`
+	State    *protocol.DesiredState `json:"state"`
+}
+
+func (a *Agent) revision() int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.applied.Revision
+}
+
+func (a *Agent) loadApplied() {
+	raw, err := os.ReadFile(filepath.Join(a.StateDir, appliedFile))
+	if err != nil {
+		return
+	}
+	var st applied
+	if err := json.Unmarshal(raw, &st); err != nil {
+		a.Log.Warn("ignore corrupt applied state", "err", err)
+		return
+	}
+	a.applied = st
+}
+
+func (a *Agent) saveApplied(st applied) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	// 含 Reality 私钥，只允许 airnode 读取
+	return identity.WriteFileAtomic(filepath.Join(a.StateDir, appliedFile), raw, 0o600)
+}
+
+// Run 一直运行到 ctx 结束。
+func (a *Agent) Run(ctx context.Context) error {
+	if a.Metrics == nil {
+		a.Metrics = &metrics.Sampler{}
+	}
+	if a.RetryInterval == 0 {
+		a.RetryInterval = 30 * time.Second
+	}
+	a.loadApplied()
+	a.work = make(chan any, 64)
+	go a.worker(ctx)
+
+	backoff := minBackoff
+	for {
+		started := time.Now()
+		err := a.session(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if time.Since(started) > time.Minute {
+			backoff = minBackoff
+		}
+		wait := jitter(backoff)
+		a.Log.Warn("disconnected from control plane", "err", err, "retry_in", wait.Round(time.Millisecond))
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+func jitter(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64()))
+}
+
+func connectURL(server string) string {
+	u := strings.TrimRight(server, "/")
+	switch {
+	case strings.HasPrefix(u, "https://"):
+		u = "wss://" + strings.TrimPrefix(u, "https://")
+	case strings.HasPrefix(u, "http://"):
+		u = "ws://" + strings.TrimPrefix(u, "http://")
+	}
+	return u + protocol.ConnectPath
+}
+
+type conn struct {
+	ws      *websocket.Conn
+	writeMu sync.Mutex
+}
+
+func (c *conn) send(ctx context.Context, v any) error {
+	var data []byte
+	switch m := v.(type) {
+	case string:
+		data = []byte(m)
+	default:
+		var err error
+		if data, err = json.Marshal(v); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.ws.Write(ctx, websocket.MessageText, data)
+}
+
+func (a *Agent) session(parent context.Context) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+
+	header := http.Header{}
+	a.ID.SignHeaders(header, protocol.ConnectPath, time.Now())
+	dialCtx, dialCancel := context.WithTimeout(ctx, 30*time.Second)
+	ws, res, err := websocket.Dial(dialCtx, connectURL(a.ID.Server), &websocket.DialOptions{
+		HTTPHeader: header,
+		HTTPClient: a.HTTPClient,
+	})
+	dialCancel()
+	if err != nil {
+		if res != nil && res.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("rejected by control plane (401): node deleted, re-enrolled elsewhere or clock skew > 60s: %w", err)
+		}
+		return err
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(16 << 20)
+	c := &conn{ws: ws}
+	a.current.Store(c)
+	defer a.current.CompareAndSwap(c, nil)
+	a.Log.Info("connected to control plane", "server", a.ID.Server)
+
+	if err := c.send(ctx, a.hello()); err != nil {
+		return err
+	}
+
+	var lastRecv atomic.Int64
+	lastRecv.Store(time.Now().UnixNano())
+
+	// 心跳与死连接检测
+	go func() {
+		t := time.NewTicker(heartbeatInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, lastRecv.Load())) > deadAfter {
+					cancel(errors.New("heartbeat timeout"))
+					return
+				}
+				if err := c.send(ctx, protocol.HeartbeatPing); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		}
+	}()
+
+	// 状态上报：连接后 5 秒一次，之后每 60 秒
+	go func() {
+		a.Metrics.Sample(time.Now())
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				if err := c.send(ctx, a.status()); err != nil {
+					cancel(err)
+					return
+				}
+				timer.Reset(statusInterval)
+			}
+		}
+	}()
+
+	for {
+		_, data, err := ws.Read(ctx)
+		if err != nil {
+			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+				return cause
+			}
+			return err
+		}
+		lastRecv.Store(time.Now().UnixNano())
+		if string(data) == protocol.HeartbeatPong {
+			continue
+		}
+		msg, err := protocol.DecodeControl(data)
+		if err != nil {
+			a.Log.Error("decode message", "err", err)
+			continue
+		}
+		// 应用可能很慢（例如首次下载 Xray），不能阻塞读循环，否则心跳超时会断开连接
+		select {
+		case a.work <- msg:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// send 经当前连接发送；未连接时丢弃（重连后的 hello 会带上已应用的 revision）
+func (a *Agent) send(ctx context.Context, v any) {
+	c := a.current.Load()
+	if c == nil {
+		return
+	}
+	if err := c.send(ctx, v); err != nil {
+		a.Log.Warn("send failed", "err", err)
+	}
+}
+
+type pending struct {
+	revision int64
+	state    protocol.DesiredState
+}
+
+// worker 用 Agent 级 ctx 串行应用期望状态：断连不会中断进行中的下载或重启
+func (a *Agent) worker(ctx context.Context) {
+	a.mu.Lock()
+	local := a.applied
+	a.mu.Unlock()
+	if local.State != nil {
+		// 先按本地状态拉起 Xray，不等待控制面（ADR-0004）
+		if err := a.Xray.Apply(ctx, *local.State); err != nil {
+			a.Log.Error("apply local state", "err", err)
+		}
+	}
+
+	var retry *pending
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	for {
+		var msg any
+		select {
+		case <-ctx.Done():
+			return
+		case msg = <-a.work:
+		case <-timer.C:
+			if retry == nil {
+				continue
+			}
+			msg = &protocol.DesiredStateMessage{Revision: retry.revision, State: retry.state}
+		}
+
+		var next *pending
+		switch m := msg.(type) {
+		case *protocol.DesiredStateMessage:
+			next = &pending{m.Revision, m.State}
+		case *protocol.Patch:
+			a.mu.Lock()
+			current := a.applied
+			a.mu.Unlock()
+			if current.State == nil || m.BaseRevision != current.Revision {
+				// 不连续：重新发送 hello，请求全量同步
+				a.send(ctx, a.hello())
+				continue
+			}
+			state, err := ApplyPatch(*current.State, m.Ops)
+			if err != nil {
+				a.send(ctx, failedAck(current.Revision, "patch", err))
+				continue
+			}
+			next = &pending{m.Revision, state}
+		}
+
+		ack := a.applyRevision(ctx, next.revision, next.state)
+		a.send(ctx, ack)
+		timer.Stop()
+		retry = nil
+		if !ack.OK && ctx.Err() == nil {
+			// 失败后定时重试，直到成功或收到更新的期望状态
+			retry = next
+			timer.Reset(a.RetryInterval)
+		}
+	}
+}
+
+func (a *Agent) hello() protocol.Hello {
+	hostname, _ := os.Hostname()
+	return protocol.Hello{
+		Type:            "hello",
+		ID:              newID(),
+		ProtocolVersion: protocol.Version,
+		AgentVersion:    version.Version,
+		XrayVersion:     a.Xray.Version(),
+		Revision:        a.revision(),
+		OS:              OSName(),
+		Arch:            runtime.GOARCH,
+		Hostname:        hostname,
+	}
+}
+
+func (a *Agent) status() protocol.Status {
+	snap := a.Metrics.Sample(time.Now())
+	return protocol.Status{
+		Type:   "status",
+		ID:     newID(),
+		At:     time.Now().UnixMilli(),
+		CPU:    snap.CPU,
+		Memory: protocol.Memory{Total: snap.MemoryTotal, Used: snap.MemoryUsed},
+		Load:   snap.Load,
+		Net:    protocol.Net{RxBps: snap.RxBps, TxBps: snap.TxBps},
+		Uptime: snap.Uptime,
+		Xray:   protocol.XrayStatus{Running: a.Xray.Running(), Version: a.Xray.Version()},
+	}
+}
+
+func (a *Agent) applyRevision(ctx context.Context, revision int64, state protocol.DesiredState) protocol.Ack {
+	current := a.revision()
+	if err := a.Xray.Apply(ctx, state); err != nil {
+		a.Log.Error("apply desired state", "revision", revision, "err", err)
+		return failedAck(current, "xray", err)
+	}
+	st := applied{Revision: revision, State: &state}
+	if err := a.saveApplied(st); err != nil {
+		return failedAck(current, "state", err)
+	}
+	a.mu.Lock()
+	a.applied = st
+	a.mu.Unlock()
+	a.Log.Info("applied desired state", "revision", revision)
+	return protocol.Ack{Type: "ack", ID: newID(), Revision: revision, OK: true, Errors: []protocol.AckError{}}
+}
+
+func failedAck(revision int64, item string, err error) protocol.Ack {
+	return protocol.Ack{
+		Type:     "ack",
+		ID:       newID(),
+		Revision: revision,
+		OK:       false,
+		Errors:   []protocol.AckError{{Item: item, Message: err.Error()}},
+	}
+}
+
+// ApplyPatch 在期望状态的副本上执行增量操作。
+func ApplyPatch(state protocol.DesiredState, ops []protocol.PatchOp) (protocol.DesiredState, error) {
+	users := append([]protocol.User(nil), state.Users...)
+	for _, op := range ops {
+		switch op.Op {
+		case "upsert_user":
+			if op.User == nil {
+				return state, errors.New("upsert_user without user")
+			}
+			replaced := false
+			for i := range users {
+				if users[i].ID == op.User.ID {
+					users[i] = *op.User
+					replaced = true
+				}
+			}
+			if !replaced {
+				users = append(users, *op.User)
+			}
+		case "remove_user":
+			out := users[:0]
+			for _, u := range users {
+				if u.ID != op.UserID {
+					out = append(out, u)
+				}
+			}
+			users = out
+		default:
+			return state, fmt.Errorf("unknown patch op %q", op.Op)
+		}
+	}
+	state.Users = users
+	return state, nil
+}
+
+func newID() string {
+	return fmt.Sprintf("%x%08x", time.Now().UnixNano(), rand.Uint32())
+}
+
+// OSName 读取 /etc/os-release 的 PRETTY_NAME。
+func OSName() string {
+	raw, err := os.ReadFile("/etc/os-release")
+	if err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if v, ok := strings.CutPrefix(line, "PRETTY_NAME="); ok {
+				return strings.Trim(v, `"'`)
+			}
+		}
+	}
+	return runtime.GOOS
+}

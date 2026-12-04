@@ -1,0 +1,99 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"testing"
+)
+
+// golden fixtures 与 packages/protocol 共用
+const fixtureDir = "../../../packages/protocol/fixtures"
+
+func fixtureTypes() map[string]func() any {
+	return map[string]func() any{
+		"hello.json":           func() any { return &Hello{} },
+		"hello-fresh.json":     func() any { return &Hello{} },
+		"desired-state.json":   func() any { return &DesiredStateMessage{} },
+		"patch.json":           func() any { return &Patch{} },
+		"ack-ok.json":          func() any { return &Ack{} },
+		"ack-error.json":       func() any { return &Ack{} },
+		"status.json":          func() any { return &Status{} },
+		"enroll-request.json":  func() any { return &EnrollRequest{} },
+		"enroll-response.json": func() any { return &EnrollResponse{} },
+	}
+}
+
+func TestFixturesAreAllRegistered(t *testing.T) {
+	entries, err := os.ReadDir(fixtureDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".json" {
+			got = append(got, e.Name())
+		}
+	}
+	var want []string
+	for name := range fixtureTypes() {
+		want = append(want, name)
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("fixtures = %v, registered = %v", got, want)
+	}
+}
+
+// 每个 fixture 解码为 Go 结构体再编码，语义上必须与原 JSON 相同（不丢字段、不多字段）
+func TestFixturesRoundTrip(t *testing.T) {
+	for name, newValue := range fixtureTypes() {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(fixtureDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := newValue()
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(value); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want, got any
+			_ = json.Unmarshal(raw, &want)
+			_ = json.Unmarshal(encoded, &got)
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("round trip mismatch\nwant %s\ngot  %s", raw, encoded)
+			}
+		})
+	}
+}
+
+func TestDecodeControl(t *testing.T) {
+	raw, _ := os.ReadFile(filepath.Join(fixtureDir, "patch.json"))
+	msg, err := DecodeControl(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := msg.(*Patch)
+	if !ok || p.BaseRevision != 4 || len(p.Ops) != 2 {
+		t.Fatalf("unexpected %#v", msg)
+	}
+	if _, err := DecodeControl([]byte(`{"type":"nope"}`)); err == nil {
+		t.Fatal("expected error for unknown type")
+	}
+}
+
+func TestSigningPayload(t *testing.T) {
+	if got := SigningPayload("n1", 1700000000, ConnectPath); got != "n1|1700000000|/agent/v1/connect" {
+		t.Fatal(got)
+	}
+}

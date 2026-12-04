@@ -19,7 +19,8 @@ func TestRun(t *testing.T) {
 		{"unknown command", []string{"nope"}, 2, "", "unknown command"},
 		{"help", []string{"help"}, 0, "Usage:", ""},
 		{"version", []string{"version"}, 0, "airnode-agent", ""},
-		{"agent not implemented", []string{"agent"}, 1, "", "not implemented"},
+		{"agent without identity", []string{"agent", "--state-dir", "/nonexistent-airnode"}, 1, "", "not enrolled"},
+		{"enroll requires flags", []string{"enroll"}, 1, "", "--server and --token are required"},
 		{"helper not implemented", []string{"helper"}, 1, "", "not implemented"},
 	}
 	for _, tt := range tests {

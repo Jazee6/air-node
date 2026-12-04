@@ -1,0 +1,11 @@
+{
+  "type": "hello",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T6W",
+  "protocolVersion": 1,
+  "agentVersion": "dev",
+  "xrayVersion": null,
+  "revision": 0,
+  "os": "ubuntu 24.04",
+  "arch": "arm64",
+  "hostname": "fresh"
+}

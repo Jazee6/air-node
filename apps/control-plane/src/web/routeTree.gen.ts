@@ -16,6 +16,8 @@ import { Route as AdminLoginRouteImport } from './routes/admin/login'
 import { Route as UTokenRouteImport } from './routes/u/$token'
 import { Route as AdminAppIndexRouteImport } from './routes/admin/_app/index'
 import { Route as AdminAppSettingsRouteImport } from './routes/admin/_app/settings'
+import { Route as AdminAppNodesIndexRouteImport } from './routes/admin/_app/nodes/index'
+import { Route as AdminAppNodesNodeIdRouteImport } from './routes/admin/_app/nodes/$nodeId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -52,6 +54,16 @@ const AdminAppSettingsRoute = AdminAppSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AdminAppRoute,
 } as any)
+const AdminAppNodesIndexRoute = AdminAppNodesIndexRouteImport.update({
+  id: '/nodes/',
+  path: '/nodes/',
+  getParentRoute: () => AdminAppRoute,
+} as any)
+const AdminAppNodesNodeIdRoute = AdminAppNodesNodeIdRouteImport.update({
+  id: '/nodes/$nodeId',
+  path: '/nodes/$nodeId',
+  getParentRoute: () => AdminAppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -61,6 +73,8 @@ export interface FileRoutesByFullPath {
   '/u/$token': typeof UTokenRoute
   '/admin/settings': typeof AdminAppSettingsRoute
   '/admin/': typeof AdminAppIndexRoute
+  '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
+  '/admin/nodes/': typeof AdminAppNodesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -69,6 +83,8 @@ export interface FileRoutesByTo {
   '/u/$token': typeof UTokenRoute
   '/admin/settings': typeof AdminAppSettingsRoute
   '/admin': typeof AdminAppIndexRoute
+  '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
+  '/admin/nodes': typeof AdminAppNodesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -79,6 +95,8 @@ export interface FileRoutesById {
   '/u/$token': typeof UTokenRoute
   '/admin/_app/settings': typeof AdminAppSettingsRoute
   '/admin/_app/': typeof AdminAppIndexRoute
+  '/admin/_app/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
+  '/admin/_app/nodes/': typeof AdminAppNodesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -90,9 +108,18 @@ export interface FileRouteTypes {
     | '/u/$token'
     | '/admin/settings'
     | '/admin/'
+    | '/admin/nodes/$nodeId'
+    | '/admin/nodes/'
   fileRoutesByTo: FileRoutesByTo
   to:
-    '/' | '/setup' | '/admin/login' | '/u/$token' | '/admin/settings' | '/admin'
+    | '/'
+    | '/setup'
+    | '/admin/login'
+    | '/u/$token'
+    | '/admin/settings'
+    | '/admin'
+    | '/admin/nodes/$nodeId'
+    | '/admin/nodes'
   id:
     | '__root__'
     | '/'
@@ -102,6 +129,8 @@ export interface FileRouteTypes {
     | '/u/$token'
     | '/admin/_app/settings'
     | '/admin/_app/'
+    | '/admin/_app/nodes/$nodeId'
+    | '/admin/_app/nodes/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -163,17 +192,35 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminAppSettingsRouteImport
       parentRoute: typeof AdminAppRoute
     }
+    '/admin/_app/nodes/': {
+      id: '/admin/_app/nodes/'
+      path: '/nodes'
+      fullPath: '/admin/nodes/'
+      preLoaderRoute: typeof AdminAppNodesIndexRouteImport
+      parentRoute: typeof AdminAppRoute
+    }
+    '/admin/_app/nodes/$nodeId': {
+      id: '/admin/_app/nodes/$nodeId'
+      path: '/nodes/$nodeId'
+      fullPath: '/admin/nodes/$nodeId'
+      preLoaderRoute: typeof AdminAppNodesNodeIdRouteImport
+      parentRoute: typeof AdminAppRoute
+    }
   }
 }
 
 interface AdminAppRouteChildren {
   AdminAppSettingsRoute: typeof AdminAppSettingsRoute
   AdminAppIndexRoute: typeof AdminAppIndexRoute
+  AdminAppNodesNodeIdRoute: typeof AdminAppNodesNodeIdRoute
+  AdminAppNodesIndexRoute: typeof AdminAppNodesIndexRoute
 }
 
 const AdminAppRouteChildren: AdminAppRouteChildren = {
   AdminAppSettingsRoute: AdminAppSettingsRoute,
   AdminAppIndexRoute: AdminAppIndexRoute,
+  AdminAppNodesNodeIdRoute: AdminAppNodesNodeIdRoute,
+  AdminAppNodesIndexRoute: AdminAppNodesIndexRoute,
 }
 
 const AdminAppRouteWithChildren = AdminAppRoute._addFileChildren(

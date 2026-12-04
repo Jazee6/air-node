@@ -1,0 +1,14 @@
+import { Badge } from "@/components/ui/badge";
+import { type NodeState } from "@/lib/nodes";
+import { m } from "@/paraglide/messages.js";
+
+export function NodeStatusBadge({ state }: { state: NodeState }) {
+  switch (state) {
+    case "online":
+      return <Badge>{m.node_online()}</Badge>;
+    case "offline":
+      return <Badge variant="destructive">{m.node_offline()}</Badge>;
+    case "pending":
+      return <Badge variant="outline">{m.node_pending()}</Badge>;
+  }
+}

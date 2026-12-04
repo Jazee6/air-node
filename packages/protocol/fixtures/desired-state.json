@@ -1,0 +1,48 @@
+{
+  "type": "desired_state",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T6X",
+  "revision": 4,
+  "state": {
+    "xrayVersion": "v26.11.9",
+    "routing": {
+      "blockPrivate": true,
+      "blockBittorrent": false
+    },
+    "inbounds": [
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T70",
+        "protocol": "vless",
+        "port": 443,
+        "transport": {
+          "type": "raw"
+        },
+        "security": {
+          "type": "reality",
+          "target": "www.example.com:443",
+          "serverNames": [
+            "www.example.com"
+          ],
+          "privateKey": "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
+          "shortIds": [
+            "",
+            "6ba85179e30d4fc2"
+          ]
+        },
+        "flow": "xtls-rprx-vision",
+        "testCredential": "9f5f0d43-5f0c-4b0a-9a3b-2a1f5c1d7e88"
+      }
+    ],
+    "users": [
+      {
+        "id": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+        "credential": "c1b2d3e4-0000-4000-8000-000000000001",
+        "expiresAt": 1798761600000
+      },
+      {
+        "id": "01JDV7Q4ZB8M6N1K2P3R4S5T72",
+        "credential": "c1b2d3e4-0000-4000-8000-000000000002",
+        "expiresAt": null
+      }
+    ]
+  }
+}
