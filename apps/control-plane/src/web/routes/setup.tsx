@@ -37,9 +37,7 @@ function SetupPage() {
       try {
         const { challengeId, options } = await unwrap(api.setup.options.$post({ json: { setupToken } }));
         const response = await startRegistration({ optionsJSON: options as PublicKeyCredentialCreationOptionsJSON });
-        await unwrap(
-          api.setup.verify.$post({ json: { setupToken, challengeId, name: value.name.trim(), response } }),
-        );
+        await unwrap(api.setup.verify.$post({ json: { setupToken, challengeId, name: value.name.trim(), response } }));
         await queryClient.invalidateQueries({ queryKey: authStateQuery.queryKey });
         await navigate({ to: "/admin" });
       } catch (error) {

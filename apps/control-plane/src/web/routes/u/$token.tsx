@@ -108,10 +108,7 @@ function Row({ label, value }: { label: string; value: string }) {
 function SubscriptionCard({ token }: { token: string }) {
   const url = subscriptionUrl(token);
   const links = importLinks(token);
-  const qr = useMemo(
-    () => `data:image/svg+xml;utf8,${encodeURIComponent(encodeQR(url, "svg", { border: 1 }))}`,
-    [url],
-  );
+  const qr = useMemo(() => `data:image/svg+xml;utf8,${encodeURIComponent(encodeQR(url, "svg", { border: 1 }))}`, [url]);
   const clients = [
     { label: "Clash Verge / FlClash / Clash Meta", href: links.mihomo },
     { label: "sing-box", href: links.singBox },

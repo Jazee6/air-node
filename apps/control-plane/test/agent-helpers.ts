@@ -2,7 +2,10 @@ import { HEADER_NODE, HEADER_SIGNATURE, HEADER_TIMESTAMP, signingPayload } from 
 import { call } from "./helpers.ts";
 
 const b64url = (buf: ArrayBuffer) =>
-  btoa(String.fromCharCode(...new Uint8Array(buf))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
 
 export class TestAgent {
   keys!: CryptoKeyPair;
@@ -77,7 +80,6 @@ export const hello = (revision: number) =>
     arch: "amd64",
     hostname: "vps-1",
   });
-
 
 /** 创建节点、接入并建立 WebSocket，返回已收到首个全量期望状态的连接 */
 export async function connectedNode(cookie: string, name = "Node", ip = "203.0.113.10") {

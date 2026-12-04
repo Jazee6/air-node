@@ -6,13 +6,7 @@ import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import * as v from "valibot";
 import { getDb, schema } from "../db/index.ts";
-import {
-  SESSION_COOKIE,
-  clearSessionCookie,
-  newSession,
-  readSession,
-  setSessionCookie,
-} from "../auth/session.ts";
+import { SESSION_COOKIE, clearSessionCookie, newSession, readSession, setSessionCookie } from "../auth/session.ts";
 import { consumeChallenge, relyingParty, saveChallenge } from "../auth/webauthn.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { vValidator } from "../lib/validator.ts";

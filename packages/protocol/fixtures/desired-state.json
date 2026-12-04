@@ -19,14 +19,9 @@
         "security": {
           "type": "reality",
           "target": "www.example.com:443",
-          "serverNames": [
-            "www.example.com"
-          ],
+          "serverNames": ["www.example.com"],
           "privateKey": "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
-          "shortIds": [
-            "",
-            "6ba85179e30d4fc2"
-          ]
+          "shortIds": ["", "6ba85179e30d4fc2"]
         },
         "flow": "xtls-rprx-vision"
       }

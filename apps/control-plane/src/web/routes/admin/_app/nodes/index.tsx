@@ -36,7 +36,8 @@ function NodesPage() {
     {
       id: "cpu",
       header: m.node_cpu(),
-      cell: ({ row }) => (row.original.live.online && row.original.live.status ? formatPercent(row.original.live.status.cpu) : "—"),
+      cell: ({ row }) =>
+        row.original.live.online && row.original.live.status ? formatPercent(row.original.live.status.cpu) : "—",
     },
     {
       id: "memory",
@@ -54,7 +55,11 @@ function NodesPage() {
         return s ? `↓ ${formatBitrate(s.net.rxBps)} ↑ ${formatBitrate(s.net.txBps)}` : "—";
       },
     },
-    { accessorKey: "agentVersion", header: m.node_agent_version(), cell: ({ row }) => row.original.agentVersion ?? "—" },
+    {
+      accessorKey: "agentVersion",
+      header: m.node_agent_version(),
+      cell: ({ row }) => row.original.agentVersion ?? "—",
+    },
   ];
 
   return (

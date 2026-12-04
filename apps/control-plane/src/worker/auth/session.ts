@@ -18,13 +18,15 @@ export async function newSession(c: Context<AppEnv>, adminId: string) {
   const token = randomToken();
   const id = ulid();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-  const insert = getDb(c.env.DB).insert(schema.session).values({
-    id,
-    tokenHash: await sha256Hex(token),
-    adminId,
-    userAgent: c.req.header("user-agent")?.slice(0, 256) ?? null,
-    expiresAt,
-  });
+  const insert = getDb(c.env.DB)
+    .insert(schema.session)
+    .values({
+      id,
+      tokenHash: await sha256Hex(token),
+      adminId,
+      userAgent: c.req.header("user-agent")?.slice(0, 256) ?? null,
+      expiresAt,
+    });
   return { id, token, expiresAt, insert };
 }
 
@@ -49,9 +51,7 @@ export async function readSession(c: Context<AppEnv>) {
   const row = await getDb(c.env.DB)
     .select({ id: schema.session.id, adminId: schema.session.adminId })
     .from(schema.session)
-    .where(
-      and(eq(schema.session.tokenHash, await sha256Hex(token)), gt(schema.session.expiresAt, new Date())),
-    )
+    .where(and(eq(schema.session.tokenHash, await sha256Hex(token)), gt(schema.session.expiresAt, new Date())))
     .get();
   return row ?? null;
 }

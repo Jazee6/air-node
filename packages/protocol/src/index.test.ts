@@ -2,14 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as v from "valibot";
 import { describe, expect, it } from "vitest";
-import {
-  AgentMessage,
-  ControlMessage,
-  EnrollRequest,
-  EnrollResponse,
-  Envelope,
-  signingPayload,
-} from "./index.ts";
+import { AgentMessage, ControlMessage, EnrollRequest, EnrollResponse, Envelope, signingPayload } from "./index.ts";
 
 const FIXTURES = path.join(import.meta.dirname, "../fixtures");
 const fixture = (name: string): unknown => JSON.parse(readFileSync(path.join(FIXTURES, name), "utf8"));
@@ -29,7 +22,11 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
 
 describe("golden fixtures", () => {
   it("每个 fixture 都登记了 schema", () => {
-    expect(readdirSync(FIXTURES).filter((f) => f.endsWith(".json")).sort()).toEqual(Object.keys(SCHEMAS).sort());
+    expect(
+      readdirSync(FIXTURES)
+        .filter((f) => f.endsWith(".json"))
+        .sort(),
+    ).toEqual(Object.keys(SCHEMAS).sort());
   });
 
   for (const [name, schema] of Object.entries(SCHEMAS)) {

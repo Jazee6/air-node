@@ -220,7 +220,11 @@ function RoutingPolicyForm({ initial }: { initial: RoutingPolicyInput }) {
             <FieldLabel htmlFor={`routing-${name}`}>{label}</FieldLabel>
             <FieldDescription>{description}</FieldDescription>
           </FieldContent>
-          <Switch id={`routing-${name}`} checked={field.state.value} onCheckedChange={(checked) => field.handleChange(checked)} />
+          <Switch
+            id={`routing-${name}`}
+            checked={field.state.value}
+            onCheckedChange={(checked) => field.handleChange(checked)}
+          />
         </Field>
       )}
     </form.Field>
@@ -417,7 +421,11 @@ function PasskeySection() {
 
   const columns: ColumnDef<PasskeyRow>[] = [
     { accessorKey: "name", header: m.name() },
-    { accessorKey: "createdAt", header: m.passkey_created(), cell: ({ row }) => formatDateTime(row.original.createdAt) },
+    {
+      accessorKey: "createdAt",
+      header: m.passkey_created(),
+      cell: ({ row }) => formatDateTime(row.original.createdAt),
+    },
     {
       accessorKey: "lastUsedAt",
       header: m.passkey_last_used(),
@@ -555,8 +563,16 @@ function SessionSection() {
         </div>
       ),
     },
-    { accessorKey: "createdAt", header: m.session_created(), cell: ({ row }) => formatDateTime(row.original.createdAt) },
-    { accessorKey: "expiresAt", header: m.session_expires(), cell: ({ row }) => formatDateTime(row.original.expiresAt) },
+    {
+      accessorKey: "createdAt",
+      header: m.session_created(),
+      cell: ({ row }) => formatDateTime(row.original.createdAt),
+    },
+    {
+      accessorKey: "expiresAt",
+      header: m.session_expires(),
+      cell: ({ row }) => formatDateTime(row.original.expiresAt),
+    },
     {
       id: "actions",
       cell: ({ row }) => (
@@ -568,9 +584,7 @@ function SessionSection() {
               </Button>
             }
             title={m.session_revoke_title()}
-            description={
-              row.original.current ? m.session_revoke_current_description() : m.session_revoke_description()
-            }
+            description={row.original.current ? m.session_revoke_current_description() : m.session_revoke_description()}
             confirmLabel={m.revoke()}
             onConfirm={() => revoke.mutateAsync(row.original)}
           />

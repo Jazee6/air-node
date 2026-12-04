@@ -148,11 +148,7 @@ export const nodeRoutes = new Hono<AppEnv>()
   .delete("/nodes/:id", vValidator("param", IdParam), async (c) => {
     const { id } = c.req.valid("param");
     const db = getDb(c.env.DB);
-    const deleted = await db
-      .delete(schema.node)
-      .where(eq(schema.node.id, id))
-      .returning({ id: schema.node.id })
-      .get();
+    const deleted = await db.delete(schema.node).where(eq(schema.node.id, id)).returning({ id: schema.node.id }).get();
     if (!deleted) return c.json({ error: "not_found" }, 404);
     await nodeConnection(c.env, id).disconnect(true);
     return c.json({ ok: true as const });
@@ -166,33 +162,28 @@ export const nodeRoutes = new Hono<AppEnv>()
     return c.json(await newEnrollmentToken(db, id));
   })
   // ---- 入站 ----
-  .post(
-    "/nodes/:id/inbounds",
-    vValidator("param", IdParam),
-    vValidator("json", InboundInput),
-    async (c) => {
-      const { id: nodeId } = c.req.valid("param");
-      const body = c.req.valid("json");
-      const db = getDb(c.env.DB);
-      const node = await db.select({ id: schema.node.id }).from(schema.node).where(eq(schema.node.id, nodeId)).get();
-      if (!node) return c.json({ error: "not_found" }, 404);
-      if (RESERVED_PORTS.includes(body.port)) return c.json({ error: "port_reserved" }, 409);
-      if (await portTaken(db, nodeId, body.port)) return c.json({ error: "port_conflict" }, 409);
-      const id = ulid();
-      await db.insert(schema.inbound).values({
-        id,
-        nodeId,
-        name: body.name,
-        protocol: "vless",
-        port: body.port,
-        transport: { type: "raw" },
-        security: await newRealitySecurity(body.target, body.serverNames),
-        flow: "xtls-rprx-vision",
-      });
-      await pushDesiredState(c.env, [nodeId]);
-      return c.json({ id }, 201);
-    },
-  )
+  .post("/nodes/:id/inbounds", vValidator("param", IdParam), vValidator("json", InboundInput), async (c) => {
+    const { id: nodeId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    const db = getDb(c.env.DB);
+    const node = await db.select({ id: schema.node.id }).from(schema.node).where(eq(schema.node.id, nodeId)).get();
+    if (!node) return c.json({ error: "not_found" }, 404);
+    if (RESERVED_PORTS.includes(body.port)) return c.json({ error: "port_reserved" }, 409);
+    if (await portTaken(db, nodeId, body.port)) return c.json({ error: "port_conflict" }, 409);
+    const id = ulid();
+    await db.insert(schema.inbound).values({
+      id,
+      nodeId,
+      name: body.name,
+      protocol: "vless",
+      port: body.port,
+      transport: { type: "raw" },
+      security: await newRealitySecurity(body.target, body.serverNames),
+      flow: "xtls-rprx-vision",
+    });
+    await pushDesiredState(c.env, [nodeId]);
+    return c.json({ id }, 201);
+  })
   .patch("/inbounds/:id", vValidator("param", IdParam), vValidator("json", InboundInput), async (c) => {
     const { id } = c.req.valid("param");
     const body = c.req.valid("json");

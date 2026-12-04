@@ -14,7 +14,8 @@ function OverviewPage() {
         <EmptyMedia variant="icon">
           <ServerIcon />
         </EmptyMedia>
-        <EmptyTitle>{m.overview_empty_title()}</EmptyTitle>      </EmptyHeader>
+        <EmptyTitle>{m.overview_empty_title()}</EmptyTitle>{" "}
+      </EmptyHeader>
     </Empty>
   );
 }

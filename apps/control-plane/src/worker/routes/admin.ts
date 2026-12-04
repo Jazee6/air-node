@@ -123,11 +123,7 @@ export const adminRoutes = new Hono<AppEnv>()
     const { id } = c.req.valid("param");
     const { adminId } = c.get("session");
     const db = getDb(c.env.DB);
-    const total = await db
-      .select({ n: count() })
-      .from(schema.passkey)
-      .where(eq(schema.passkey.adminId, adminId))
-      .get();
+    const total = await db.select({ n: count() }).from(schema.passkey).where(eq(schema.passkey.adminId, adminId)).get();
     // 至少保留一个 Passkey，否则管理员将无法再登录
     if ((total?.n ?? 0) <= 1) return c.json({ error: "last_passkey" }, 409);
     const deleted = await db

@@ -37,7 +37,10 @@ export async function userView(d1: D1Database, user: UserRow, now = Date.now()) 
 /** 用户经节点组可用的全部入站，按节点与入站顺序排列；节点尚无公网 IP 时跳过 */
 export async function userProxies(d1: D1Database, user: UserRow): Promise<SubscriptionProxy[]> {
   const rows = await getDb(d1)
-    .selectDistinct({ inbound: schema.inbound, node: { name: schema.node.name, publicIp: schema.node.publicIp, createdAt: schema.node.createdAt } })
+    .selectDistinct({
+      inbound: schema.inbound,
+      node: { name: schema.node.name, publicIp: schema.node.publicIp, createdAt: schema.node.createdAt },
+    })
     .from(schema.userNodeGroup)
     .innerJoin(schema.nodeGroupMember, eq(schema.nodeGroupMember.groupId, schema.userNodeGroup.groupId))
     .innerJoin(schema.node, eq(schema.node.id, schema.nodeGroupMember.nodeId))

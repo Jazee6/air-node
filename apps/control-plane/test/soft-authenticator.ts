@@ -11,7 +11,10 @@ import type {
 const enc = new TextEncoder();
 
 function b64url(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
 }
 function fromB64url(s: string): Uint8Array {
   const bin = atob(s.replaceAll("-", "+").replaceAll("_", "/"));
@@ -70,10 +73,7 @@ export class SoftAuthenticator {
     return b64url(this.credentialId);
   }
 
-  async register(
-    options: PublicKeyCredentialCreationOptionsJSON,
-    origin: string,
-  ): Promise<RegistrationResponseJSON> {
+  async register(options: PublicKeyCredentialCreationOptionsJSON, origin: string): Promise<RegistrationResponseJSON> {
     this.keys = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
       "sign",
       "verify",
@@ -133,9 +133,7 @@ export class SoftAuthenticator {
       Uint8Array.of(0x05), // UP | UV
       Uint8Array.of((c >>> 24) & 255, (c >>> 16) & 255, (c >>> 8) & 255, c & 255),
     );
-    const clientDataJSON = enc.encode(
-      JSON.stringify({ type: "webauthn.get", challenge: options.challenge, origin }),
-    );
+    const clientDataJSON = enc.encode(JSON.stringify({ type: "webauthn.get", challenge: options.challenge, origin }));
     const raw = new Uint8Array(
       await crypto.subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },

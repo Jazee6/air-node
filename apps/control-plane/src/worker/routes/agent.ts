@@ -1,10 +1,4 @@
-import {
-  EnrollRequest,
-  HEADER_NODE,
-  HEADER_SIGNATURE,
-  HEADER_TIMESTAMP,
-  signingPayload,
-} from "@airnode/protocol";
+import { EnrollRequest, HEADER_NODE, HEADER_SIGNATURE, HEADER_TIMESTAMP, signingPayload } from "@airnode/protocol";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { SIGNATURE_WINDOW_SECONDS } from "../constants.ts";

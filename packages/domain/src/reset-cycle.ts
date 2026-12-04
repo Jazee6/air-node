@@ -1,8 +1,5 @@
 /** 重置周期（architecture §5.2）：周期边界按实例时区计算 */
-export type ResetCycle =
-  | { type: "monthly"; day: number }
-  | { type: "every"; days: number }
-  | { type: "never" };
+export type ResetCycle = { type: "monthly"; day: number } | { type: "every"; days: number } | { type: "never" };
 
 export type Period = {
   /** 周期起点（毫秒时间戳），也是周期标识 */

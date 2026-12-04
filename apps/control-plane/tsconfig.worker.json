@@ -6,14 +6,7 @@
     "emitDeclarationOnly": true,
     "declarationDir": "./node_modules/.tmp/worker-dts",
     "tsBuildInfoFile": "./node_modules/.tmp/worker.tsbuildinfo",
-    "types": [
-      "./worker-configuration.d.ts",
-      "@cloudflare/vitest-plugin/types"
-    ]
+    "types": ["./worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
   },
-  "include": [
-    "src/worker",
-    "src/shared",
-    "test"
-  ]
+  "include": ["src/worker", "src/shared", "test"]
 }

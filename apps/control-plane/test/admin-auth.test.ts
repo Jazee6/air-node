@@ -90,7 +90,12 @@ describe("管理员认证", () => {
     const stranger = new SoftAuthenticator();
     const opts = (await (await call("/api/auth/login/options", { method: "POST" })).json()) as any;
     await stranger.register(
-      { rp: { id: "airnode.test", name: "x" }, user: { id: "eA", name: "x", displayName: "x" }, challenge: "AA", pubKeyCredParams: [] },
+      {
+        rp: { id: "airnode.test", name: "x" },
+        user: { id: "eA", name: "x", displayName: "x" },
+        challenge: "AA",
+        pubKeyCredParams: [],
+      },
       ORIGIN,
     );
     const response = await stranger.authenticate(opts.options, ORIGIN);

@@ -1,12 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "lib": [
-      "es2024",
-      "dom"
-    ]
+    "lib": ["es2024", "dom"]
   },
-  "include": [
-    "src"
-  ]
+  "include": ["src"]
 }

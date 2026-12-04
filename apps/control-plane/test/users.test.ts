@@ -84,7 +84,12 @@ describe("用户、节点组与变更传播", () => {
 
     // 禁用 → 移除
     await call(`/api/admin/users/${userId}`, { method: "PUT", cookie, body: userBody([group.id], { disabled: true }) });
-    expect(await box.next()).toMatchObject({ type: "patch", baseRevision: 2, revision: 3, ops: [{ op: "remove_user", userId }] });
+    expect(await box.next()).toMatchObject({
+      type: "patch",
+      baseRevision: 2,
+      revision: 3,
+      ops: [{ op: "remove_user", userId }],
+    });
 
     // 已到期 → 仍然不下发；续期 → 恢复
     await call(`/api/admin/users/${userId}`, {
@@ -93,7 +98,11 @@ describe("用户、节点组与变更传播", () => {
       body: userBody([group.id], { expiresAt: Date.now() - 1000 }),
     });
     const future = Date.now() + 86_400_000;
-    await call(`/api/admin/users/${userId}`, { method: "PUT", cookie, body: userBody([group.id], { expiresAt: future }) });
+    await call(`/api/admin/users/${userId}`, {
+      method: "PUT",
+      cookie,
+      body: userBody([group.id], { expiresAt: future }),
+    });
     expect(await box.next()).toMatchObject({
       revision: 4,
       ops: [{ op: "upsert_user", user: { id: userId, credential, expiresAt: future } }],

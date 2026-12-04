@@ -13,8 +13,12 @@
     "db:generate": "bun run --cwd apps/control-plane db:generate",
     "db:migrate:local": "bun run --cwd apps/control-plane db:migrate:local",
     "cf-typegen": "wrangler types apps/control-plane/worker-configuration.d.ts --env-file .dev.vars.example",
+    "fmt": "bun fmt --no-script --ignore-pattern '**/routeTree.gen.ts' --ignore-pattern '**/paraglide/**' --ignore-pattern '**/migrations/meta/**' --ignore-pattern '**/components/ui/**' --ignore-pattern '**/worker-configuration.d.ts'",
     "typecheck": "bun run --filter '*' typecheck",
     "test": "bun run --filter '*' test"
+  },
+  "prettier": {
+    "printWidth": 120
   },
   "cloudflare": {
     "bindings": {

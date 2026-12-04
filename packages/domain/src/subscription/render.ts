@@ -31,7 +31,12 @@ export function placeholderProxy(name: string): SubscriptionProxy {
     protocol: "vless",
     credential: "00000000-0000-4000-8000-000000000000",
     flow: "",
-    security: { type: "reality", serverName: "invalid", publicKey: "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8", shortId: "" },
+    security: {
+      type: "reality",
+      serverName: "invalid",
+      publicKey: "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
+      shortId: "",
+    },
     requires: [],
   };
 }
