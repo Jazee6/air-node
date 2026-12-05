@@ -5,8 +5,9 @@ import { authRoutes } from "./routes/auth.ts";
 import { installRoutes } from "./routes/install.ts";
 import { portalRoutes } from "./routes/portal.ts";
 import { publicRoutes } from "./routes/public.ts";
-import { isInitialized, setupRoutes } from "./routes/setup.ts";
+import { setupRoutes } from "./routes/setup.ts";
 import { subscriptionRoutes } from "./routes/subscription.ts";
+import { notFound, serveSpa } from "./spa.ts";
 import type { AppEnv } from "./types.ts";
 
 const api = new Hono<AppEnv>()
@@ -29,12 +30,10 @@ export const app = new Hono<AppEnv>()
   .route("/agent", agentRoutes)
   .route("/s", subscriptionRoutes)
   .route("/", installRoutes)
-  // /setup 先进入 Worker：初始化完成后返回真正的 404，否则交回 SPA
-  .get("/setup", async (c) => {
-    if (await isInitialized(c.env.DB)) return c.text("Not Found", 404);
-    return c.env.ASSETS.fetch(new URL("/index.html", c.req.url));
-  })
   .all("/api/*", (c) => c.json({ error: "not_found" }, 404))
-  .all("/agent/*", (c) => c.json({ error: "not_found" }, 404));
+  .all("/agent/*", (c) => c.json({ error: "not_found" }, 404))
+  // 页面与静态文件（ADR-0008）
+  .get("*", serveSpa)
+  .all("*", notFound);
 
 export type AppType = typeof api;

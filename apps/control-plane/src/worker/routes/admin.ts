@@ -4,15 +4,17 @@ import { isoBase64URL, isoUint8Array } from "@simplewebauthn/server/helpers";
 import { and, count, desc, eq, gt } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
+import { AdminPath } from "../../shared/admin-path.ts";
 import { InstanceSettings } from "../../shared/settings.ts";
 import { clearSessionCookie, requireAdmin } from "../auth/session.ts";
 import { RP_NAME, consumeChallenge, relyingParty, saveChallenge } from "../auth/webauthn.ts";
 import { getDb, schema } from "../db/index.ts";
 import { vValidator } from "../lib/validator.ts";
-import { readSettings, writeSettings } from "../settings.ts";
+import { readAdminPath, readSettings, writeSetting, writeSettings } from "../settings.ts";
 import { enrolledNodeIds, pushDesiredState } from "../desired-state.ts";
 import { certificateRoutes } from "./certificates.ts";
 import { nodeRoutes } from "./nodes.ts";
+import { notificationRoutes } from "./notifications.ts";
 import { templateRoutes } from "./templates.ts";
 import { usageRoutes } from "./usage.ts";
 import { userRoutes } from "./users.ts";
@@ -149,6 +151,14 @@ export const adminRoutes = new Hono<AppEnv>()
     }
     return c.json(settings);
   })
+  // 管理路径（ADR-0008）：只有已登录的管理员能读到
+  .get("/settings/admin-path", async (c) => c.json({ adminPath: await readAdminPath(c.env.DB) }))
+  .put("/settings/admin-path", vValidator("json", v.object({ adminPath: AdminPath })), async (c) => {
+    const { adminPath } = c.req.valid("json");
+    await writeSetting(c.env.DB, "adminPath", adminPath);
+    return c.json({ adminPath });
+  })
+  .route("/", notificationRoutes)
   .route("/", certificateRoutes)
   .route("/", nodeRoutes)
   .route("/", userRoutes)

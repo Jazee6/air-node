@@ -26,7 +26,7 @@ import { generateX25519KeyPair, randomHex, randomToken, sha256Hex } from "../lib
 import { vValidator } from "../lib/validator.ts";
 import type { NodeLiveInfo } from "../node-connection.ts";
 import { capEvent, nodePeriod, nodeTrafficColumns, type NodeTrafficView, nodeTrafficViews } from "../node-traffic.ts";
-import { writeEvents } from "../events.ts";
+import { publishEvents } from "../notifications.ts";
 import { readRoutingPolicy, writeRoutingPolicy } from "../routing-policy.ts";
 import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
@@ -80,6 +80,7 @@ const NODE_EVENT_TYPES = [
   "node.over_cap",
   "node.cap_restored",
   "node.traffic_warning",
+  "certificate.failed",
 ] as const;
 
 type Certificate = typeof schema.certificate.$inferSelect;
@@ -374,7 +375,7 @@ export const nodeRoutes = new Hono<AppEnv>()
       .where(eq(schema.node.id, id));
     // 周期改变时，Agent 重新上报前本周期没有数据：不据此记录事件
     const event = cycleChanged ? null : capEvent(id, before.get(id)!.overCap, after.get(id)!.overCap);
-    await Promise.all([pushDesiredState(c.env, [id]), event ? writeEvents(c.env.DB, [event]) : null]);
+    await Promise.all([pushDesiredState(c.env, [id]), event ? publishEvents(c.env, [event], c.executionCtx) : null]);
     return c.json({ traffic: after.get(id)! });
   })
   /**

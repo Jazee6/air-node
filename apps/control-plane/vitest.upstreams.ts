@@ -32,6 +32,8 @@ const state = {
   /** 每个 ACME 请求类型第一次返回 badNonce，检验客户端的重试 */
   badNonceOnce: new Set<string>(),
   requests: [] as string[],
+  /** 假推送服务收到的推送 */
+  pushes: [] as { path: string; authorization: string | null; encoding: string | null; bytes: number }[],
   seq: 0,
 };
 
@@ -48,6 +50,7 @@ function reset() {
   state.orders.clear();
   state.badNonceOnce.clear();
   state.requests = [];
+  state.pushes = [];
 }
 
 // ---------------- Cloudflare API ----------------
@@ -265,7 +268,21 @@ export async function upstreams(req: Request): Promise<Response> {
       orders: [...state.orders.values()],
       accounts: state.accounts.length,
       requests: state.requests,
+      pushes: state.pushes,
     });
+  }
+  // 假 Web Push 服务：路径以 /gone 开头的订阅已注销，以 /fail 开头的暂时失败
+  if (url.host === "push.test") {
+    const bytes = (await req.arrayBuffer()).byteLength;
+    state.pushes.push({
+      path: url.pathname,
+      authorization: req.headers.get("authorization"),
+      encoding: req.headers.get("content-encoding"),
+      bytes,
+    });
+    if (url.pathname.startsWith("/gone")) return new Response("gone", { status: 410 });
+    if (url.pathname.startsWith("/fail")) return new Response("unavailable", { status: 503 });
+    return new Response(null, { status: 201 });
   }
   if (url.host === "api.cloudflare.com") {
     const body = req.method === "POST" || req.method === "PATCH" ? await req.json() : null;

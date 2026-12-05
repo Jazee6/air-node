@@ -12,17 +12,23 @@ export type DomainEvent =
   /** 节点超限解除：周期重置、上限提高或校准 */
   | { type: "node.cap_restored"; payload: { nodeId: string } }
   /** 节点流量首次达到上限的 90%（每周期一次） */
-  | { type: "node.traffic_warning"; payload: { nodeId: string } };
+  | { type: "node.traffic_warning"; payload: { nodeId: string } }
+  /** 证书签发 Workflow 重试用尽后最终失败 */
+  | { type: "certificate.failed"; payload: { nodeId: string; error: string } };
 
 export function eventRow(e: DomainEvent, now = Date.now()) {
   return { id: ulid(now), type: e.type, payload: e.payload, createdAt: new Date(now) };
 }
 
-export async function writeEvents(d1: D1Database, events: DomainEvent[]) {
-  if (events.length === 0) return;
+export type EventRow = ReturnType<typeof eventRow>;
+
+export async function writeEvents(d1: D1Database, events: DomainEvent[]): Promise<EventRow[]> {
+  if (events.length === 0) return [];
   const db = getDb(d1);
-  const [first, ...rest] = events.map((e) => db.insert(schema.events).values(eventRow(e)));
+  const rows = events.map((e) => eventRow(e));
+  const [first, ...rest] = rows.map((row) => db.insert(schema.events).values(row));
   await db.batch([first!, ...rest]);
+  return rows;
 }
 
 /** 用户可用性在前后两个状态间变化时对应的事件 */

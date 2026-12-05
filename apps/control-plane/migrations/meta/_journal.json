@@ -64,6 +64,13 @@
       "when": 1796462755070,
       "tag": "0008_node_traffic",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796470864638,
+      "tag": "0009_notifications",
+      "breakpoints": true
     }
   ]
 }

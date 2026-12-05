@@ -10,6 +10,7 @@ import { SESSION_COOKIE, clearSessionCookie, newSession, readSession, setSession
 import { consumeChallenge, relyingParty, saveChallenge } from "../auth/webauthn.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { vValidator } from "../lib/validator.ts";
+import { writeSettingStatement } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
 import { isInitialized } from "./setup.ts";
 
@@ -69,6 +70,8 @@ export const authRoutes = new Hono<AppEnv>()
           .set({ counter: result.authenticationInfo.newCounter, lastUsedAt: new Date() })
           .where(eq(schema.passkey.id, pk.id)),
         session.insert,
+        // 通知中的链接指向管理员实际使用的地址
+        writeSettingStatement(c.env.DB, "origin", origin),
       ]);
       setSessionCookie(c, session.token, session.expiresAt);
       return c.json({ ok: true as const });

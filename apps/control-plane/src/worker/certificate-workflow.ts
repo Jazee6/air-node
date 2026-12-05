@@ -5,6 +5,7 @@ import { type CertificatePlan, certificatePlan, saveAcmeCertificate, syncNodeDns
 import { nodeConnection } from "./desired-state.ts";
 import { AcmeClient, AcmeError, generateAccountKey, pemBlock } from "./lib/acme.ts";
 import { CloudflareDns } from "./lib/cloudflare.ts";
+import { publishEvents } from "./notifications.ts";
 
 export type CertificateParams = { nodeId: string };
 
@@ -43,6 +44,19 @@ export class CertificateWorkflow extends WorkflowEntrypoint<Env, CertificatePara
 
   override async run(event: WorkflowEvent<CertificateParams>, step: WorkflowStep): Promise<string | null> {
     const { nodeId } = event.payload;
+    try {
+      return await this.issue(nodeId, step);
+    } catch (error) {
+      // 重试用尽或不可重试：记录“证书签发失败”，按管理员的选择发出通知
+      const message = error instanceof Error ? error.message : String(error);
+      await step.do("report failure", RETRY, () =>
+        publishEvents(this.env, [{ type: "certificate.failed", payload: { nodeId, error: message.slice(0, 500) } }]),
+      );
+      throw error;
+    }
+  }
+
+  private async issue(nodeId: string, step: WorkflowStep): Promise<string | null> {
     const plan = await step.do("plan", () => certificatePlan(this.env, nodeId));
     if (!plan) return null;
 

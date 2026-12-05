@@ -7,9 +7,9 @@
   "observability": { "enabled": true },
   "assets": {
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    // 只有这些路径先进入 Worker，其余由 Static Assets 直接响应（SPA 回退）
-    "run_worker_first": ["/api/*", "/s/*", "/agent/*", "/install.sh", "/setup"],
+    // 页面一律由 Worker 返回（管理路径存放在 D1，ADR-0008）；只有构建产物 /assets/* 直接由 Static Assets 响应
+    "not_found_handling": "none",
+    "run_worker_first": ["/*", "!/assets/*"],
   },
   "d1_databases": [
     {
@@ -19,6 +19,8 @@
       "migrations_dir": "apps/control-plane/migrations",
     },
   ],
+  // 邮件通知（ADR-0009）：免费套餐下只能发给账号内已验证的地址；未配置 Email Routing 时发送报错，不影响部署
+  "send_email": [{ "name": "EMAIL" }],
   "durable_objects": {
     "bindings": [{ "name": "NODE_CONNECTION", "class_name": "NodeConnection" }],
   },

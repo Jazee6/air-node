@@ -72,8 +72,10 @@ describe("管理员认证", () => {
     expect(await state.json()).toEqual({ initialized: true, authenticated: true });
   });
 
-  it("初始化后 /setup 与 /api/setup/* 都返回 404", async () => {
-    expect((await call("/setup")).status).toBe(404);
+  it("初始化后 /api/setup 的初始化接口返回 404，/setup 只用于找回管理路径", async () => {
+    const page = await call("/setup");
+    expect(page.status).toBe(200);
+    expect(await page.text()).not.toContain("airnode-admin-path");
     const res = await call("/api/setup/options", { method: "POST", body: { setupToken: SETUP_TOKEN } });
     expect(res.status).toBe(404);
   });

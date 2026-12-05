@@ -6,6 +6,7 @@ import { enrolledNodeIds, pushDesiredState, reachableNodeIds } from "./desired-s
 import { availabilityEvent, type DomainEvent, writeEvents } from "./events.ts";
 import { readSettings } from "./settings.ts";
 import { capEvent, nodePeriod, nodeTrafficColumns, nodeTrafficViews } from "./node-traffic.ts";
+import { publishEvents, retryNotifications } from "./notifications.ts";
 import { billedByPeriod } from "./usage.ts";
 
 export const CRON_EVERY_5_MIN = "*/5 * * * *";
@@ -23,6 +24,7 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
       await Promise.all([
         checkTransitions(env, controller.scheduledTime),
         checkNodePeriods(env, controller.scheduledTime),
+        retryNotifications(env),
       ]);
       return;
     case CRON_DAILY: {
@@ -123,7 +125,7 @@ export async function checkNodePeriods(env: Env, windowEnd: number) {
       env,
       candidates.map((n) => n.id),
     ),
-    writeEvents(env.DB, events),
+    publishEvents(env, events),
   ]);
 }
 

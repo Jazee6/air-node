@@ -27,7 +27,7 @@ import { CSR_TIMEOUT_MS, LIVE_USAGE_TIMEOUT_MS, OFFLINE_AFTER_MS, ONLINE_GRACE_M
 import { getDb, schema } from "./db/index.ts";
 import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
 import { buildDesiredState, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
-import { writeEvents } from "./events.ts";
+import { publishEvents } from "./notifications.ts";
 import { certificateFingerprint } from "./lib/crypto.ts";
 import {
   persistEvents,
@@ -202,7 +202,7 @@ export class NodeConnection extends DurableObject<Env> {
     const stored = await this.ctx.storage.get<unknown>(["nodeId", "offlineAt"]);
     const nodeId = stored.get("nodeId") as string | undefined;
     if (!nodeId || stored.get("offlineAt") !== undefined) return;
-    await writeEvents(this.env.DB, [{ type: "node.offline", payload: { nodeId } }]);
+    await publishEvents(this.env, [{ type: "node.offline", payload: { nodeId } }]);
     await this.ctx.storage.put("offlineAt", now);
   }
 
@@ -214,7 +214,7 @@ export class NodeConnection extends DurableObject<Env> {
       this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS),
       offlineAt === undefined
         ? null
-        : writeEvents(this.env.DB, [{ type: "node.online", payload: { nodeId } }]).then(() =>
+        : publishEvents(this.env, [{ type: "node.online", payload: { nodeId } }]).then(() =>
             this.ctx.storage.delete("offlineAt"),
           ),
     ]);
@@ -250,7 +250,7 @@ export class NodeConnection extends DurableObject<Env> {
     const { timezone } = await readSettings(this.env.DB);
     await persistNodeTraffic(this.env.DB, nodeId, r, pending, timezone, now);
     const { events, warnedPeriod } = persistEvents(nodeId, prev, next, capBytes, direction);
-    await writeEvents(this.env.DB, events);
+    await publishEvents(this.env, events);
     await this.ctx.storage.put({ ntMeter: { seen: ntSeen, pending: {} }, ntPersisted: { ...next, warnedPeriod } });
   }
 

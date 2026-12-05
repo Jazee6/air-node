@@ -7,7 +7,9 @@ import { ulid } from "@airnode/domain";
 import { getDb, schema } from "../db/index.ts";
 import { newSession, setSessionCookie } from "../auth/session.ts";
 import { ADMIN_ID, RP_NAME, consumeChallenge, relyingParty, saveChallenge } from "../auth/webauthn.ts";
+import { DEFAULT_ADMIN_PATH } from "../../shared/admin-path.ts";
 import { safeEqual } from "../lib/crypto.ts";
+import { readAdminPath, writeSetting, writeSettingStatement } from "../settings.ts";
 import { vValidator } from "../lib/validator.ts";
 import type { AppEnv } from "../types.ts";
 
@@ -19,7 +21,23 @@ export async function isInitialized(db: D1Database) {
 const SetupToken = v.object({ setupToken: v.pipe(v.string(), v.minLength(1)) });
 
 export const setupRoutes = new Hono<AppEnv>()
-  // 初始化完成后，整个 /api/setup 都返回 404
+  /**
+   * 找回管理路径（ADR-0008）：凭初始化令牌查看，或重置为默认的 /admin。只在初始化完成后可用。
+   */
+  .post(
+    "/recover",
+    vValidator("json", v.object({ ...SetupToken.entries, reset: v.optional(v.boolean(), false) })),
+    async (c) => {
+      if (!(await isInitialized(c.env.DB))) return c.json({ error: "not_found" }, 404);
+      const { setupToken, reset } = c.req.valid("json");
+      const expected = c.env.SETUP_TOKEN;
+      if (!expected) return c.json({ error: "setup_token_not_configured" }, 503);
+      if (!(await safeEqual(setupToken, expected))) return c.json({ error: "invalid_setup_token" }, 403);
+      if (reset) await writeSetting(c.env.DB, "adminPath", DEFAULT_ADMIN_PATH);
+      return c.json({ adminPath: reset ? DEFAULT_ADMIN_PATH : await readAdminPath(c.env.DB) });
+    },
+  )
+  // 初始化完成后，其余 /api/setup 都返回 404
   .use(async (c, next) => {
     if (await isInitialized(c.env.DB)) return c.json({ error: "not_found" }, 404);
     await next();
@@ -92,6 +110,7 @@ export const setupRoutes = new Hono<AppEnv>()
           }),
           session.insert,
           db.insert(schema.events).values({ id: ulid(), type: "admin.initialized", payload: {} }),
+          writeSettingStatement(c.env.DB, "origin", origin),
         ]);
       } catch {
         return c.json({ error: "not_found" }, 404);

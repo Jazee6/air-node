@@ -78,6 +78,38 @@ export const events = sqliteTable(
   (t) => [index("events_type_idx").on(t.type, t.createdAt)],
 );
 
+// ---------------- 通知（ADR-0009） ----------------
+
+/** 管理员登记的、接收浏览器推送的浏览器 */
+export const pushDevice = sqliteTable("push_device", {
+  id: text("id").primaryKey(),
+  /** 推送服务分配的地址，本身就是推送凭据的一部分，不对外展示 */
+  endpoint: text("endpoint").notNull().unique(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  userAgent: text("user_agent"),
+  createdAt: createdAt(),
+});
+
+/**
+ * 待投递的通知：每个 (事件, 投递目标) 一行，送达后删除；1 小时仍未送达则放弃。
+ * target 为 "email" 或 "push:<推送设备 ID>"。
+ */
+export const notificationDelivery = sqliteTable(
+  "notification_delivery",
+  {
+    id: text("id").primaryKey(),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    target: text("target").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("notification_delivery_unique").on(t.eventId, t.target)],
+);
+
 // ---------------- 节点 ----------------
 
 export const node = sqliteTable("node", {
