@@ -13,8 +13,8 @@ func TestSignAndVerify(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	other, _, _ := ed25519.GenerateKey(rand.Reader)
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "airnode-agent-linux-amd64")
-	if err := os.WriteFile(bin, []byte("binary"), 0o755); err != nil {
+	bin := filepath.Join(dir, "airnode-agent-linux-amd64.tar.gz")
+	if err := os.WriteFile(bin, []byte("binary"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Build("v1.2.3", []string{bin})
@@ -59,7 +59,7 @@ func TestSignAndVerify(t *testing.T) {
 }
 
 func TestParseManifestRejects(t *testing.T) {
-	good := `{"version":"v1.0.0","artifacts":[{"name":"airnode-agent-linux-amd64","os":"linux","arch":"amd64","sha256":"` +
+	good := `{"version":"v1.0.0","artifacts":[{"name":"airnode-agent-linux-amd64.tar.gz","os":"linux","arch":"amd64","sha256":"` +
 		strings.Repeat("a", 64) + `","size":10}]}`
 	if _, err := ParseManifest([]byte(good)); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,8 @@ func TestParseManifestRejects(t *testing.T) {
 		"unknown field": strings.Replace(good, `"version"`, `"url":"x","version"`, 1),
 		"bad version":   strings.Replace(good, "v1.0.0", "1.0.0", 1),
 		"name mismatch": strings.Replace(good, `"arch":"amd64"`, `"arch":"arm64"`, 1),
-		"path name":     strings.Replace(good, "airnode-agent-linux-amd64", "../airnode-agent-linux-amd64", 1),
+		"not archive":   strings.Replace(good, "airnode-agent-linux-amd64.tar.gz", "airnode-agent-linux-amd64", 1),
+		"path name":     strings.Replace(good, "airnode-agent-linux-amd64.tar.gz", "../airnode-agent-linux-amd64.tar.gz", 1),
 		"bad digest":    strings.Replace(good, strings.Repeat("a", 64), "zz", 1),
 		"oversize":      strings.Replace(good, `"size":10`, `"size":999999999999`, 1),
 		"trailing":      good + "{}",

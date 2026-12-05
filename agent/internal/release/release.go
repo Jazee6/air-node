@@ -26,6 +26,8 @@ const (
 	DefaultBase   = "https://github.com/Jazee6/air-node/releases/download"
 	ManifestFile  = "manifest.json"
 	SignatureFile = "manifest.json.sig"
+	// BinaryName 是发布压缩包内可执行文件的名称
+	BinaryName = "airnode-agent"
 
 	MaxManifestSize  = 64 << 10
 	MaxSignatureSize = 1 << 10
@@ -37,7 +39,7 @@ const (
 
 var (
 	versionRe  = regexp.MustCompile(`^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$`)
-	artifactRe = regexp.MustCompile(`^airnode-agent-linux-(amd64|arm64)$`)
+	artifactRe = regexp.MustCompile(`^airnode-agent-linux-(amd64|arm64)\.tar\.gz$`)
 	sha256Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -113,7 +115,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	}
 	seen := map[string]bool{}
 	for _, a := range m.Artifacts {
-		if !artifactRe.MatchString(a.Name) || a.Name != "airnode-agent-"+a.OS+"-"+a.Arch || seen[a.Name] {
+		if !artifactRe.MatchString(a.Name) || a.Name != "airnode-agent-"+a.OS+"-"+a.Arch+".tar.gz" || seen[a.Name] {
 			return nil, fmt.Errorf("invalid manifest: artifact %q", a.Name)
 		}
 		seen[a.Name] = true
@@ -124,7 +126,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// Build 由二进制文件生成清单（CI 调用）。文件名必须是 airnode-agent-linux-<arch>。
+// Build 由发布压缩包生成清单（CI 调用）。文件名必须是 airnode-agent-linux-<arch>.tar.gz。
 func Build(version string, files []string) (Manifest, error) {
 	if !ValidVersion(version) {
 		return Manifest{}, fmt.Errorf("invalid version %q (want vMAJOR.MINOR.PATCH)", version)

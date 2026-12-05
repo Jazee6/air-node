@@ -1,6 +1,9 @@
 package helper
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -35,24 +38,52 @@ type releaseServer struct {
 	files map[string][]byte
 }
 
-// newRelease 发布 version：清单、签名与 amd64 二进制（内容为 "airnode-agent <version>"）
-func newRelease(t *testing.T, key ed25519.PrivateKey, version string) *releaseServer {
+func makeTarGz(t *testing.T, entries map[string][]byte) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "airnode-agent-linux-amd64")
-	if err := os.WriteFile(bin, []byte("airnode-agent "+version+"\n"), 0o755); err != nil {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	m, err := release.Build(version, []string{bin})
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// newRelease 发布 version：清单、签名与 amd64 压缩包（内含 airnode-agent，内容为 "airnode-agent <version>"）
+func newRelease(t *testing.T, key ed25519.PrivateKey, version string) *releaseServer {
+	t.Helper()
+	return newReleaseArchive(t, key, version, makeTarGz(t, map[string][]byte{
+		release.BinaryName: []byte("airnode-agent " + version + "\n"),
+	}))
+}
+
+func newReleaseArchive(t *testing.T, key ed25519.PrivateKey, version string, archiveRaw []byte) *releaseServer {
+	t.Helper()
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "airnode-agent-linux-amd64.tar.gz")
+	if err := os.WriteFile(archive, archiveRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := release.Build(version, []string{archive})
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw := m.Encode()
-	binRaw, _ := os.ReadFile(bin)
 	rs := &releaseServer{files: map[string][]byte{
-		"/" + version + "/manifest.json":             raw,
-		"/" + version + "/manifest.json.sig":         release.Sign(key, raw),
-		"/" + version + "/airnode-agent-linux-amd64": binRaw,
+		"/" + version + "/manifest.json":                    raw,
+		"/" + version + "/manifest.json.sig":                release.Sign(key, raw),
+		"/" + version + "/airnode-agent-linux-amd64.tar.gz": archiveRaw,
 	}}
 	rs.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := rs.files[r.URL.Path]
@@ -193,15 +224,17 @@ func TestUpgradeRejects(t *testing.T) {
 			rs.files["/v1.1.0/manifest.json"] = []byte(strings.Replace(string(rs.files["/v1.1.0/manifest.json"]), "\"size\"", "\"size\" ", 1))
 		}, "signature does not match"},
 		"wrong version in manifest": {"v1.2.0", func(e *upgradeEnv, rs *releaseServer) {
-			for _, f := range []string{"manifest.json", "manifest.json.sig", "airnode-agent-linux-amd64"} {
+			for _, f := range []string{"manifest.json", "manifest.json.sig", "airnode-agent-linux-amd64.tar.gz"} {
 				rs.files["/v1.2.0/"+f] = rs.files["/v1.1.0/"+f]
 			}
 		}, "manifest is for v1.1.0"},
 		"checksum mismatch": {"v1.1.0", func(e *upgradeEnv, rs *releaseServer) {
-			rs.files["/v1.1.0/airnode-agent-linux-amd64"] = []byte("airnode-agent v6.6.6\n")
+			raw := append([]byte(nil), rs.files["/v1.1.0/airnode-agent-linux-amd64.tar.gz"]...)
+			raw[len(raw)-1] ^= 0xff
+			rs.files["/v1.1.0/airnode-agent-linux-amd64.tar.gz"] = raw
 		}, "checksum does not match"},
-		"oversize binary": {"v1.1.0", func(e *upgradeEnv, rs *releaseServer) {
-			rs.files["/v1.1.0/airnode-agent-linux-amd64"] = append(rs.files["/v1.1.0/airnode-agent-linux-amd64"], "extra"...)
+		"oversize archive": {"v1.1.0", func(e *upgradeEnv, rs *releaseServer) {
+			rs.files["/v1.1.0/airnode-agent-linux-amd64.tar.gz"] = append(rs.files["/v1.1.0/airnode-agent-linux-amd64.tar.gz"], "extra"...)
 		}, "does not match the manifest"},
 		"downgrade": {"v1.1.0", func(e *upgradeEnv, rs *releaseServer) {
 			e.h.Upgrader.CurrentVersion = "v1.1.0"
@@ -311,5 +344,19 @@ func TestUpgradeRollsBackWhenAgentFails(t *testing.T) {
 	}
 	if got := e.installed(t); got != "airnode-agent v1.0.0" {
 		t.Fatal("not rolled back:", got)
+	}
+}
+
+func TestUpgradeRejectsMissingBinaryInArchive(t *testing.T) {
+	e, _ := newUpgradeEnv(t, func(k ed25519.PrivateKey) *releaseServer {
+		return newReleaseArchive(t, k, "v1.1.0", makeTarGz(t, map[string][]byte{"other-file": []byte("hello")}))
+	})
+	e.request(t, UpgradeRequest{Version: "v1.1.0", ID: "req1"})
+	up := e.apply(t)
+	if up == nil || up.State != protocol.UpgradeFailed || !strings.Contains(up.Message, "does not contain airnode-agent") {
+		t.Fatalf("upgrade = %+v", up)
+	}
+	if got := e.installed(t); got != "airnode-agent v1.0.0" {
+		t.Fatal("binary replaced:", got)
 	}
 }

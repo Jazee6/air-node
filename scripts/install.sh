@@ -106,6 +106,8 @@ has_unit() { systemctl list-unit-files "$1" >/dev/null 2>&1 && systemctl list-un
 ensure_deps() {
   local pkgs=()
   command -v curl >/dev/null 2>&1 && [ -d /etc/ssl/certs ] || pkgs+=(curl ca-certificates)
+  command -v tar >/dev/null 2>&1 || pkgs+=(tar)
+  command -v gzip >/dev/null 2>&1 || pkgs+=(gzip)
   # Hysteria2 端口跳跃的 UDP 转发与原生 nftables 防火墙联动都需要 nft
   command -v nft >/dev/null 2>&1 || pkgs+=(nftables)
   if [ "$TUNE" = 1 ] && [ -n "$TOKEN" ] && ! has_unit chronyd.service && ! has_unit chrony.service &&
@@ -133,14 +135,24 @@ ensure_user() {
 }
 
 install_binary() {
-  local url="${BINARY_URL:-$RELEASE_BASE/airnode-agent-linux-$ARCH}"
-  local tmp
-  tmp="$(mktemp)"
+  local url="${BINARY_URL:-$RELEASE_BASE/airnode-agent-linux-$ARCH.tar.gz}"
+  local dir archive bin
+  dir="$(mktemp -d)"
+  archive="$dir/download"
   log "Downloading airnode-agent from $url"
-  curl -fsSL --retry 3 -o "$tmp" "$url" || { rm -f "$tmp"; die "download failed: $url"; }
+  curl -fsSL --retry 3 -o "$archive" "$url" || { rm -rf "$dir"; die "download failed: $url"; }
+  case "${url%%\?*}" in
+    *.tar.gz|*.tgz)
+      tar -xzf "$archive" -C "$dir" airnode-agent || { rm -rf "$dir"; die "failed to extract airnode-agent from $url"; }
+      bin="$dir/airnode-agent"
+      ;;
+    *)
+      bin="$archive"
+      ;;
+  esac
   # 二进制归 root 所有，airnode 用户不可写（ADR-0006）
-  install -o root -g root -m 0755 "$tmp" "$BIN"
-  rm -f "$tmp"
+  install -o root -g root -m 0755 "$bin" "$BIN"
+  rm -rf "$dir"
   "$BIN" version
 }
 

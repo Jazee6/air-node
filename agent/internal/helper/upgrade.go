@@ -1,7 +1,9 @@
 package helper
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -12,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -323,43 +326,109 @@ func (u *Upgrader) fetch(ctx context.Context, url string, limit int64) ([]byte, 
 	return raw, nil
 }
 
-// download 把二进制下载到目标同目录的临时文件（O_EXCL），校验大小与 SHA-256 后设为 0755。
+// download 下载压缩包到临时文件并校验大小与 SHA-256，再从中解压出 airnode-agent 到目标同目录的临时文件（0755）。
 func (u *Upgrader) download(ctx context.Context, url string, art *release.Artifact) (string, error) {
 	res, err := u.get(ctx, url)
 	if err != nil {
-		return "", fmt.Errorf("download binary: %w", err)
+		return "", fmt.Errorf("download archive: %w", err)
 	}
 	defer res.Body.Close()
-	f, err := os.CreateTemp(filepath.Dir(u.Binary), ".airnode-agent-*")
+	dir := filepath.Dir(u.Binary)
+	af, err := os.CreateTemp(dir, ".airnode-agent-archive-*")
 	if err != nil {
 		return "", err
 	}
-	tmp := f.Name()
-	fail := func(err error) (string, error) {
-		f.Close()
-		os.Remove(tmp)
-		return "", err
-	}
+	archivePath := af.Name()
+	defer os.Remove(archivePath)
+
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, art.Size+1))
+	n, err := io.Copy(io.MultiWriter(af, h), io.LimitReader(res.Body, art.Size+1))
 	if err != nil {
-		return fail(fmt.Errorf("download binary: %w", err))
+		af.Close()
+		return "", fmt.Errorf("download archive: %w", err)
 	}
 	if n != art.Size {
-		return fail(fmt.Errorf("binary size %d does not match the manifest (%d)", n, art.Size))
+		af.Close()
+		return "", fmt.Errorf("archive size %d does not match the manifest (%d)", n, art.Size)
 	}
 	if hex.EncodeToString(h.Sum(nil)) != art.SHA256 {
-		return fail(errors.New("binary checksum does not match the manifest"))
+		af.Close()
+		return "", errors.New("archive checksum does not match the manifest")
 	}
-	if err := f.Chmod(0o755); err != nil {
-		return fail(err)
-	}
-	if err := f.Sync(); err != nil {
-		return fail(err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
+	if _, err := af.Seek(0, io.SeekStart); err != nil {
+		af.Close()
 		return "", err
+	}
+	tmp, err := extractBinary(af, dir)
+	af.Close()
+	if err != nil {
+		return "", err
+	}
+	return tmp, nil
+}
+
+// extractBinary 从已验签校验的 .tar.gz 中提取唯一的 airnode-agent 普通文件（限制解压体积防炸弹）。
+func extractBinary(r io.Reader, dir string) (string, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return "", fmt.Errorf("open gzip archive: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var tmp string
+	found := false
+	cleanup := func(err error) (string, error) {
+		if tmp != "" {
+			os.Remove(tmp)
+		}
+		return "", err
+	}
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return cleanup(fmt.Errorf("read tar archive: %w", err))
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if path.Clean(hdr.Name) != release.BinaryName {
+			continue
+		}
+		if found {
+			return cleanup(fmt.Errorf("archive contains duplicate %s entries", release.BinaryName))
+		}
+		found = true
+		f, err := os.CreateTemp(dir, ".airnode-agent-*")
+		if err != nil {
+			return "", err
+		}
+		tmp = f.Name()
+		n, err := io.Copy(f, io.LimitReader(tr, release.MaxBinarySize+1))
+		if err != nil {
+			f.Close()
+			return cleanup(fmt.Errorf("extract binary: %w", err))
+		}
+		if n == 0 || n > release.MaxBinarySize {
+			f.Close()
+			return cleanup(fmt.Errorf("extracted binary size %d is out of range", n))
+		}
+		if err := f.Chmod(0o755); err != nil {
+			f.Close()
+			return cleanup(err)
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return cleanup(err)
+		}
+		if err := f.Close(); err != nil {
+			return cleanup(err)
+		}
+	}
+	if !found {
+		return cleanup(fmt.Errorf("archive does not contain %s", release.BinaryName))
 	}
 	return tmp, nil
 }
