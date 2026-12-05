@@ -34,8 +34,10 @@ import { ApiError, api, unwrap } from "@/lib/api";
 import { formatBitrate, formatBytes, formatDateTime, formatDuration, formatPercent } from "@/lib/format";
 import { type InboundItem, type NodeDetail, inboundDetails, inboundKindLabel, nodeQuery, nodeState } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
+import { pageTitle } from "@/lib/title";
 
 export const Route = createFileRoute("/admin/_app/nodes/$nodeId")({
+  head: () => ({ meta: [{ title: pageTitle(m.nav_nodes()) }] }),
   component: NodeDetailPage,
 });
 

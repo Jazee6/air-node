@@ -17,8 +17,10 @@ import { api, unwrap } from "@/lib/api";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { type UserItem, nodeGroupsQuery, subscriptionUrl, usersQuery } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
+import { pageTitle } from "@/lib/title";
 
 export const Route = createFileRoute("/admin/_app/users/")({
+  head: () => ({ meta: [{ title: pageTitle(m.nav_users()) }] }),
   component: UsersPage,
 });
 

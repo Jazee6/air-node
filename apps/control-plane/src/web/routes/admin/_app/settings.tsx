@@ -4,11 +4,12 @@ import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/r
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { InferResponseType } from "hono/client";
-import { KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { DicesIcon, KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useMemo, useState } from "react";
 import * as v from "valibot";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
+import { NotificationSection } from "@/components/notification-settings";
 import { localeLabel } from "@/components/language-switcher";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +33,7 @@ import {
   FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -40,10 +42,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ApiError, api, authStateQuery, unwrap } from "@/lib/api";
 import { describeUserAgent, formatDateTime } from "@/lib/format";
+import { pageTitle } from "@/lib/title";
 import { certificateSettingsQuery, routingPolicyQuery } from "@/lib/nodes";
 import { templatesQuery } from "@/lib/users";
 import { passkeyErrorMessage } from "@/lib/passkey";
 import { m } from "@/paraglide/messages.js";
+import { isValidAdminPath, randomAdminPath } from "../../../../shared/admin-path.ts";
 import { ACME_ENVIRONMENTS, type AcmeEnvironmentName, ZONE_PATTERN } from "../../../../shared/certificates.ts";
 import type { RoutingPolicyInput } from "../../../../shared/routing-policy.ts";
 import { MIN_XRAY_VERSION } from "@airnode/protocol";
@@ -52,6 +56,10 @@ import { LOCALES, type InstanceSettings, XrayVersion, isValidTimeZone } from "..
 const settingsQuery = queryOptions({
   queryKey: ["admin", "settings"],
   queryFn: () => unwrap(api.admin.settings.$get()),
+});
+const adminPathQuery = queryOptions({
+  queryKey: ["admin", "settings", "admin-path"],
+  queryFn: () => unwrap(api.admin.settings["admin-path"].$get()),
 });
 const passkeysQuery = queryOptions({
   queryKey: ["admin", "passkeys"],
@@ -63,6 +71,7 @@ const sessionsQuery = queryOptions({
 });
 
 export const Route = createFileRoute("/admin/_app/settings")({
+  head: () => ({ meta: [{ title: pageTitle(m.nav_settings()) }] }),
   component: SettingsPage,
 });
 
@@ -70,6 +79,8 @@ function SettingsPage() {
   return (
     <div className="flex w-full max-w-3xl min-w-0 flex-col gap-10">
       <InstanceSection />
+      <AdminPathSection />
+      <NotificationSection />
       <CertificateSection />
       <RoutingPolicySection />
       <TemplateSection />
@@ -201,6 +212,91 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
                     onChange={(e) => field.handleChange(e.target.value)}
                   />
                   <FieldDescription>{m.settings_xray_version_description()}</FieldDescription>
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
+          <form.Subscribe selector={(s) => s.isSubmitting}>
+            {(submitting) => (
+              <Button type="submit" className="w-fit" disabled={submitting}>
+                {submitting && <Spinner />}
+                {m.save()}
+              </Button>
+            )}
+          </form.Subscribe>
+        </FieldGroup>
+      </FieldSet>
+    </form>
+  );
+}
+
+// ---------------- 管理路径 ----------------
+
+function AdminPathSection() {
+  const { data, isPending } = useQuery(adminPathQuery);
+  if (isPending || !data) return <SectionSkeleton />;
+  return <AdminPathForm initial={data.adminPath} />;
+}
+
+function AdminPathForm({ initial }: { initial: string }) {
+  const schema = v.object({
+    adminPath: v.pipe(v.string(), v.trim(), v.check(isValidAdminPath, m.settings_admin_path_invalid())),
+  });
+  const form = useForm({
+    defaultValues: { adminPath: initial },
+    validators: { onSubmit: schema },
+    onSubmit: async ({ value }) => {
+      const adminPath = value.adminPath.trim();
+      if (adminPath === initial) return;
+      try {
+        await unwrap(api.admin.settings["admin-path"].$put({ json: { adminPath } }));
+        // 页面中的管理路径由 Worker 写入：整页跳转到新地址
+        window.location.assign(`${adminPath}/settings`);
+      } catch {
+        toast.add({ type: "error", title: m.error_generic() });
+      }
+    },
+  });
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <FieldSet className="min-w-0">
+        <FieldLegend>{m.settings_admin_path()}</FieldLegend>
+        <FieldGroup>
+          <form.Field name="adminPath">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="settings-admin-path">{m.settings_admin_path_label()}</FieldLabel>
+                  <InputGroup className="w-full sm:w-96">
+                    <InputGroupInput
+                      id="settings-admin-path"
+                      className="font-mono"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      aria-invalid={invalid}
+                    />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        aria-label={m.settings_admin_path_random()}
+                        onClick={() => field.handleChange(randomAdminPath())}
+                      >
+                        <DicesIcon />
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
+                  <FieldDescription>{m.settings_admin_path_description()}</FieldDescription>
                   {invalid && <FieldError errors={field.state.meta.errors} />}
                 </Field>
               );

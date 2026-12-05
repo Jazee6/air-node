@@ -13,6 +13,7 @@ import { toast } from "@/components/ui/toast";
 import { api, unwrap } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type { NodeDetail } from "@/lib/nodes";
+import { pollEvery } from "@/lib/refresh";
 import { m } from "@/paraglide/messages.js";
 import { TUNING_ITEMS } from "../../shared/tuning.ts";
 
@@ -129,7 +130,7 @@ const nodeEventsQuery = (id: string) =>
   queryOptions({
     queryKey: ["admin", "nodes", id, "events"],
     queryFn: () => unwrap(api.admin.nodes[":id"].events.$get({ param: { id } })),
-    refetchInterval: 60_000,
+    refetchInterval: pollEvery(15_000, 60_000),
   });
 
 type NodeEvent = { id: string; type: string; createdAt: string };
@@ -144,6 +145,8 @@ function NodeEventBadge({ type }: { type: string }) {
       return <Badge variant="outline">{m.node_event_traffic_warning()}</Badge>;
     case "node.cap_restored":
       return <Badge>{m.node_event_cap_restored()}</Badge>;
+    case "certificate.failed":
+      return <Badge variant="destructive">{m.node_event_certificate_failed()}</Badge>;
     default:
       return <Badge>{m.node_event_online()}</Badge>;
   }

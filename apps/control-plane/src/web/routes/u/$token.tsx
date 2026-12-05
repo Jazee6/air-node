@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import encodeQR from "qr";
-import { UserIcon } from "lucide-react";
+import { UserIcon, WaypointsIcon } from "lucide-react";
 import { useMemo } from "react";
 import { CopyField } from "@/components/copy-field";
 import { LanguageSwitcher } from "@/components/language-switcher";
@@ -17,10 +17,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, unwrap } from "@/lib/api";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { importLinks, subscriptionUrl } from "@/lib/users";
+import { pageTitle } from "@/lib/title";
 import { m } from "@/paraglide/messages.js";
 
 /** 用户门户：凭订阅令牌访问，只读 */
 export const Route = createFileRoute("/u/$token")({
+  head: () => ({ meta: [{ title: pageTitle(m.portal_title()) }] }),
   component: PortalPage,
 });
 
@@ -48,7 +50,10 @@ function PortalPage() {
   return (
     <div className="mx-auto flex min-h-svh w-full max-w-xl flex-col gap-4 p-4 md:py-10">
       <div className="flex items-center justify-between gap-2">
-        <h1 className="font-heading text-xl font-semibold">{m.portal_title()}</h1>
+        <h1 className="flex items-center gap-2 font-heading text-xl font-semibold">
+          <WaypointsIcon className="size-5" />
+          {m.portal_title()}
+        </h1>
         <LanguageSwitcher />
       </div>
       {isPending || !data ? (

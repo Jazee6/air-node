@@ -11,6 +11,7 @@ import { passkeyErrorMessage } from "@/lib/passkey";
 import { m } from "@/paraglide/messages.js";
 
 export const Route = createFileRoute("/admin/login")({
+  head: () => ({ meta: [{ title: m.login_title() }] }),
   beforeLoad: async ({ context }) => {
     const state = await context.queryClient.fetchQuery(authStateQuery);
     if (!state.initialized) throw redirect({ to: "/setup" });

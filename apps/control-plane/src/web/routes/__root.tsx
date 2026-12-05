@@ -1,14 +1,26 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { Link, Outlet, createRootRouteWithContext } from "@tanstack/react-router";
+import { HeadContent, Link, Outlet, createRootRouteWithContext } from "@tanstack/react-router";
 import { FileQuestionIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { adminPath } from "@/lib/admin-path";
+import { pageTitle } from "@/lib/title";
 import { m } from "@/paraglide/messages.js";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  component: Outlet,
+  head: () => ({ meta: [{ title: pageTitle() }] }),
+  component: Root,
   notFoundComponent: NotFound,
 });
+
+function Root() {
+  return (
+    <>
+      <HeadContent />
+      <Outlet />
+    </>
+  );
+}
 
 function NotFound() {
   return (
@@ -19,11 +31,13 @@ function NotFound() {
         </EmptyMedia>
         <EmptyTitle>{m.not_found()}</EmptyTitle>
       </EmptyHeader>
-      <EmptyContent>
-        <Button variant="outline" nativeButton={false} render={<Link to="/" />}>
-          {m.back_home()}
-        </Button>
-      </EmptyContent>
+      {adminPath && (
+        <EmptyContent>
+          <Button variant="outline" nativeButton={false} render={<Link to="/admin" />}>
+            {m.back_home()}
+          </Button>
+        </EmptyContent>
+      )}
     </Empty>
   );
 }

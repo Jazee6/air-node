@@ -12,8 +12,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatBitrate, formatBytes, formatPercent } from "@/lib/format";
 import { type NodeListItem, nodeState, nodeTrafficSummary, nodesQuery } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
+import { pageTitle } from "@/lib/title";
 
 export const Route = createFileRoute("/admin/_app/nodes/")({
+  head: () => ({ meta: [{ title: pageTitle(m.nav_nodes()) }] }),
   component: NodesPage,
 });
 

@@ -15,8 +15,10 @@ import { api, unwrap } from "@/lib/api";
 import { nodesQuery } from "@/lib/nodes";
 import { type NodeGroupItem, nodeGroupsQuery } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
+import { pageTitle } from "@/lib/title";
 
 export const Route = createFileRoute("/admin/_app/node-groups")({
+  head: () => ({ meta: [{ title: pageTitle(m.nav_node_groups()) }] }),
   component: NodeGroupsPage,
 });
 

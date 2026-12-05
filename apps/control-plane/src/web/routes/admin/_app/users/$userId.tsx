@@ -18,8 +18,10 @@ import { formatBytes, formatDateTime } from "@/lib/format";
 import { type UserLive, userLiveQuery, userQuery } from "@/lib/usage";
 import { type UserItem, portalUrl } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
+import { pageTitle } from "@/lib/title";
 
 export const Route = createFileRoute("/admin/_app/users/$userId")({
+  head: () => ({ meta: [{ title: pageTitle(m.nav_users()) }] }),
   component: UserDetailPage,
 });
 

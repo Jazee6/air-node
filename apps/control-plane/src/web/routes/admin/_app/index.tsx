@@ -12,8 +12,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { type Overview, overviewQuery } from "@/lib/usage";
 import { m } from "@/paraglide/messages.js";
+import { pageTitle } from "@/lib/title";
 
 export const Route = createFileRoute("/admin/_app/")({
+  head: () => ({ meta: [{ title: pageTitle(m.nav_overview()) }] }),
   component: OverviewPage,
 });
 

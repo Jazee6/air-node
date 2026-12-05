@@ -15,6 +15,7 @@ import {
 import { api, unwrap } from "@/lib/api";
 import { m } from "@/paraglide/messages.js";
 import { LanguageSwitcher } from "./language-switcher.tsx";
+import { Logo } from "./logo.tsx";
 
 export function AppSidebar() {
   const navigate = useNavigate();
@@ -41,7 +42,7 @@ export function AppSidebar() {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<Link to="/admin" />}>
-              <span className="font-heading text-base font-semibold">{m.app_name()}</span>
+              <Logo />
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
