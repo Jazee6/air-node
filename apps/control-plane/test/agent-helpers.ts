@@ -42,6 +42,17 @@ export class TestAgent {
   async connect(headers?: Record<string, string>) {
     return call("/agent/v1/connect", { headers: headers ?? (await this.signedHeaders("/agent/v1/connect")) });
   }
+
+  async reportIp(ip: string) {
+    const { upgrade: _, ...headers } = await this.signedHeaders("/agent/v1/ip");
+    return call("/agent/v1/ip", { method: "POST", headers: { ...headers, "cf-connecting-ip": ip } });
+  }
+
+  async clearIp(family: "ipv4" | "ipv6", callerIp: string) {
+    const path = `/agent/v1/ip/${family}`;
+    const { upgrade: _, ...headers } = await this.signedHeaders(path);
+    return call(path, { method: "DELETE", headers: { ...headers, "cf-connecting-ip": callerIp } });
+  }
 }
 
 /** 收集 WebSocket 消息，按需等待下一条 */

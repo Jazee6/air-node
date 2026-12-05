@@ -48,59 +48,94 @@ type CertRow = Pick<
 
 export type NodeCertificates = { selfSigned: CertRow | null; acme: CertRow | null };
 
-type TlsEndpoint = { host: string; serverName: string; pin: { sha256: string; pem: string } | null };
+type TlsEndpoint = {
+  /** 域名端点（ACME / CDN）只生成一条代理；自签证书的纯 IP 端点随节点单栈/双栈生成一或两条 */
+  hosts: { host: string; suffix: string }[];
+  serverName: string;
+  pin: { sha256: string; pem: string } | null;
+};
+
+/** 节点在纯 IP 场景下要下发的地址列表：单栈不加后缀，双栈拆为 IPv4（在前）与 IPv6 */
+function rawIpHosts(ipv4: string | null, ipv6: string | null): { host: string; suffix: string }[] {
+  if (ipv4 && ipv6) {
+    return [
+      { host: ipv4, suffix: " IPv4" },
+      { host: ipv6, suffix: " IPv6" },
+    ];
+  }
+  if (ipv4) return [{ host: ipv4, suffix: "" }];
+  if (ipv6) return [{ host: ipv6, suffix: "" }];
+  return [];
+}
 
 /**
  * TLS 入站在订阅中的地址与证书校验方式（ADR-0002），绝不降级为 insecure：
  * - 经 CDN：CDN 主机名，由 Cloudflare 边缘证书校验；回源要求节点证书由公共 CA 签发且已生效（staging 证书会被拒绝）。
  * - 控制面签发的证书已在节点生效：直连主机名；正式环境按公共 CA 校验，staging 环境按叶子证书指纹固定。
- * - 否则使用自签证书并按指纹固定；节点还没有任何证书时为 null。
+ * - 否则使用自签证书并按指纹固定（按节点单栈/双栈输出原始 IP）；节点还没有任何证书时为 null。
  */
 function tlsEndpoint(
   inbound: InboundRow,
-  nodeIp: string,
+  ips: { ipv4: string | null; ipv6: string | null },
   certs: NodeCertificates,
   cdnHost: string | null,
 ): TlsEndpoint | null {
   const acme = certs.acme?.deployedAt ? certs.acme : null;
   if (inbound.cdn) {
     if (!acme || !cdnHost || isStagingDirectory(acme.acmeDirectory) || !acme.dnsNames?.includes(cdnHost)) return null;
-    return { host: cdnHost, serverName: cdnHost, pin: null };
+    return { hosts: [{ host: cdnHost, suffix: "" }], serverName: cdnHost, pin: null };
   }
   if (acme) {
     const pem = leafPem(acme.certPem);
     const pin = isStagingDirectory(acme.acmeDirectory) && pem ? { sha256: acme.fingerprintSha256, pem } : null;
-    return { host: acme.hostname, serverName: acme.hostname, pin };
+    return { hosts: [{ host: acme.hostname, suffix: "" }], serverName: acme.hostname, pin };
   }
   const self = certs.selfSigned;
   if (!self) return null;
-  return { host: nodeIp, serverName: self.hostname, pin: { sha256: self.fingerprintSha256, pem: self.certPem } };
+  const hosts = rawIpHosts(ips.ipv4, ips.ipv6);
+  if (hosts.length === 0) return null;
+  return { hosts, serverName: self.hostname, pin: { sha256: self.fingerprintSha256, pem: self.certPem } };
 }
 
-/** 入站 → 订阅中的代理；无法安全连接时返回 null */
-export function toProxy(
+/** 入站 → 订阅中的一条或多条代理（双栈纯 IP 场景拆为 IPv4/IPv6 两条）；无法安全连接时返回空数组 */
+export function toProxies(
   inbound: InboundRow,
-  node: { name: string; publicIp: string; cdnHost?: string | null; activeHops?: readonly HopRule[] },
+  node: {
+    name: string;
+    publicIpv4: string | null;
+    publicIpv6: string | null;
+    /** 当前 Zone 直连 DNS 已同步时的直连主机名；VLESS-Reality 据此走域名双栈 */
+    directHost?: string | null;
+    cdnHost?: string | null;
+    activeHops?: readonly HopRule[];
+  },
   certs: NodeCertificates,
   credential: string,
-): SubscriptionProxy | null {
-  const base = { name: `${node.name} ${inbound.name}`, host: node.publicIp, port: inbound.port, credential };
+): SubscriptionProxy[] {
+  const baseName = `${node.name} ${inbound.name}`;
   if (inbound.security.type === "reality") {
-    return {
-      ...base,
-      protocol: "vless",
+    const hosts = node.directHost
+      ? [{ host: node.directHost, suffix: "" }]
+      : rawIpHosts(node.publicIpv4, node.publicIpv6);
+    const reality = inbound.security;
+    return hosts.map(({ host, suffix }) => ({
+      name: `${baseName}${suffix}`,
+      host,
+      port: inbound.port,
+      credential,
+      protocol: "vless" as const,
       flow: inbound.flow,
-      transport: { type: "raw" },
+      transport: { type: "raw" as const },
       security: {
-        type: "reality",
-        serverName: inbound.security.serverNames[0] ?? "",
-        publicKey: inbound.security.publicKey,
-        shortId: inbound.security.shortIds[0] ?? "",
+        type: "reality" as const,
+        serverName: reality.serverNames[0] ?? "",
+        publicKey: reality.publicKey,
+        shortId: reality.shortIds[0] ?? "",
       },
-    };
+    }));
   }
-  const endpoint = tlsEndpoint(inbound, node.publicIp, certs, node.cdnHost ?? null);
-  if (!endpoint) return null;
+  const endpoint = tlsEndpoint(inbound, { ipv4: node.publicIpv4, ipv6: node.publicIpv6 }, certs, node.cdnHost ?? null);
+  if (!endpoint) return [];
   const security = { type: "tls" as const, serverName: endpoint.serverName, pin: endpoint.pin };
   switch (inbound.transport.type) {
     case "hysteria": {
@@ -108,26 +143,32 @@ export function toProxy(
       const hop = inbound.transport.hopPorts;
       const active =
         hop && node.activeHops?.some((r) => r.start === hop.start && r.end === hop.end && r.port === inbound.port);
-      return {
-        ...base,
-        host: endpoint.host,
-        protocol: "hysteria2",
+      return endpoint.hosts.map(({ host, suffix }) => ({
+        name: `${baseName}${suffix}`,
+        host,
+        port: inbound.port,
+        credential,
+        protocol: "hysteria2" as const,
         security,
         ...(active ? { hopPorts: { start: hop.start, end: hop.end } } : {}),
-      };
+      }));
     }
     case "xhttp":
-    case "ws":
-      return {
-        ...base,
-        host: endpoint.host,
-        protocol: "vless",
+    case "ws": {
+      const transport = { type: inbound.transport.type, path: inbound.transport.path } as const;
+      return endpoint.hosts.map(({ host, suffix }) => ({
+        name: `${baseName}${suffix}`,
+        host,
+        port: inbound.port,
+        credential,
+        protocol: "vless" as const,
         flow: "",
-        transport: { type: inbound.transport.type, path: inbound.transport.path },
+        transport,
         security,
-      };
+      }));
+    }
     default:
-      return null;
+      return [];
   }
 }
 
@@ -147,8 +188,10 @@ export async function userProxies(d1: D1Database, user: UserRow, now = Date.now(
         node: {
           id: schema.node.id,
           name: schema.node.name,
-          publicIp: schema.node.publicIp,
+          publicIpv4: schema.node.publicIpv4,
+          publicIpv6: schema.node.publicIpv6,
           dnsLabel: schema.node.dnsLabel,
+          dnsSyncedZone: schema.node.dnsSyncedZone,
           activeHops: schema.node.activeHops,
           createdAt: schema.node.createdAt,
         },
@@ -175,19 +218,26 @@ export async function userProxies(d1: D1Database, user: UserRow, now = Date.now(
   });
   let hiddenOverCap = 0;
   const proxies = rows.flatMap(({ inbound, node }) => {
-    if (!node.publicIp) return [];
+    if (!node.publicIpv4 && !node.publicIpv6) return [];
     if (overCap.has(node.id)) {
       hiddenOverCap++;
       return [];
     }
-    const cdnHost = zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, zone.name).cdn : null;
-    const proxy = toProxy(
+    const hosts = zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, zone.name) : null;
+    const directHost = hosts && node.dnsSyncedZone === zone!.id ? hosts.direct : null;
+    return toProxies(
       inbound,
-      { name: node.name, publicIp: node.publicIp, cdnHost, activeHops: node.activeHops },
+      {
+        name: node.name,
+        publicIpv4: node.publicIpv4,
+        publicIpv6: node.publicIpv6,
+        directHost,
+        cdnHost: hosts?.cdn ?? null,
+        activeHops: node.activeHops,
+      },
       certsOf(node.id),
       user.proxyCredential,
     );
-    return proxy ? [proxy] : [];
   });
   return { proxies, hiddenOverCap };
 }

@@ -6,9 +6,11 @@ import { useState } from "react";
 import { DataTable } from "@/components/data-table";
 import { CreateNodeDialog } from "@/components/node-dialogs";
 import { NodeStatusBadge } from "@/components/node-status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatBitrate, formatBytes, formatPercent } from "@/lib/format";
 import { type NodeListItem, nodeState, nodeTrafficSummary, nodesQuery } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
@@ -35,7 +37,11 @@ function NodesPage() {
       ),
     },
     { id: "state", header: m.node_status(), cell: ({ row }) => <NodeStatusBadge state={nodeState(row.original)} /> },
-    { accessorKey: "publicIp", header: m.node_ip(), cell: ({ row }) => row.original.publicIp ?? "—" },
+    {
+      id: "ip",
+      header: m.node_ip(),
+      cell: ({ row }) => <NodeIpCell ipv4={row.original.publicIpv4} ipv6={row.original.publicIpv6} />,
+    },
     {
       id: "cpu",
       header: m.node_cpu(),
@@ -103,5 +109,38 @@ function NodesPage() {
       )}
       <CreateNodeDialog open={creating} onOpenChange={setCreating} />
     </div>
+  );
+}
+
+function NodeIpCell({ ipv4, ipv6 }: { ipv4: string | null; ipv6: string | null }) {
+  if (!ipv4 && !ipv6) return "—";
+  if (ipv4 && ipv6) {
+    return (
+      <Tooltip>
+        <TooltipTrigger render={<span className="inline-flex items-center gap-1.5" />}>
+          <span className="font-mono">{ipv4}</span>
+          <Badge variant="secondary">{m.node_ipv6()}</Badge>
+        </TooltipTrigger>
+        <TooltipContent>
+          <div className="flex flex-col gap-0.5 font-mono">
+            <span>
+              {m.node_ipv4()}: {ipv4}
+            </span>
+            <span>
+              {m.node_ipv6()}: {ipv6}
+            </span>
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+  if (ipv4) return <span className="font-mono">{ipv4}</span>;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-block max-w-44 truncate align-bottom font-mono" />}>
+        {ipv6}
+      </TooltipTrigger>
+      <TooltipContent className="font-mono">{ipv6}</TooltipContent>
+    </Tooltip>
   );
 }

@@ -71,6 +71,8 @@
   "node_offline": "离线",
   "node_pending": "待接入",
   "node_ip": "IP",
+  "node_ipv4": "IPv4",
+  "node_ipv6": "IPv6",
   "node_hostname": "主机名",
   "node_os": "系统",
   "node_cpu": "CPU",

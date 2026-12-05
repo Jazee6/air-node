@@ -29,6 +29,7 @@ import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
 import { buildDesiredState, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
 import { publishEvents } from "./notifications.ts";
 import { certificateFingerprint } from "./lib/crypto.ts";
+import { parseClientIp } from "./lib/ip.ts";
 import {
   persistEvents,
   persistNodeTraffic,
@@ -112,9 +113,18 @@ export class NodeConnection extends DurableObject<Env> {
     server.serializeAttachment({ nodeId, connectedAt: now } satisfies Attachment);
     await this.onConnected(nodeId, now);
 
+    // 仅更新本次 WebSocket 握手协议族对应的公网地址（兼容未升级双栈探测的旧版 Agent，不覆盖另一协议族）
+    const clientIp = parseClientIp(request.headers.get(HEADER_CLIENT_IP));
     await getDb(this.env.DB)
       .update(schema.node)
-      .set({ lastSeenAt: new Date(now), publicIp: request.headers.get(HEADER_CLIENT_IP) || null })
+      .set({
+        lastSeenAt: new Date(now),
+        ...(clientIp?.family === "ipv4"
+          ? { publicIpv4: clientIp.ip }
+          : clientIp?.family === "ipv6"
+            ? { publicIpv6: clientIp.ip }
+            : {}),
+      })
       .where(eq(schema.node.id, nodeId));
     return new Response(null, { status: 101, webSocket: client });
   }

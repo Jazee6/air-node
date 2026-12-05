@@ -71,6 +71,13 @@
       "when": 1796470864638,
       "tag": "0009_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796480223842,
+      "tag": "0010_dual_stack_ip",
+      "breakpoints": true
     }
   ]
 }

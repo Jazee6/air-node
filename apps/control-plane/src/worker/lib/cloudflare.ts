@@ -87,17 +87,29 @@ export class CloudflareDns {
   }
 
   /**
-   * 让 name 只有一条指向 ip 的地址记录：类型跟随地址族（A / AAAA），多余的地址记录被删除。
+   * 同步 name 的双栈地址记录（A 与 AAAA）：存在的协议族各保留一条并更新，缺失的协议族与多余重复记录全部删除。
    * 这些主机名由 AirNode 随机生成，只属于 AirNode。
    */
-  async setAddress(name: string, ip: string, proxied: boolean): Promise<void> {
-    const type = ip.includes(":") ? "AAAA" : "A";
+  async setAddresses(name: string, ips: { ipv4: string | null; ipv6: string | null }, proxied: boolean): Promise<void> {
     const existing = (await this.list(name)).filter((r) => r.type === "A" || r.type === "AAAA");
-    const keep = existing.find((r) => r.type === type);
-    await Promise.all(existing.filter((r) => r !== keep).map((r) => this.delete(r.id)));
-    const record = { type, name, content: ip, proxied };
-    if (!keep) await this.create(record);
-    else if (keep.content !== ip || Boolean(keep.proxied) !== proxied) await this.update(keep.id, record);
+    const desired: readonly (readonly ["A" | "AAAA", string | null])[] = [
+      ["A", ips.ipv4],
+      ["AAAA", ips.ipv6],
+    ];
+    const ops: Promise<unknown>[] = [];
+    for (const [type, ip] of desired) {
+      const ofType = existing.filter((r) => r.type === type);
+      if (!ip) {
+        for (const r of ofType) ops.push(this.delete(r.id));
+        continue;
+      }
+      const [keep, ...extras] = ofType;
+      for (const r of extras) ops.push(this.delete(r.id));
+      const record = { type, name, content: ip, proxied };
+      if (!keep) ops.push(this.create(record));
+      else if (keep.content !== ip || Boolean(keep.proxied) !== proxied) ops.push(this.update(keep.id, record));
+    }
+    await Promise.all(ops);
   }
 
   /** 删除 name 的全部地址记录 */

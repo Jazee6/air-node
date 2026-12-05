@@ -20,6 +20,7 @@ const (
 
 	ConnectPath = "/agent/v1/connect"
 	EnrollPath  = "/agent/v1/enroll"
+	IPPath      = "/agent/v1/ip"
 
 	// MinXrayVersion 是 Agent 接受的最低 Xray 版本（docs/verification.md §1）。
 	MinXrayVersion = "v26.4.15"

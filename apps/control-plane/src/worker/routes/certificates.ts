@@ -58,8 +58,11 @@ export const certificateRoutes = new Hono<AppEnv>()
     const nodes = await enrolledNodeIds(c.env.DB);
     if (current.zone?.id !== zone?.id) {
       const db = getDb(c.env.DB);
-      // 旧 Zone 下签发的证书不再续期：删除后节点回到自签证书，有新 Zone 时随即重新签发
-      await db.delete(schema.certificate).where(eq(schema.certificate.source, "acme"));
+      // 旧 Zone 下签发的证书与直连 DNS 同步状态不再有效：清理后节点回到纯 IP 与自签证书，有新 Zone 时随即重新同步
+      await Promise.all([
+        db.delete(schema.certificate).where(eq(schema.certificate.source, "acme")),
+        db.update(schema.node).set({ dnsSyncedZone: null }),
+      ]);
       await pushDesiredState(c.env, nodes);
       const old = current.zone;
       if (old && token) {

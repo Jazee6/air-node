@@ -33,7 +33,12 @@ export async function certificatePlan(env: Env, nodeId: string): Promise<Certifi
   const db = getDb(env.DB);
   const [node, inbounds] = await Promise.all([
     db
-      .select({ label: schema.node.dnsLabel, ip: schema.node.publicIp, key: schema.node.agentPublicKey })
+      .select({
+        label: schema.node.dnsLabel,
+        ipv4: schema.node.publicIpv4,
+        ipv6: schema.node.publicIpv6,
+        key: schema.node.agentPublicKey,
+      })
       .from(schema.node)
       .where(eq(schema.node.id, nodeId))
       .get(),
@@ -42,7 +47,7 @@ export async function certificatePlan(env: Env, nodeId: string): Promise<Certifi
       .from(schema.inbound)
       .where(eq(schema.inbound.nodeId, nodeId)),
   ]);
-  if (!node?.key || !node.label || !node.ip) return null;
+  if (!node?.key || !node.label || (!node.ipv4 && !node.ipv6)) return null;
   const tls = inbounds.filter((i) => i.security.type === "tls");
   if (tls.length === 0) return null;
   const hosts = nodeHostnames(node.label, settings.zone.name);
@@ -84,7 +89,13 @@ export async function syncNodeDns(env: Env, nodeId: string): Promise<void> {
   const db = getDb(env.DB);
   const [node, cdn] = await Promise.all([
     db
-      .select({ label: schema.node.dnsLabel, ip: schema.node.publicIp, key: schema.node.agentPublicKey })
+      .select({
+        label: schema.node.dnsLabel,
+        ipv4: schema.node.publicIpv4,
+        ipv6: schema.node.publicIpv6,
+        key: schema.node.agentPublicKey,
+        dnsSyncedZone: schema.node.dnsSyncedZone,
+      })
       .from(schema.node)
       .where(eq(schema.node.id, nodeId))
       .get(),
@@ -94,12 +105,16 @@ export async function syncNodeDns(env: Env, nodeId: string): Promise<void> {
       .where(and(eq(schema.inbound.nodeId, nodeId), eq(schema.inbound.cdn, true)))
       .get(),
   ]);
-  if (!node?.key || !node.label || !node.ip) return;
+  if (!node?.key || !node.label || (!node.ipv4 && !node.ipv6)) return;
   const dns = new CloudflareDns(env.DNS_API_TOKEN, settings.zone.id);
   const hosts = nodeHostnames(node.label, settings.zone.name);
-  await dns.setAddress(hosts.direct, node.ip, false);
-  if (cdn) await dns.setAddress(hosts.cdn, node.ip, true);
+  const ips = { ipv4: node.ipv4, ipv6: node.ipv6 };
+  await dns.setAddresses(hosts.direct, ips, false);
+  if (cdn) await dns.setAddresses(hosts.cdn, ips, true);
   else await dns.removeAddress(hosts.cdn);
+  if (node.dnsSyncedZone !== settings.zone.id) {
+    await db.update(schema.node).set({ dnsSyncedZone: settings.zone.id }).where(eq(schema.node.id, nodeId));
+  }
 }
 
 /** 删除节点在 zone 中的 DNS 记录（删除节点、更换 Zone 时，尽力而为） */

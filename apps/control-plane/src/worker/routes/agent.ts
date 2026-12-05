@@ -1,14 +1,19 @@
 import { EnrollRequest, HEADER_NODE, HEADER_SIGNATURE, HEADER_TIMESTAMP, signingPayload } from "@airnode/protocol";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { Hono } from "hono";
+import * as v from "valibot";
+import { reconcileCertificates, syncNodeDns } from "../certificates.ts";
 import { SIGNATURE_WINDOW_SECONDS } from "../constants.ts";
 import { getDb, schema } from "../db/index.ts";
 import { nodeConnection } from "../desired-state.ts";
 import { sha256Hex, verifyEd25519 } from "../lib/crypto.ts";
+import { parseClientIp } from "../lib/ip.ts";
 import { vValidator } from "../lib/validator.ts";
 import { HEADER_CLIENT_IP } from "../node-connection.ts";
 import type { AppEnv } from "../types.ts";
 import { TUNING_OFF, TUNING_ON } from "../../shared/tuning.ts";
+
+const IpFamilyParam = v.object({ family: v.picklist(["ipv4", "ipv6"]) });
 
 /** 校验 Agent 请求的 Ed25519 签名（architecture §6.2）；成功返回 nodeId */
 export async function verifyAgentRequest(d1: D1Database, req: Request, now = Date.now()): Promise<string | null> {
@@ -59,6 +64,10 @@ export const agentRoutes = new Hono<AppEnv>()
         // 调优开关以安装时的选择为初始值（--no-tune 为 false），之后只由管理界面修改
         tuning: body.tuning ? TUNING_ON : TUNING_OFF,
         activeHops: [],
+        // 重新接入可能是迁移或重装到新 VPS：清空旧的双栈地址与 DNS 同步状态，等待新 Agent 验真写入
+        publicIpv4: null,
+        publicIpv6: null,
+        dnsSyncedZone: null,
       })
       .where(eq(schema.node.id, consumed.nodeId));
     // 重新接入（例如节点重装）：节点上的证书私钥已不存在，删除旧证书；新的 Agent 会上报自签证书，
@@ -76,4 +85,58 @@ export const agentRoutes = new Hono<AppEnv>()
     headers.set(HEADER_NODE, nodeId);
     headers.set(HEADER_CLIENT_IP, c.req.header("cf-connecting-ip") ?? "");
     return nodeConnection(c.env, nodeId).fetch(new Request(c.req.raw, { headers }));
+  })
+  /**
+   * 双栈公网地址验真上报（ADR-0010）：Agent 分别经 tcp4 / tcp6 调用，控制面只采信 Cloudflare 注入的
+   * cf-connecting-ip，绝不信任节点在消息体里自报的 IP。变化时同步 DNS 与证书。
+   */
+  .post("/v1/ip", async (c) => {
+    const nodeId = await verifyAgentRequest(c.env.DB, c.req.raw);
+    if (!nodeId) return c.json({ error: "unauthorized" }, 401);
+    const parsed = parseClientIp(c.req.header("cf-connecting-ip"));
+    if (!parsed) return c.json({ error: "client_ip_unavailable" }, 400);
+    const db = getDb(c.env.DB);
+    const node = await db
+      .select({ ipv4: schema.node.publicIpv4, ipv6: schema.node.publicIpv6 })
+      .from(schema.node)
+      .where(eq(schema.node.id, nodeId))
+      .get();
+    if (!node) return c.json({ error: "unauthorized" }, 401);
+    const prev = parsed.family === "ipv4" ? node.ipv4 : node.ipv6;
+    const changed = prev !== parsed.ip;
+    if (changed) {
+      await db
+        .update(schema.node)
+        .set(parsed.family === "ipv4" ? { publicIpv4: parsed.ip } : { publicIpv6: parsed.ip })
+        .where(eq(schema.node.id, nodeId));
+      c.executionCtx.waitUntil(reconcileCertificates(c.env, [nodeId]));
+    }
+    return c.json({ family: parsed.family, ip: parsed.ip, changed });
+  })
+  /**
+   * 清理已不可达的协议族地址（ADR-0010）：禁止通过同一协议族的连接来清空自身，避免误清。
+   */
+  .delete("/v1/ip/:family", vValidator("param", IpFamilyParam), async (c) => {
+    const nodeId = await verifyAgentRequest(c.env.DB, c.req.raw);
+    if (!nodeId) return c.json({ error: "unauthorized" }, 401);
+    const { family } = c.req.valid("param");
+    const caller = parseClientIp(c.req.header("cf-connecting-ip"));
+    if (caller?.family === family) return c.json({ error: "family_in_use" }, 409);
+    const db = getDb(c.env.DB);
+    const node = await db
+      .select({ ipv4: schema.node.publicIpv4, ipv6: schema.node.publicIpv6 })
+      .from(schema.node)
+      .where(eq(schema.node.id, nodeId))
+      .get();
+    if (!node) return c.json({ error: "unauthorized" }, 401);
+    const prev = family === "ipv4" ? node.ipv4 : node.ipv6;
+    const cleared = prev !== null;
+    if (cleared) {
+      await db
+        .update(schema.node)
+        .set(family === "ipv4" ? { publicIpv4: null } : { publicIpv6: null })
+        .where(eq(schema.node.id, nodeId));
+      c.executionCtx.waitUntil(syncNodeDns(c.env, nodeId));
+    }
+    return c.json({ family, cleared });
   });

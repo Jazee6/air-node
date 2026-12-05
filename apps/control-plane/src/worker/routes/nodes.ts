@@ -67,7 +67,7 @@ async function liveInfo(env: Env, node: NodeRow): Promise<NodeLiveInfo> {
 }
 
 function presentNode(node: NodeRow, live: NodeLiveInfo, traffic: NodeTrafficView) {
-  const { agentPublicKey, trafficCalibration: _c, ...rest } = node;
+  const { agentPublicKey, trafficCalibration: _c, dnsSyncedZone: _z, ...rest } = node;
   return { ...rest, enrolled: agentPublicKey !== null, live, traffic };
 }
 

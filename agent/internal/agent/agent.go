@@ -85,6 +85,12 @@ type Agent struct {
 	NodeTraffic *nodetraffic.Tracker
 	// NodeTrafficInterval 是读取网卡计数的间隔，默认 10 秒
 	NodeTrafficInterval time.Duration
+	// IPProbeInterval 是双栈公网地址周期重探间隔（ADR-0010），默认 10 分钟
+	IPProbeInterval time.Duration
+	// IPProbeClient 返回用于 tcp4/tcp6 探测的 HTTP 客户端，测试时可替换
+	IPProbeClient func(network string) *http.Client
+	// HasDefaultRoute 报告本机是否有指定协议族的默认路由，测试时可替换
+	HasDefaultRoute func(family string) (known bool, has bool)
 
 	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
 	RetryInterval time.Duration
@@ -105,6 +111,8 @@ type Agent struct {
 	capChanged chan struct{}
 	// capped 为 true 时 Xray 因节点超限而停止
 	capped atomic.Bool
+	// ipState 保存双栈公网地址探测的失败计数与清理状态
+	ipState ipProbeState
 }
 
 // applied 是本地已应用的期望状态；断连或重启后仍据此运行 Xray（ADR-0004）
@@ -261,6 +269,8 @@ func (a *Agent) session(parent context.Context) error {
 	}
 	// hello 之后补报未确认的落库
 	a.notifyUsage(ctx, usageEvent{connected: true})
+	// 建连后立即探测双栈公网地址，并在线周期重探（ADR-0010）
+	go a.ipProbeLoop(ctx)
 
 	var lastRecv atomic.Int64
 	lastRecv.Store(time.Now().UnixNano())

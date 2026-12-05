@@ -29,6 +29,7 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empt
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDialog } from "@/hooks/use-dialog";
 import { ApiError, api, unwrap } from "@/lib/api";
 import { formatBitrate, formatBytes, formatDateTime, formatDuration, formatPercent } from "@/lib/format";
@@ -201,22 +202,29 @@ function NodeView({ node }: { node: NodeDetail }) {
 
 function NodeOverview({ node }: { node: NodeDetail }) {
   const s = node.live.online ? node.live.status : null;
-  const info: [string, string][] = [
-    [m.node_ip(), node.publicIp ?? "—"],
-    [m.node_hostname(), node.hostname ?? "—"],
-    [m.node_os(), [node.os, node.arch].filter(Boolean).join(" · ") || "—"],
-    [m.node_agent_version(), node.agentVersion ?? "—"],
-    [m.node_xray_version(), xrayVersionSummary(node, s)],
-    [m.node_online_ips(), s ? String(Object.values(s.onlineIps ?? {}).reduce((a, b) => a + b, 0)) : "—"],
-    [m.node_traffic_multiplier(), `×${node.trafficMultiplier}`],
-    [m.node_revision(), `${node.live.appliedRevision ?? "—"} / ${node.live.desiredRevision}`],
-    [m.node_last_seen(), node.lastSeenAt ? formatDateTime(node.lastSeenAt) : m.never()],
-    ...(node.dns ? ([[m.node_dns_hostname(), node.dns.hostname]] as [string, string][]) : []),
-    ...(node.dns?.cdnHostname ? ([[m.node_cdn_hostname(), node.dns.cdnHostname]] as [string, string][]) : []),
-    ...(node.acmeCertificate
-      ? ([[m.node_acme_certificate(), acmeSummary(node.acmeCertificate)]] as [string, string][])
-      : []),
-    ...(node.certificate ? ([[m.node_certificate(), node.certificate.fingerprintSha256]] as [string, string][]) : []),
+  const info: { label: string; value: string; mono?: boolean; tooltip?: boolean }[] = [
+    { label: m.node_ipv4(), value: node.publicIpv4 ?? "—", mono: node.publicIpv4 !== null },
+    {
+      label: m.node_ipv6(),
+      value: node.publicIpv6 ?? "—",
+      mono: node.publicIpv6 !== null,
+      tooltip: node.publicIpv6 !== null,
+    },
+    { label: m.node_hostname(), value: node.hostname ?? "—" },
+    { label: m.node_os(), value: [node.os, node.arch].filter(Boolean).join(" · ") || "—" },
+    { label: m.node_agent_version(), value: node.agentVersion ?? "—" },
+    { label: m.node_xray_version(), value: xrayVersionSummary(node, s) },
+    {
+      label: m.node_online_ips(),
+      value: s ? String(Object.values(s.onlineIps ?? {}).reduce((a, b) => a + b, 0)) : "—",
+    },
+    { label: m.node_traffic_multiplier(), value: `×${node.trafficMultiplier}` },
+    { label: m.node_revision(), value: `${node.live.appliedRevision ?? "—"} / ${node.live.desiredRevision}` },
+    { label: m.node_last_seen(), value: node.lastSeenAt ? formatDateTime(node.lastSeenAt) : m.never() },
+    ...(node.dns ? [{ label: m.node_dns_hostname(), value: node.dns.hostname }] : []),
+    ...(node.dns?.cdnHostname ? [{ label: m.node_cdn_hostname(), value: node.dns.cdnHostname }] : []),
+    ...(node.acmeCertificate ? [{ label: m.node_acme_certificate(), value: acmeSummary(node.acmeCertificate) }] : []),
+    ...(node.certificate ? [{ label: m.node_certificate(), value: node.certificate.fingerprintSha256 }] : []),
   ];
   return (
     <section className="flex flex-col gap-4">
@@ -235,10 +243,21 @@ function NodeOverview({ node }: { node: NodeDetail }) {
         />
       </div>
       <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
-        {info.map(([label, value]) => (
+        {info.map(({ label, value, mono, tooltip }) => (
           <div key={label} className="flex min-w-0 justify-between gap-4 border-b py-1.5">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="truncate text-right">{value}</dd>
+            <dt className="shrink-0 text-muted-foreground">{label}</dt>
+            <dd className={`truncate text-right${mono ? " font-mono" : ""}`}>
+              {tooltip ? (
+                <Tooltip>
+                  <TooltipTrigger render={<span className="inline-block max-w-full truncate align-bottom" />}>
+                    {value}
+                  </TooltipTrigger>
+                  <TooltipContent className="font-mono">{value}</TooltipContent>
+                </Tooltip>
+              ) : (
+                value
+              )}
+            </dd>
           </div>
         ))}
       </dl>

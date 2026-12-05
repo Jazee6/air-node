@@ -71,6 +71,8 @@
   "node_offline": "Offline",
   "node_pending": "Not enrolled",
   "node_ip": "IP",
+  "node_ipv4": "IPv4",
+  "node_ipv6": "IPv6",
   "node_hostname": "Hostname",
   "node_os": "OS",
   "node_cpu": "CPU",

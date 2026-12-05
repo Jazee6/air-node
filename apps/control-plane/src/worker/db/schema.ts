@@ -117,13 +117,17 @@ export const node = sqliteTable("node", {
   name: text("name").notNull(),
   /** Agent 登记时上报的主机名 */
   hostname: text("hostname"),
-  /** Agent 最近一次连接时的来源 IP */
-  publicIp: text("public_ip"),
+  /** 控制面凭 cf-connecting-ip 验真的公网 IPv4 地址（ADR-0010） */
+  publicIpv4: text("public_ipv4"),
+  /** 控制面凭 cf-connecting-ip 验真的公网 IPv6 地址（ADR-0010） */
+  publicIpv6: text("public_ipv6"),
   /**
    * 节点在 DNS Zone 中的随机标识：主机名为 <dnsLabel>.<zone>，经 CDN 的为 <dnsLabel>-cdn.<zone>。
    * 随机生成而不用节点名称：证书透明度日志会公开所有签发的域名。
    */
   dnsLabel: text("dns_label").unique(),
+  /** 已成功同步直连 DNS 记录的 Zone ID；与当前 Zone 一致时 VLESS-Reality 订阅才切换到直连域名 */
+  dnsSyncedZone: text("dns_synced_zone"),
   /** 最近一次证书签发 Workflow 实例（ADR-0002） */
   certificateJobId: text("certificate_job_id"),
   certificateJobAt: integer("certificate_job_at", { mode: "timestamp_ms" }),
