@@ -1,0 +1,159 @@
+import type { HelperItem, HelperItemState, TuningItem } from "@airnode/protocol";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
+import { RefreshCwIcon, WaypointsIcon } from "lucide-react";
+import { DataTable } from "@/components/data-table";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { toast } from "@/components/ui/toast";
+import { api, unwrap } from "@/lib/api";
+import { formatDateTime } from "@/lib/format";
+import type { NodeDetail } from "@/lib/nodes";
+import { m } from "@/paraglide/messages.js";
+import { TUNING_ITEMS } from "../../shared/tuning.ts";
+
+const ITEMS: Record<TuningItem, { label: () => string; description: () => string }> = {
+  network: { label: m.node_tuning_network, description: m.node_tuning_network_description },
+  resources: { label: m.node_tuning_resources, description: m.node_tuning_resources_description },
+  timeSync: { label: m.node_tuning_time_sync, description: m.node_tuning_time_sync_description },
+  firewall: { label: m.node_tuning_firewall, description: m.node_tuning_firewall_description },
+};
+
+type ShownState = HelperItemState | "pending";
+
+const STATE_LABELS: Record<ShownState, () => string> = {
+  on: m.node_tuning_state_on,
+  off: m.node_tuning_state_off,
+  unsupported: m.node_tuning_state_unsupported,
+  failed: m.node_tuning_state_failed,
+  pending: m.node_tuning_state_pending,
+};
+
+function StateBadge({ state }: { state: ShownState }) {
+  const variant = state === "failed" ? "destructive" : state === "on" ? "default" : "outline";
+  return (
+    <Badge variant={variant}>
+      {state === "pending" && <Spinner />}
+      {STATE_LABELS[state]()}
+    </Badge>
+  );
+}
+
+/** helper 的结果是否对应当前开关：generation 不同，或开关与结果不一致时视为应用中 */
+function shownState(node: NodeDetail, item: TuningItem, result: HelperItem | undefined): ShownState | null {
+  const helper = node.live.status?.helper;
+  if (!helper || !result) return null;
+  if (helper.generation !== node.tuningGeneration) return "pending";
+  const enabled = node.tuning[item];
+  if (enabled && result.state === "off") return "pending";
+  if (!enabled && result.state === "on" && item !== "timeSync") return "pending";
+  return result.state;
+}
+
+export function TuningSection({ node }: { node: NodeDetail }) {
+  const queryClient = useQueryClient();
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin", "nodes", node.id] });
+  const toggle = useMutation({
+    mutationFn: (input: Partial<Record<TuningItem, boolean>>) =>
+      unwrap(api.admin.nodes[":id"].tuning.$patch({ param: { id: node.id }, json: input })),
+    onSuccess: refresh,
+    onError: () => toast.add({ type: "error", title: m.error_generic() }),
+  });
+  const reapply = useMutation({
+    mutationFn: () => unwrap(api.admin.nodes[":id"].tuning.reapply.$post({ param: { id: node.id } })),
+    onSuccess: async () => {
+      toast.add({ type: "success", title: m.node_tuning_reapplied() });
+      await refresh();
+    },
+    onError: () => toast.add({ type: "error", title: m.error_generic() }),
+  });
+  const helper = node.live.status?.helper;
+
+  return (
+    <section className="flex min-w-0 flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-heading text-base font-semibold">{m.node_tuning()}</h2>
+        <Button variant="outline" disabled={reapply.isPending} onClick={() => reapply.mutate()}>
+          {reapply.isPending ? <Spinner /> : <RefreshCwIcon />}
+          {m.node_tuning_reapply()}
+        </Button>
+      </div>
+      {!helper && (
+        <Alert>
+          <AlertDescription>{m.node_tuning_unknown()}</AlertDescription>
+        </Alert>
+      )}
+      {helper?.hopError && (
+        <Alert variant="destructive">
+          <WaypointsIcon />
+          <AlertTitle>{m.node_hop_failed_title()}</AlertTitle>
+          <AlertDescription>
+            <p className="font-mono text-xs break-all">{helper.hopError}</p>
+          </AlertDescription>
+        </Alert>
+      )}
+      <FieldGroup>
+        {TUNING_ITEMS.map((item) => {
+          const result = helper?.items[item];
+          const state = shownState(node, item, result);
+          const detail = result?.message && state !== "pending" ? result.message : null;
+          return (
+            <Field key={item} orientation="horizontal">
+              <FieldContent>
+                <div className="flex flex-wrap items-center gap-2">
+                  <FieldLabel htmlFor={`tuning-${item}`}>{ITEMS[item].label()}</FieldLabel>
+                  {state && <StateBadge state={state} />}
+                </div>
+                <FieldDescription>{ITEMS[item].description()}</FieldDescription>
+                {detail && <FieldDescription className="font-mono text-xs break-all">{detail}</FieldDescription>}
+              </FieldContent>
+              <Switch
+                id={`tuning-${item}`}
+                checked={node.tuning[item]}
+                disabled={toggle.isPending}
+                onCheckedChange={(checked) => toggle.mutate({ [item]: checked })}
+              />
+            </Field>
+          );
+        })}
+      </FieldGroup>
+    </section>
+  );
+}
+
+const nodeEventsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["admin", "nodes", id, "events"],
+    queryFn: () => unwrap(api.admin.nodes[":id"].events.$get({ param: { id } })),
+    refetchInterval: 60_000,
+  });
+
+type NodeEvent = { id: string; type: string; createdAt: string };
+
+const eventColumns: ColumnDef<NodeEvent>[] = [
+  {
+    id: "event",
+    header: m.node_event(),
+    cell: ({ row }) =>
+      row.original.type === "node.offline" ? (
+        <Badge variant="destructive">{m.node_event_offline()}</Badge>
+      ) : (
+        <Badge>{m.node_event_online()}</Badge>
+      ),
+  },
+  { id: "time", header: m.node_event_time(), cell: ({ row }) => formatDateTime(row.original.createdAt) },
+];
+
+export function NodeEventsSection({ nodeId }: { nodeId: string }) {
+  const { data } = useQuery(nodeEventsQuery(nodeId));
+  return (
+    <section className="flex min-w-0 flex-col gap-3">
+      <h2 className="font-heading text-base font-semibold">{m.node_events()}</h2>
+      <DataTable columns={eventColumns} data={data ?? []} />
+    </section>
+  );
+}

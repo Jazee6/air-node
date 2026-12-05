@@ -298,7 +298,7 @@ function InboundForm({ nodeId, inbound, onDone }: { nodeId: string; inbound?: In
                 {text("serverNames", m.inbound_server_names(), { placeholder: "www.example.com" })}
               </>
             ) : kind === "hysteria2" ? (
-              text("hopPorts", m.inbound_hop_ports(), { placeholder: "20000-30000" }, m.inbound_hop_ports_pending())
+              text("hopPorts", m.inbound_hop_ports(), { placeholder: "20000-30000" }, m.inbound_hop_ports_hint())
             ) : kind === "vless-ws" ? (
               <>
                 {text("path", m.inbound_path(), { placeholder: "/path" })}

@@ -13,11 +13,13 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useState } from "react";
+import { AgentUpgradeNotice } from "@/components/agent-upgrade";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
 import { CloneInboundDialog, InboundDialog } from "@/components/inbound-dialogs";
 import { EditNodeDialog, ReinstallDialog } from "@/components/node-dialogs";
 import { NodeStatusBadge } from "@/components/node-status-badge";
+import { NodeEventsSection, TuningSection } from "@/components/node-tuning";
 import { StatCard } from "@/components/stat-card";
 import { UsageTrendCard } from "@/components/usage-trend";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -179,9 +181,12 @@ function NodeView({ node }: { node: NodeDetail }) {
         </Alert>
       )}
 
+      {node.enrolled && <AgentUpgradeNotice node={node} />}
       {node.enrolled && <NodeOverview node={node} />}
       {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
       <InboundSection node={node} />
+      {node.enrolled && <TuningSection node={node} />}
+      {node.enrolled && <NodeEventsSection nodeId={node.id} />}
 
       <EditNodeDialog node={node} open={editing} onOpenChange={setEditing} />
       <ReinstallDialog nodeId={node.id} open={reinstalling} onOpenChange={setReinstalling} />
@@ -196,10 +201,7 @@ function NodeOverview({ node }: { node: NodeDetail }) {
     [m.node_hostname(), node.hostname ?? "—"],
     [m.node_os(), [node.os, node.arch].filter(Boolean).join(" · ") || "—"],
     [m.node_agent_version(), node.agentVersion ?? "—"],
-    [
-      m.node_xray_version(),
-      s ? (s.xray.running ? (s.xray.version ?? "—") : m.node_xray_stopped()) : (node.xrayVersion ?? "—"),
-    ],
+    [m.node_xray_version(), xrayVersionSummary(node, s)],
     [m.node_online_ips(), s ? String(Object.values(s.onlineIps ?? {}).reduce((a, b) => a + b, 0)) : "—"],
     [m.node_traffic_multiplier(), `×${node.trafficMultiplier}`],
     [m.node_revision(), `${node.live.appliedRevision ?? "—"} / ${node.live.desiredRevision}`],
@@ -237,6 +239,15 @@ function NodeOverview({ node }: { node: NodeDetail }) {
       </dl>
     </section>
   );
+}
+
+/** 运行中的 Xray 版本（取自最新的 status：D1 中的版本只在 hello 时更新）；与目标版本不同时一并显示 */
+function xrayVersionSummary(node: NodeDetail, s: NodeDetail["live"]["status"]): string {
+  const running = s ? (s.xray.running ? s.xray.version : null) : node.xrayVersion;
+  const current = s && !s.xray.running ? m.node_xray_stopped() : (running ?? "—");
+  return running && running !== node.xrayTargetVersion
+    ? `${current} · ${m.node_xray_target({ version: node.xrayTargetVersion })}`
+    : current;
 }
 
 function acmeSummary(cert: NonNullable<NodeDetail["acmeCertificate"]>): string {

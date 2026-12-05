@@ -46,7 +46,8 @@ import { passkeyErrorMessage } from "@/lib/passkey";
 import { m } from "@/paraglide/messages.js";
 import { ACME_ENVIRONMENTS, type AcmeEnvironmentName, ZONE_PATTERN } from "../../../../shared/certificates.ts";
 import type { RoutingPolicyInput } from "../../../../shared/routing-policy.ts";
-import { LOCALES, type InstanceSettings, isValidTimeZone } from "../../../../shared/settings.ts";
+import { MIN_XRAY_VERSION } from "@airnode/protocol";
+import { LOCALES, type InstanceSettings, XrayVersion, isValidTimeZone } from "../../../../shared/settings.ts";
 
 const settingsQuery = queryOptions({
   queryKey: ["admin", "settings"],
@@ -101,6 +102,10 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
   const schema = v.object({
     timezone: v.pipe(v.string(), v.check(isValidTimeZone, m.settings_timezone_invalid())),
     defaultLocale: v.picklist(LOCALES),
+    xrayVersion: v.pipe(
+      v.string(),
+      v.check((s) => v.is(XrayVersion, s), m.settings_xray_version_invalid({ min: MIN_XRAY_VERSION })),
+    ),
   });
 
   const form = useForm({
@@ -108,7 +113,9 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
     validators: { onSubmit: schema },
     onSubmit: async ({ value }) => {
       try {
-        const saved = await unwrap(api.admin.settings.$put({ json: value }));
+        const saved = await unwrap(
+          api.admin.settings.$put({ json: { ...value, xrayVersion: value.xrayVersion.trim() } }),
+        );
         queryClient.setQueryData(settingsQuery.queryKey, saved);
         toast.add({ type: "success", title: m.saved() });
       } catch {
@@ -177,6 +184,27 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
                 </Select>
               </Field>
             )}
+          </form.Field>
+          <form.Field name="xrayVersion">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor={field.name}>{m.settings_xray_version()}</FieldLabel>
+                  <Input
+                    id={field.name}
+                    className="w-full font-mono sm:w-72"
+                    value={field.state.value}
+                    placeholder={MIN_XRAY_VERSION}
+                    aria-invalid={invalid}
+                    onBlur={field.handleBlur}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                  />
+                  <FieldDescription>{m.settings_xray_version_description()}</FieldDescription>
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
           </form.Field>
           <form.Subscribe selector={(s) => s.isSubmitting}>
             {(submitting) => (
