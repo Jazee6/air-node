@@ -6,7 +6,9 @@ import {
   CopyPlusIcon,
   PencilIcon,
   PlusIcon,
+  RefreshCwIcon,
   ServerOffIcon,
+  ShieldAlertIcon,
   TerminalIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -22,11 +24,12 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { useDialog } from "@/hooks/use-dialog";
 import { ApiError, api, unwrap } from "@/lib/api";
 import { formatBitrate, formatBytes, formatDateTime, formatDuration, formatPercent } from "@/lib/format";
-import { type InboundItem, type NodeDetail, nodeQuery, nodeState } from "@/lib/nodes";
+import { type InboundItem, type NodeDetail, inboundDetails, inboundKindLabel, nodeQuery, nodeState } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
 
 export const Route = createFileRoute("/admin/_app/nodes/$nodeId")({
@@ -82,6 +85,23 @@ function NodeView({ node }: { node: NodeDetail }) {
     onError: () => toast.add({ type: "error", title: m.error_generic() }),
   });
 
+  const reissue = useMutation({
+    mutationFn: () => unwrap(api.admin.nodes[":id"].certificate.$post({ param: { id: node.id } })),
+    onSuccess: async ({ result }) => {
+      const title =
+        result === "started"
+          ? m.node_certificate_reissue_started()
+          : result === "in_progress"
+            ? m.node_certificate_reissue_running()
+            : m.node_certificate_not_needed();
+      toast.add({ type: result === "not_needed" ? "info" : "success", title });
+      await queryClient.invalidateQueries({ queryKey: ["admin", "nodes", node.id] });
+    },
+    onError: () => toast.add({ type: "error", title: m.error_generic() }),
+  });
+  const job = node.certificateJob;
+  const issuing = job !== null && ["queued", "running", "waiting", "paused"].includes(job.status);
+
   return (
     <div className="flex w-full max-w-5xl min-w-0 flex-col gap-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -107,6 +127,12 @@ function NodeView({ node }: { node: NodeDetail }) {
             <TerminalIcon />
             {m.node_install_title()}
           </Button>
+          {node.dns && (
+            <Button variant="outline" disabled={reissue.isPending || issuing} onClick={() => reissue.mutate()}>
+              {reissue.isPending || issuing ? <Spinner /> : <RefreshCwIcon />}
+              {issuing ? m.node_certificate_issuing() : m.node_certificate_reissue()}
+            </Button>
+          )}
           <ConfirmAction
             trigger={
               <Button variant="destructive">
@@ -142,6 +168,17 @@ function NodeView({ node }: { node: NodeDetail }) {
         </Alert>
       )}
 
+      {job?.status === "errored" && (
+        <Alert variant="destructive">
+          <ShieldAlertIcon />
+          <AlertTitle>{m.node_certificate_failed_title()}</AlertTitle>
+          <AlertDescription>
+            {job.error && <p className="font-mono text-xs break-all">{job.error}</p>}
+            <p>{m.node_certificate_failed_description()}</p>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {node.enrolled && <NodeOverview node={node} />}
       {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
       <InboundSection node={node} />
@@ -167,6 +204,12 @@ function NodeOverview({ node }: { node: NodeDetail }) {
     [m.node_traffic_multiplier(), `×${node.trafficMultiplier}`],
     [m.node_revision(), `${node.live.appliedRevision ?? "—"} / ${node.live.desiredRevision}`],
     [m.node_last_seen(), node.lastSeenAt ? formatDateTime(node.lastSeenAt) : m.never()],
+    ...(node.dns ? ([[m.node_dns_hostname(), node.dns.hostname]] as [string, string][]) : []),
+    ...(node.dns?.cdnHostname ? ([[m.node_cdn_hostname(), node.dns.cdnHostname]] as [string, string][]) : []),
+    ...(node.acmeCertificate
+      ? ([[m.node_acme_certificate(), acmeSummary(node.acmeCertificate)]] as [string, string][])
+      : []),
+    ...(node.certificate ? ([[m.node_certificate(), node.certificate.fingerprintSha256]] as [string, string][]) : []),
   ];
   return (
     <section className="flex flex-col gap-4">
@@ -196,6 +239,16 @@ function NodeOverview({ node }: { node: NodeDetail }) {
   );
 }
 
+function acmeSummary(cert: NonNullable<NodeDetail["acmeCertificate"]>): string {
+  return [
+    cert.notAfter ? m.node_acme_expires({ date: formatDateTime(cert.notAfter) }) : null,
+    cert.staging ? m.node_acme_staging() : null,
+    cert.deployedAt ? null : m.node_acme_pending(),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function InboundSection({ node }: { node: NodeDetail }) {
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
@@ -217,9 +270,17 @@ function InboundSection({ node }: { node: NodeDetail }) {
       header: m.name(),
       cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
     },
-    { accessorKey: "port", header: m.inbound_port() },
-    { id: "sni", header: m.inbound_server_names(), cell: ({ row }) => row.original.security.serverNames.join(", ") },
-    { id: "target", header: m.inbound_target(), cell: ({ row }) => row.original.security.target },
+    { id: "kind", header: m.inbound_type(), cell: ({ row }) => inboundKindLabel(row.original.kind) },
+    {
+      accessorKey: "port",
+      header: m.inbound_port(),
+      cell: ({ row }) => `${row.original.port}/${row.original.network}`,
+    },
+    {
+      id: "details",
+      header: m.inbound_details(),
+      cell: ({ row }) => <span className="font-mono text-xs">{inboundDetails(row.original)}</span>,
+    },
     {
       id: "actions",
       cell: ({ row }) => (
@@ -256,8 +317,18 @@ function InboundSection({ node }: { node: NodeDetail }) {
     },
   ];
 
+  // TLS 入站依赖节点的自签证书；旧版 Agent 不上报时，这些入站不会出现在订阅中
+  const missingCertificate = node.enrolled && !node.certificate && node.inbounds.some((i) => i.security.type === "tls");
+
   return (
     <section className="flex min-w-0 flex-col gap-3">
+      {missingCertificate && (
+        <Alert>
+          <ShieldAlertIcon />
+          <AlertTitle>{m.node_certificate_missing_title()}</AlertTitle>
+          <AlertDescription>{m.node_certificate_missing_description()}</AlertDescription>
+        </Alert>
+      )}
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-heading text-base font-semibold">{m.inbounds()}</h2>
         <Button variant="outline" onClick={() => setCreating(true)}>

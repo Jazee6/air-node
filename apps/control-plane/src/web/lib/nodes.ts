@@ -1,5 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { InferResponseType } from "hono/client";
+import { m } from "@/paraglide/messages.js";
+import type { InboundKind } from "../../shared/inbounds.ts";
 import { api, unwrap } from "./api.ts";
 
 export const nodesQuery = queryOptions({
@@ -20,9 +22,35 @@ export const routingPolicyQuery = queryOptions({
   queryFn: () => unwrap(api.admin["routing-policy"].$get()),
 });
 
+export const certificateSettingsQuery = queryOptions({
+  queryKey: ["admin", "settings", "certificates"],
+  queryFn: () => unwrap(api.admin.settings.certificates.$get()),
+});
+
 export type NodeListItem = InferResponseType<typeof api.admin.nodes.$get, 200>[number];
 export type NodeDetail = InferResponseType<(typeof api.admin.nodes)[":id"]["$get"], 200>;
 export type InboundItem = NodeDetail["inbounds"][number];
+
+const KIND_LABELS: Record<InboundKind, () => string> = {
+  "vless-reality": m.inbound_kind_vless_reality,
+  "vless-xhttp": m.inbound_kind_vless_xhttp,
+  "vless-ws": m.inbound_kind_vless_ws,
+  hysteria2: m.inbound_kind_hysteria2,
+};
+
+export function inboundKindLabel(kind: InboundKind): string {
+  return KIND_LABELS[kind]();
+}
+
+/** 入站的主要参数：Reality 的 SNI、XHTTP/WS 的路径、Hysteria2 的端口跳跃范围 */
+export function inboundDetails(inbound: InboundItem): string {
+  if (inbound.security.type === "reality") return inbound.security.serverNames.join(", ");
+  const t = inbound.transport;
+  if (t.type === "ws" && inbound.cdn) return `${t.path} · CDN`;
+  if (t.type === "xhttp" || t.type === "ws") return t.path;
+  if (t.type === "hysteria" && t.hopPorts) return `${t.hopPorts.start}-${t.hopPorts.end}`;
+  return "—";
+}
 
 export function installCommand(token: string): string {
   return `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- --token ${token}`;

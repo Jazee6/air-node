@@ -4,12 +4,13 @@ import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/r
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { InferResponseType } from "hono/client";
-import { PlusIcon, Trash2Icon } from "lucide-react";
+import { KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useMemo, useState } from "react";
 import * as v from "valibot";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
 import { localeLabel } from "@/components/language-switcher";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,10 +40,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ApiError, api, authStateQuery, unwrap } from "@/lib/api";
 import { describeUserAgent, formatDateTime } from "@/lib/format";
-import { routingPolicyQuery } from "@/lib/nodes";
+import { certificateSettingsQuery, routingPolicyQuery } from "@/lib/nodes";
 import { templatesQuery } from "@/lib/users";
 import { passkeyErrorMessage } from "@/lib/passkey";
 import { m } from "@/paraglide/messages.js";
+import { ACME_ENVIRONMENTS, type AcmeEnvironmentName, ZONE_PATTERN } from "../../../../shared/certificates.ts";
 import type { RoutingPolicyInput } from "../../../../shared/routing-policy.ts";
 import { LOCALES, type InstanceSettings, isValidTimeZone } from "../../../../shared/settings.ts";
 
@@ -67,6 +69,7 @@ function SettingsPage() {
   return (
     <div className="flex w-full max-w-3xl min-w-0 flex-col gap-10">
       <InstanceSection />
+      <CertificateSection />
       <RoutingPolicySection />
       <TemplateSection />
       <PasskeySection />
@@ -172,6 +175,156 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
                     ))}
                   </SelectContent>
                 </Select>
+              </Field>
+            )}
+          </form.Field>
+          <form.Subscribe selector={(s) => s.isSubmitting}>
+            {(submitting) => (
+              <Button type="submit" className="w-fit" disabled={submitting}>
+                {submitting && <Spinner />}
+                {m.save()}
+              </Button>
+            )}
+          </form.Subscribe>
+        </FieldGroup>
+      </FieldSet>
+    </form>
+  );
+}
+
+// ---------------- 证书与 DNS ----------------
+
+type CertificateSettings = InferResponseType<(typeof api.admin.settings)["certificates"]["$get"], 200>;
+
+const ACME_LABELS: Record<AcmeEnvironmentName, () => string> = {
+  production: m.settings_acme_production,
+  staging: m.settings_acme_staging,
+};
+
+function zoneError(code: string): string | null {
+  switch (code) {
+    case "token_missing":
+      return m.settings_token_missing_title();
+    case "token_invalid":
+      return m.settings_zone_token_invalid();
+    case "zone_not_found":
+      return m.settings_zone_not_found();
+    case "dns_forbidden":
+      return m.settings_zone_dns_forbidden();
+    default:
+      return null;
+  }
+}
+
+function CertificateSection() {
+  const { data, isPending } = useQuery(certificateSettingsQuery);
+  if (isPending || !data) return <SectionSkeleton />;
+  return <CertificateForm initial={data} />;
+}
+
+function CertificateForm({ initial }: { initial: CertificateSettings }) {
+  const queryClient = useQueryClient();
+  const schema = v.object({
+    zone: v.pipe(
+      v.string(),
+      v.trim(),
+      v.check((z) => z === "" || ZONE_PATTERN.test(z.toLowerCase()), m.settings_zone_invalid()),
+    ),
+    acmeEnvironment: v.picklist(ACME_ENVIRONMENTS),
+  });
+  const form = useForm({
+    defaultValues: { zone: initial.zone ?? "", acmeEnvironment: initial.acmeEnvironment },
+    validators: { onSubmit: schema },
+    onSubmit: async ({ value, formApi }) => {
+      const zone = value.zone.trim().toLowerCase();
+      try {
+        const saved = await unwrap(
+          api.admin.settings.certificates.$put({
+            json: { zone: zone === "" ? null : zone, acmeEnvironment: value.acmeEnvironment },
+          }),
+        );
+        queryClient.setQueryData(certificateSettingsQuery.queryKey, saved);
+        await queryClient.invalidateQueries({ queryKey: ["admin", "nodes"] });
+        toast.add({ type: "success", title: m.saved() });
+      } catch (error) {
+        const message = error instanceof ApiError ? zoneError(error.code) : null;
+        if (message) {
+          formApi.setFieldMeta("zone", (meta) => ({
+            ...meta,
+            errorMap: { ...meta.errorMap, onSubmit: [{ message }] },
+          }));
+          return;
+        }
+        const unavailable = error instanceof ApiError && error.code === "cloudflare_unavailable";
+        toast.add({ type: "error", title: unavailable ? m.settings_zone_unavailable() : m.error_generic() });
+      }
+    },
+  });
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <FieldSet className="min-w-0">
+        <FieldLegend>{m.settings_certificates()}</FieldLegend>
+        {!initial.tokenConfigured && (
+          <Alert>
+            <KeyRoundIcon />
+            <AlertTitle>{m.settings_token_missing_title()}</AlertTitle>
+            <AlertDescription>{m.settings_token_missing_description()}</AlertDescription>
+          </Alert>
+        )}
+        <FieldGroup>
+          <form.Field name="zone">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="settings-zone">{m.settings_zone()}</FieldLabel>
+                  <Input
+                    id="settings-zone"
+                    className="w-full sm:w-72"
+                    placeholder="example.com"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    disabled={!initial.tokenConfigured && field.state.value === ""}
+                    value={field.state.value}
+                    onBlur={field.handleBlur}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    aria-invalid={invalid}
+                  />
+                  <FieldDescription>{m.settings_zone_description()}</FieldDescription>
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
+          <form.Field name="acmeEnvironment">
+            {(field) => (
+              <Field>
+                <FieldLabel htmlFor="settings-acme">{m.settings_acme_environment()}</FieldLabel>
+                <Select
+                  items={ACME_ENVIRONMENTS.map((e) => ({ value: e, label: ACME_LABELS[e]() }))}
+                  value={field.state.value}
+                  onValueChange={(value) => value && field.handleChange(value as AcmeEnvironmentName)}
+                >
+                  <SelectTrigger id="settings-acme" className="w-full sm:w-72">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ACME_ENVIRONMENTS.map((e) => (
+                      <SelectItem key={e} value={e}>
+                        {ACME_LABELS[e]()}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {field.state.value === "staging" && (
+                  <FieldDescription>{m.settings_acme_staging_hint()}</FieldDescription>
+                )}
               </Field>
             )}
           </form.Field>
