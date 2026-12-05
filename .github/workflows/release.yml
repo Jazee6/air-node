@@ -28,6 +28,16 @@ jobs:
               -o ../dist/airnode-agent-linux-$arch ./cmd/airnode-agent
           done
           cd ../dist && sha256sum airnode-agent-linux-* > SHA256SUMS
+      - name: Sign manifest
+        # 发布清单用 Ed25519 签名，helper 用内嵌的公钥（agent/internal/release/trusted_keys.txt）验签后才会自升级。
+        # 缺少 AGENT_SIGNING_KEY 时发布失败；签名后立即用内嵌公钥验证，避免私钥与公钥不匹配的发布。
+        working-directory: agent
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+        run: |
+          go run ./cmd/airnode-release manifest -version "$GITHUB_REF_NAME" -out ../dist/manifest.json ../dist/airnode-agent-linux-*
+          go run ./cmd/airnode-release sign ../dist/manifest.json
+          go run ./cmd/airnode-release verify ../dist/manifest.json
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

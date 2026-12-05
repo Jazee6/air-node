@@ -40,7 +40,7 @@ jobs:
   clients:
     runs-on: ubuntu-latest
     env:
-      # 与控制面固定的 Xray 版本一致（apps/control-plane/src/worker/constants.ts）
+      # 与新实例默认的 Xray 目标版本一致（apps/control-plane/src/shared/settings.ts 的 DEFAULT_XRAY_VERSION）
       XRAY_VERSION: v26.11.9
       # 内置 sing-box 模板要求 1.14+（http_clients）：同时校验最低版本与最新版本
       SING_BOX_VERSIONS: 1.14.0 1.14.7
