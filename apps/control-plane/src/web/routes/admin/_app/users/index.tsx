@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import { PencilIcon, PlusIcon, RotateCcwKeyIcon, Trash2Icon, UsersIcon } from "lucide-react";
 import { useState } from "react";
@@ -15,10 +15,10 @@ import { toast } from "@/components/ui/toast";
 import { useDialog } from "@/hooks/use-dialog";
 import { api, unwrap } from "@/lib/api";
 import { formatBytes, formatDateTime } from "@/lib/format";
-import { type UserItem, nodeGroupsQuery, portalUrl, subscriptionUrl, usersQuery } from "@/lib/users";
+import { type UserItem, nodeGroupsQuery, subscriptionUrl, usersQuery } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
 
-export const Route = createFileRoute("/admin/_app/users")({
+export const Route = createFileRoute("/admin/_app/users/")({
   component: UsersPage,
 });
 
@@ -52,14 +52,9 @@ function UsersPage() {
       accessorKey: "name",
       header: m.name(),
       cell: ({ row }) => (
-        <a
-          href={portalUrl(row.original.subscriptionToken)}
-          target="_blank"
-          rel="noreferrer"
-          className="font-medium hover:underline"
-        >
+        <Link to="/admin/users/$userId" params={{ userId: row.original.id }} className="font-medium hover:underline">
           {row.original.name}
-        </a>
+        </Link>
       ),
     },
     { id: "status", header: m.user_status(), cell: ({ row }) => <UserStatusBadge status={row.original.status} /> },

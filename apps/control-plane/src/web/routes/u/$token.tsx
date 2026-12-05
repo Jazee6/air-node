@@ -5,6 +5,7 @@ import { UserIcon } from "lucide-react";
 import { useMemo } from "react";
 import { CopyField } from "@/components/copy-field";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { UsageChart } from "@/components/usage-chart";
 import { UserStatusBadge } from "@/components/user-status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -82,6 +83,15 @@ function PortalPage() {
                   value={data.period.end ? formatDateTime(data.period.end) : m.never()}
                 />
               </dl>
+              {data.trend.length > 1 && (
+                <UsageChart
+                  points={data.trend}
+                  granularity="day"
+                  timeZone={data.timezone}
+                  label={m.user_usage()}
+                  className="h-36"
+                />
+              )}
               {data.status !== "active" && (
                 <Alert variant="destructive">
                   <AlertDescription>{m.portal_unavailable()}</AlertDescription>

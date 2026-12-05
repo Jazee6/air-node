@@ -14,11 +14,12 @@ import { useState } from "react";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
 import { CloneInboundDialog, InboundDialog } from "@/components/inbound-dialogs";
-import { RenameNodeDialog, ReinstallDialog } from "@/components/node-dialogs";
+import { EditNodeDialog, ReinstallDialog } from "@/components/node-dialogs";
 import { NodeStatusBadge } from "@/components/node-status-badge";
+import { StatCard } from "@/components/stat-card";
+import { UsageTrendCard } from "@/components/usage-trend";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
@@ -66,7 +67,7 @@ function NodeDetailPage() {
 function NodeView({ node }: { node: NodeDetail }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [renaming, setRenaming] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [reinstalling, setReinstalling] = useState(false);
   const state = nodeState(node);
 
@@ -98,9 +99,9 @@ function NodeView({ node }: { node: NodeDetail }) {
           <NodeStatusBadge state={state} />
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setRenaming(true)}>
+          <Button variant="outline" onClick={() => setEditing(true)}>
             <PencilIcon />
-            {m.node_rename()}
+            {m.node_edit()}
           </Button>
           <Button variant="outline" onClick={() => setReinstalling(true)}>
             <TerminalIcon />
@@ -142,23 +143,12 @@ function NodeView({ node }: { node: NodeDetail }) {
       )}
 
       {node.enrolled && <NodeOverview node={node} />}
+      {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
       <InboundSection node={node} />
 
-      <RenameNodeDialog nodeId={node.id} name={node.name} open={renaming} onOpenChange={setRenaming} />
+      <EditNodeDialog node={node} open={editing} onOpenChange={setEditing} />
       <ReinstallDialog nodeId={node.id} open={reinstalling} onOpenChange={setReinstalling} />
     </div>
-  );
-}
-
-function Stat({ title, value, detail }: { title: string; value: string; detail?: string }) {
-  return (
-    <Card size="sm">
-      <CardHeader>
-        <CardDescription>{title}</CardDescription>
-        <CardTitle className="text-lg tabular-nums">{value}</CardTitle>
-      </CardHeader>
-      {detail && <CardContent className="text-xs text-muted-foreground tabular-nums">{detail}</CardContent>}
-    </Card>
   );
 }
 
@@ -173,20 +163,22 @@ function NodeOverview({ node }: { node: NodeDetail }) {
       m.node_xray_version(),
       s ? (s.xray.running ? (s.xray.version ?? "—") : m.node_xray_stopped()) : (node.xrayVersion ?? "—"),
     ],
+    [m.node_online_ips(), s ? String(Object.values(s.onlineIps ?? {}).reduce((a, b) => a + b, 0)) : "—"],
+    [m.node_traffic_multiplier(), `×${node.trafficMultiplier}`],
     [m.node_revision(), `${node.live.appliedRevision ?? "—"} / ${node.live.desiredRevision}`],
     [m.node_last_seen(), node.lastSeenAt ? formatDateTime(node.lastSeenAt) : m.never()],
   ];
   return (
     <section className="flex flex-col gap-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat title={m.node_cpu()} value={s ? formatPercent(s.cpu) : "—"} />
-        <Stat
+        <StatCard title={m.node_cpu()} value={s ? formatPercent(s.cpu) : "—"} />
+        <StatCard
           title={m.node_memory()}
           value={s ? formatPercent((s.memory.used / Math.max(s.memory.total, 1)) * 100) : "—"}
           {...(s ? { detail: `${formatBytes(s.memory.used)} / ${formatBytes(s.memory.total)}` } : {})}
         />
-        <Stat title={m.node_load()} value={s ? s.load.map((l) => l.toFixed(2)).join(" ") : "—"} />
-        <Stat
+        <StatCard title={m.node_load()} value={s ? s.load.map((l) => l.toFixed(2)).join(" ") : "—"} />
+        <StatCard
           title={m.node_network()}
           value={s ? `↓ ${formatBitrate(s.net.rxBps)}` : "—"}
           {...(s ? { detail: `↑ ${formatBitrate(s.net.txBps)} · ${m.node_uptime()} ${formatDuration(s.uptime)}` } : {})}

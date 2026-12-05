@@ -130,35 +130,116 @@ export function CreateNodeDialog({ open, onOpenChange }: { open: boolean; onOpen
   );
 }
 
-export function RenameNodeDialog({
-  nodeId,
-  name,
+const editSchema = () =>
+  v.object({
+    name: v.pipe(v.string(), v.trim(), v.nonEmpty(m.name_required()), v.maxLength(64)),
+    trafficMultiplier: v.pipe(
+      v.string(),
+      v.trim(),
+      v.nonEmpty(m.node_multiplier_invalid()),
+      v.transform(Number),
+      v.number(m.node_multiplier_invalid()),
+      v.minValue(0, m.node_multiplier_invalid()),
+      v.maxValue(100, m.node_multiplier_invalid()),
+    ),
+  });
+
+/** 编辑节点：名称与流量倍率（倍率只影响此后的流量） */
+export function EditNodeDialog({
+  node,
   open,
   onOpenChange,
 }: {
-  nodeId: string;
-  name: string;
+  node: { id: string; name: string; trafficMultiplier: number };
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const queryClient = useQueryClient();
   return (
-    <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={m.node_rename()}>
-      <NameForm
-        initial={name}
-        submitLabel={m.save()}
-        onSubmit={async (next) => {
-          try {
-            await unwrap(api.admin.nodes[":id"].$patch({ param: { id: nodeId }, json: { name: next } }));
-            await queryClient.invalidateQueries({ queryKey: ["admin", "nodes"] });
-            toast.add({ type: "success", title: m.saved() });
-            onOpenChange(false);
-          } catch {
-            toast.add({ type: "error", title: m.error_generic() });
-          }
-        }}
-      />
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={m.node_edit()}>
+      <EditNodeForm node={node} onDone={() => onOpenChange(false)} />
     </ResponsiveDialog>
+  );
+}
+
+function EditNodeForm({
+  node,
+  onDone,
+}: {
+  node: { id: string; name: string; trafficMultiplier: number };
+  onDone: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const form = useForm({
+    defaultValues: { name: node.name, trafficMultiplier: String(node.trafficMultiplier) },
+    validators: { onSubmit: editSchema() },
+    onSubmit: async ({ value }) => {
+      const parsed = v.parse(editSchema(), value);
+      try {
+        await unwrap(api.admin.nodes[":id"].$patch({ param: { id: node.id }, json: parsed }));
+        await queryClient.invalidateQueries({ queryKey: ["admin", "nodes"] });
+        toast.add({ type: "success", title: m.saved() });
+        onDone();
+      } catch {
+        toast.add({ type: "error", title: m.error_generic() });
+      }
+    },
+  });
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <FieldGroup>
+        <form.Field name="name">
+          {(field) => {
+            const invalid = !field.state.meta.isValid;
+            return (
+              <Field data-invalid={invalid}>
+                <FieldLabel htmlFor="node-name">{m.name()}</FieldLabel>
+                <Input
+                  id="node-name"
+                  value={field.state.value}
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  aria-invalid={invalid}
+                />
+                {invalid && <FieldError errors={field.state.meta.errors} />}
+              </Field>
+            );
+          }}
+        </form.Field>
+        <form.Field name="trafficMultiplier">
+          {(field) => {
+            const invalid = !field.state.meta.isValid;
+            return (
+              <Field data-invalid={invalid}>
+                <FieldLabel htmlFor="node-multiplier">{m.node_traffic_multiplier()}</FieldLabel>
+                <Input
+                  id="node-multiplier"
+                  inputMode="decimal"
+                  value={field.state.value}
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  aria-invalid={invalid}
+                />
+                <FieldDescription>{m.node_multiplier_hint()}</FieldDescription>
+                {invalid && <FieldError errors={field.state.meta.errors} />}
+              </Field>
+            );
+          }}
+        </form.Field>
+        <form.Subscribe selector={(s) => s.isSubmitting}>
+          {(submitting) => (
+            <Button type="submit" className="w-fit" disabled={submitting}>
+              {submitting && <Spinner />}
+              {m.save()}
+            </Button>
+          )}
+        </form.Subscribe>
+      </FieldGroup>
+    </form>
   );
 }
 

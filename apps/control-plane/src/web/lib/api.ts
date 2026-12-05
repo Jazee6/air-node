@@ -31,5 +31,6 @@ export type AuthState = InferResponseType<(typeof api.auth.state)["$get"]>;
 export const authStateQuery = {
   queryKey: ["auth", "state"] as const,
   queryFn: () => unwrap(api.auth.state.$get()),
-  staleTime: 0,
+  // 每次切换管理页面都会经过 beforeLoad：缓存 5 分钟，会话失效时由全局 401 处理回到登录页（main.tsx）
+  staleTime: 5 * 60_000,
 };
