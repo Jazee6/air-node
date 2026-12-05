@@ -1,6 +1,3 @@
-/** M1 固定的 Xray 版本（≥ MIN_XRAY_VERSION）；M5 起可在实例设置中修改 */
-export const XRAY_VERSION = "v26.11.9";
-
 /** 接入令牌有效期 */
 export const ENROLLMENT_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -15,6 +12,9 @@ export const AGENT_RELEASE_BASE = "https://github.com/Jazee6/air-node/releases/l
 
 /** 超过这个时长没有收到心跳或消息，即视为不在线（Agent 每 30 秒发一次心跳） */
 export const ONLINE_GRACE_MS = 90 * 1000;
+
+/** 断连（或停止状态上报）超过这个时长记为离线，写入 node.offline（architecture §7.3） */
+export const OFFLINE_AFTER_MS = 3 * 60 * 1000;
 
 /** 管理员拉取实时增量时等待 Agent 回复的上限 */
 export const LIVE_USAGE_TIMEOUT_MS = 3000;

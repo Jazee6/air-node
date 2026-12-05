@@ -10,6 +10,7 @@ import { RP_NAME, consumeChallenge, relyingParty, saveChallenge } from "../auth/
 import { getDb, schema } from "../db/index.ts";
 import { vValidator } from "../lib/validator.ts";
 import { readSettings, writeSettings } from "../settings.ts";
+import { enrolledNodeIds, pushDesiredState } from "../desired-state.ts";
 import { certificateRoutes } from "./certificates.ts";
 import { nodeRoutes } from "./nodes.ts";
 import { templateRoutes } from "./templates.ts";
@@ -140,7 +141,12 @@ export const adminRoutes = new Hono<AppEnv>()
   .get("/settings", async (c) => c.json(await readSettings(c.env.DB)))
   .put("/settings", vValidator("json", InstanceSettings), async (c) => {
     const settings = c.req.valid("json");
+    const before = await readSettings(c.env.DB);
     await writeSettings(c.env.DB, settings);
+    // Xray 目标版本在期望状态中：变化时向所有节点下发
+    if (before.xrayVersion !== settings.xrayVersion) {
+      await pushDesiredState(c.env, await enrolledNodeIds(c.env.DB));
+    }
     return c.json(settings);
   })
   .route("/", certificateRoutes)

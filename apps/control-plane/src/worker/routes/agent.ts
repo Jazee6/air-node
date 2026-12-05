@@ -8,6 +8,7 @@ import { sha256Hex, verifyEd25519 } from "../lib/crypto.ts";
 import { vValidator } from "../lib/validator.ts";
 import { HEADER_CLIENT_IP } from "../node-connection.ts";
 import type { AppEnv } from "../types.ts";
+import { TUNING_OFF, TUNING_ON } from "../../shared/tuning.ts";
 
 /** 校验 Agent 请求的 Ed25519 签名（architecture §6.2）；成功返回 nodeId */
 export async function verifyAgentRequest(d1: D1Database, req: Request, now = Date.now()): Promise<string | null> {
@@ -55,6 +56,9 @@ export const agentRoutes = new Hono<AppEnv>()
         hostname: body.hostname,
         os: body.os,
         arch: body.arch,
+        // 调优开关以安装时的选择为初始值（--no-tune 为 false），之后只由管理界面修改
+        tuning: body.tuning ? TUNING_ON : TUNING_OFF,
+        activeHops: [],
       })
       .where(eq(schema.node.id, consumed.nodeId));
     // 重新接入（例如节点重装）：节点上的证书私钥已不存在，删除旧证书；新的 Agent 会上报自签证书，

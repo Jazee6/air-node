@@ -9,6 +9,7 @@ import {
   placeholderProxy,
   userStatus,
 } from "@airnode/domain";
+import type { HopRule } from "@airnode/protocol";
 import { asc, eq, inArray } from "drizzle-orm";
 import type { Locale } from "../shared/settings.ts";
 import { getDb, schema } from "./db/index.ts";
@@ -78,7 +79,7 @@ function tlsEndpoint(
 /** 入站 → 订阅中的代理；无法安全连接时返回 null */
 export function toProxy(
   inbound: InboundRow,
-  node: { name: string; publicIp: string; cdnHost?: string | null },
+  node: { name: string; publicIp: string; cdnHost?: string | null; activeHops?: readonly HopRule[] },
   certs: NodeCertificates,
   credential: string,
 ): SubscriptionProxy | null {
@@ -101,8 +102,19 @@ export function toProxy(
   if (!endpoint) return null;
   const security = { type: "tls" as const, serverName: endpoint.serverName, pin: endpoint.pin };
   switch (inbound.transport.type) {
-    case "hysteria":
-      return { ...base, host: endpoint.host, protocol: "hysteria2", security };
+    case "hysteria": {
+      // 端口跳跃只在节点上的转发已生效后写入：否则客户端会跳到不可达的端口
+      const hop = inbound.transport.hopPorts;
+      const active =
+        hop && node.activeHops?.some((r) => r.start === hop.start && r.end === hop.end && r.port === inbound.port);
+      return {
+        ...base,
+        host: endpoint.host,
+        protocol: "hysteria2",
+        security,
+        ...(active ? { hopPorts: { start: hop.start, end: hop.end } } : {}),
+      };
+    }
     case "xhttp":
     case "ws":
       return {
@@ -130,6 +142,7 @@ export async function userProxies(d1: D1Database, user: UserRow): Promise<Subscr
           name: schema.node.name,
           publicIp: schema.node.publicIp,
           dnsLabel: schema.node.dnsLabel,
+          activeHops: schema.node.activeHops,
           createdAt: schema.node.createdAt,
         },
       })
@@ -155,7 +168,7 @@ export async function userProxies(d1: D1Database, user: UserRow): Promise<Subscr
     const cdnHost = zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, zone.name).cdn : null;
     const proxy = toProxy(
       inbound,
-      { name: node.name, publicIp: node.publicIp, cdnHost },
+      { name: node.name, publicIp: node.publicIp, cdnHost, activeHops: node.activeHops },
       certsOf(node.id),
       user.proxyCredential,
     );

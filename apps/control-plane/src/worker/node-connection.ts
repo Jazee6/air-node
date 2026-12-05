@@ -8,11 +8,13 @@ import {
   HEARTBEAT_PING,
   HEARTBEAT_PONG,
   type HelloMessage,
+  type HopRule,
   type LiveUsageMessage,
   type PatchMessage,
   type RequestLiveUsageMessage,
   type StatusMessage,
   type UsageEntry,
+  type UpgradeAgentMessage,
   type UsageFlushMessage,
 } from "@airnode/protocol";
 import { ulid } from "@airnode/domain";
@@ -20,10 +22,11 @@ import { DurableObject } from "cloudflare:workers";
 import { and, eq, isNull } from "drizzle-orm";
 import { reconcileCertificates } from "./certificates.ts";
 import * as v from "valibot";
-import { CSR_TIMEOUT_MS, LIVE_USAGE_TIMEOUT_MS, ONLINE_GRACE_MS } from "./constants.ts";
+import { CSR_TIMEOUT_MS, LIVE_USAGE_TIMEOUT_MS, OFFLINE_AFTER_MS, ONLINE_GRACE_MS } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
 import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
 import { buildDesiredState, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
+import { writeEvents } from "./events.ts";
 import { certificateFingerprint } from "./lib/crypto.ts";
 import { recordUsageFlush } from "./usage.ts";
 
@@ -48,7 +51,10 @@ export type NodeLiveInfo = {
  * 每个节点一个的 NodeConnection DO（ADR-0001）。
  * 只使用可休眠 WebSocket API；任何延迟任务都不得使用 setTimeout/setInterval（verification.md §4）。
  * 唯一例外是 liveUsage 与 requestCsr：计时器只存在于一次进行中的 RPC 内，结束时总会清除，不跨越空闲期。
- * 存储：desired（期望状态与 revision）、appliedRevision、lastAck、status、deployedCertificate、disconnectedAt——全部覆盖写入。
+ * 存储：desired（期望状态与 revision）、appliedRevision、lastAck、status、deployedCertificate、disconnectedAt、
+ * nodeId、offlineAt、activeHops——全部覆盖写入。
+ * 离线判定（architecture §7.3）用 DO alarm：断连时与每次收到 status 时把 alarm 推迟到 3 分钟后；
+ * alarm 触发说明 3 分钟内既没有连接也没有状态上报，写入一次 node.offline。不在 Cron 中轮询各 DO。
  */
 export class NodeConnection extends DurableObject<Env> {
   /** 落库串行执行：D1 I/O 期间 DO 仍会处理其他消息，读改写必须排队（不跨越空闲期，不影响休眠） */
@@ -91,6 +97,7 @@ export class NodeConnection extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const now = Date.now();
     server.serializeAttachment({ nodeId, connectedAt: now } satisfies Attachment);
+    await this.onConnected(nodeId, now);
 
     await getDb(this.env.DB)
       .update(schema.node)
@@ -122,14 +129,21 @@ export class NodeConnection extends DurableObject<Env> {
           appliedRevision: msg.revision,
           lastAck: { revision: msg.revision, ok: msg.ok, errors: msg.errors, at: Date.now() },
         });
-        if (msg.ok) await this.markCertificateDeployed(nodeId, msg.revision);
+        // 只有 Xray 版本切换失败时，期望状态的其余部分（含证书）已经生效
+        if (msg.ok || msg.errors.every((e) => e.item === "xray_version")) {
+          await this.markCertificateDeployed(nodeId, msg.revision);
+        }
         return;
       case "csr":
         this.csrWaiters.get(msg.requestId)?.(msg.csr);
         return;
       case "status": {
         const { type: _t, id: _i, ...status } = msg;
-        await this.ctx.storage.put("status", status);
+        await Promise.all([
+          this.ctx.storage.put("status", status),
+          this.ctx.storage.setAlarm(Date.now() + OFFLINE_AFTER_MS),
+          status.helper ? this.saveActiveHops(nodeId, status.helper.hops) : null,
+        ]);
         return;
       }
       case "live_usage":
@@ -149,7 +163,50 @@ export class NodeConnection extends DurableObject<Env> {
     } catch {
       // 已关闭
     }
-    if (this.ctx.getWebSockets().length <= 1) await this.ctx.storage.put("disconnectedAt", Date.now());
+    if (this.ctx.getWebSockets().length <= 1) {
+      const now = Date.now();
+      await Promise.all([
+        this.ctx.storage.put("disconnectedAt", now),
+        this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS),
+      ]);
+    }
+  }
+
+  /** 3 分钟内没有连接也没有状态上报：记为离线（每次断连只记一次） */
+  override async alarm() {
+    const now = Date.now();
+    if (this.ctx.getWebSockets().some((s) => this.isAlive(s, now))) {
+      // 连接仍有心跳但没有状态上报：稍后再检查
+      await this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS);
+      return;
+    }
+    const stored = await this.ctx.storage.get<unknown>(["nodeId", "offlineAt"]);
+    const nodeId = stored.get("nodeId") as string | undefined;
+    if (!nodeId || stored.get("offlineAt") !== undefined) return;
+    await writeEvents(this.env.DB, [{ type: "node.offline", payload: { nodeId } }]);
+    await this.ctx.storage.put("offlineAt", now);
+  }
+
+  /** 新连接：取消离线检查；此前记为离线时写入 node.online */
+  private async onConnected(nodeId: string, now: number) {
+    const offlineAt = await this.ctx.storage.get<number>("offlineAt");
+    await Promise.all([
+      this.ctx.storage.put("nodeId", nodeId),
+      this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS),
+      offlineAt === undefined
+        ? null
+        : writeEvents(this.env.DB, [{ type: "node.online", payload: { nodeId } }]).then(() =>
+            this.ctx.storage.delete("offlineAt"),
+          ),
+    ]);
+  }
+
+  /** helper 上报的已生效端口跳跃：变化时写入 D1，订阅据此决定是否写入端口跳跃 */
+  private async saveActiveHops(nodeId: string, hops: HopRule[]) {
+    const key = JSON.stringify(hops);
+    if ((await this.ctx.storage.get<string>("activeHops")) === key) return;
+    await getDb(this.env.DB).update(schema.node).set({ activeHops: hops }).where(eq(schema.node.id, nodeId));
+    await this.ctx.storage.put("activeHops", key);
   }
 
   override async webSocketError(ws: WebSocket) {
@@ -352,6 +409,21 @@ export class NodeConnection extends DurableObject<Env> {
     }
   }
 
+  /**
+   * 请在线的 Agent 升级到 version：Agent 写入 helper 的升级请求，helper 验签后替换二进制并重启 Agent。
+   * 结果随 status.helper.upgrade 上报。没有 helper（M5 之前的 Agent）时无法升级。
+   */
+  async upgradeAgent(version: string): Promise<{ id: string } | { error: "node_offline" | "helper_unavailable" }> {
+    const now = Date.now();
+    const ws = this.ctx.getWebSockets().find((s) => this.isAlive(s, now));
+    if (!ws) return { error: "node_offline" };
+    const status = await this.ctx.storage.get<StatusMessage>("status");
+    if (!status?.helper) return { error: "helper_unavailable" };
+    const msg: UpgradeAgentMessage = { type: "upgrade_agent", id: ulid(), version };
+    ws.send(JSON.stringify(msg));
+    return { id: msg.id };
+  }
+
   async info(): Promise<NodeLiveInfo> {
     const now = Date.now();
     const sockets = this.ctx.getWebSockets();
@@ -374,6 +446,12 @@ export class NodeConnection extends DurableObject<Env> {
   /** 断开当前连接（重新接入或删除节点时调用）；purge 时清空所有存储 */
   async disconnect(purge = false): Promise<void> {
     for (const ws of this.ctx.getWebSockets()) ws.close(4001, purge ? "deleted" : "re-enrolled");
-    if (purge) await this.ctx.storage.deleteAll();
+    if (purge) {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+    } else {
+      // 重新接入：helper 状态随旧 Agent 一起作废
+      await this.ctx.storage.delete("activeHops");
+    }
   }
 }

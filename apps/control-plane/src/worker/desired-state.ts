@@ -1,10 +1,10 @@
 import { currentPeriod, flushThreshold, isAvailable } from "@airnode/domain";
 import type { CertificateRef, DesiredInbound, DesiredState, DesiredUser } from "@airnode/protocol";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { XRAY_VERSION } from "./constants.ts";
 import { type Db, getDb, schema } from "./db/index.ts";
 import { readRoutingPolicy } from "./routing-policy.ts";
 import { readSettings } from "./settings.ts";
+import { TUNING_OFF } from "../shared/tuning.ts";
 import { usageOf } from "./usage.ts";
 
 /** 经节点组被授权使用某节点的用户（不考虑用户状态） */
@@ -55,7 +55,15 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
     readRoutingPolicy(d1),
     grantedUsers(db, nodeId),
     readSettings(d1),
-    db.select({ multiplier: schema.node.trafficMultiplier }).from(schema.node).where(eq(schema.node.id, nodeId)).get(),
+    db
+      .select({
+        multiplier: schema.node.trafficMultiplier,
+        tuning: schema.node.tuning,
+        tuningGeneration: schema.node.tuningGeneration,
+      })
+      .from(schema.node)
+      .where(eq(schema.node.id, nodeId))
+      .get(),
     reachableNodeCounts(db, nodeId),
     db
       .select({ source: schema.certificate.source, certPem: schema.certificate.certPem })
@@ -94,18 +102,19 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
   const certificate: CertificateRef | null = acme ? { source: "acme" } : selfSigned ? { source: "self-signed" } : null;
   const tlsInbounds = inbounds.filter((i) => i.security.type === "tls");
   return {
-    xrayVersion: XRAY_VERSION,
+    xrayVersion: settings.xrayVersion,
     routing,
     inbounds: inbounds
       .filter((i) => certificate || i.security.type !== "tls")
       .map((i) => desiredInbound(i, certificate)),
     users,
     ...(acme && tlsInbounds.length > 0 ? { acmeCertificate: { pem: acme.certPem } } : {}),
+    tuning: { ...(node?.tuning ?? TUNING_OFF), generation: node?.tuningGeneration ?? 0 },
   };
 }
 
 /**
- * 入站 → 下发给 Agent 的形式：去掉只属于控制面的字段（Reality 公钥、端口跳跃范围、CDN）；
+ * 入站 → 下发给 Agent 的形式：去掉只属于控制面的字段（Reality 公钥、CDN）；
  * TLS 入站的证书来源由节点当前可用的证书决定。
  */
 function desiredInbound(i: typeof schema.inbound.$inferSelect, certificate: CertificateRef | null): DesiredInbound {
@@ -113,7 +122,14 @@ function desiredInbound(i: typeof schema.inbound.$inferSelect, certificate: Cert
   const tls = { type: "tls" as const, certificate: certificate ?? { source: "self-signed" as const } };
   if (i.protocol === "hysteria2") {
     if (i.security.type !== "tls") throw new Error(`inbound ${i.id}: hysteria2 requires tls`);
-    return { ...base, protocol: "hysteria2", transport: { type: "hysteria" }, security: tls, flow: "" };
+    const hopPorts = i.transport.type === "hysteria" ? i.transport.hopPorts : null;
+    return {
+      ...base,
+      protocol: "hysteria2",
+      transport: { type: "hysteria", ...(hopPorts ? { hopPorts } : {}) },
+      security: tls,
+      flow: "",
+    };
   }
   if (i.security.type === "reality") {
     return {

@@ -1,8 +1,9 @@
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { ResetCycle } from "@airnode/domain";
-import type { RealitySecurity, TlsSecurity } from "@airnode/protocol";
+import type { HopRule, RealitySecurity, TlsSecurity } from "@airnode/protocol";
 import type { HopPorts, InboundNetwork } from "../../shared/inbounds.ts";
+import type { TuningSwitches } from "../../shared/tuning.ts";
 
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
@@ -104,6 +105,21 @@ export const node = sqliteTable("node", {
   xrayVersion: text("xray_version"),
   os: text("os"),
   arch: text("arch"),
+  /**
+   * 节点调优开关（ADR-0006），随期望状态下发。接入时按安装脚本是否带 --no-tune 初始化，
+   * 之后只由管理界面修改；M5 之前接入的节点默认全部关闭（保持安装时的样子）。
+   */
+  tuning: text("tuning", { mode: "json" })
+    .$type<TuningSwitches>()
+    .notNull()
+    .default(sql`'{"network":false,"resources":false,"timeSync":false,"firewall":false}'`),
+  /** 每次“重新应用”递增，让 helper 即使开关未变也重新执行 */
+  tuningGeneration: integer("tuning_generation").notNull().default(0),
+  /** helper 上报的、已生效的端口跳跃转发：订阅只在转发生效后才写入端口跳跃 */
+  activeHops: text("active_hops", { mode: "json" })
+    .$type<HopRule[]>()
+    .notNull()
+    .default(sql`'[]'`),
   createdAt: createdAt(),
 });
 
@@ -125,7 +141,7 @@ export const enrollmentToken = sqliteTable(
 /** Reality 入站的 security：在期望状态之外，额外保存公钥以生成分享链接 */
 export type InboundRealitySecurity = RealitySecurity & { publicKey: string };
 export type InboundSecurity = InboundRealitySecurity | TlsSecurity;
-/** hysteria 的 hopPorts 只保存在控制面（M5 防火墙联动后再下发） */
+/** hysteria 的 hopPorts 随期望状态下发，由节点上的 helper 转发到入站端口 */
 export type InboundTransport =
   | { type: "raw" }
   | { type: "xhttp"; path: string }

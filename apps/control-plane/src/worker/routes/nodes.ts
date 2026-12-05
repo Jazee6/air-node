@@ -1,5 +1,5 @@
 import { ulid } from "@airnode/domain";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
 import {
@@ -12,6 +12,9 @@ import {
 } from "../../shared/inbounds.ts";
 import { CDN_HTTPS_PORTS } from "../../shared/certificates.ts";
 import { RoutingPolicyInput } from "../../shared/routing-policy.ts";
+import { TuningInput } from "../../shared/tuning.ts";
+import { agentUpgradable } from "../../shared/settings.ts";
+import { latestAgentVersion } from "../agent-release.ts";
 import { isStagingDirectory, readCertificateSettings } from "../certificate-settings.ts";
 import { certificateJob, nodeHostnames, reconcileCertificates, removeNodeDns } from "../certificates.ts";
 import { ENROLLMENT_TOKEN_TTL_MS, RESERVED_PORTS } from "../constants.ts";
@@ -22,6 +25,7 @@ import { generateX25519KeyPair, randomHex, randomToken, sha256Hex } from "../lib
 import { vValidator } from "../lib/validator.ts";
 import type { NodeLiveInfo } from "../node-connection.ts";
 import { readRoutingPolicy, writeRoutingPolicy } from "../routing-policy.ts";
+import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
 
 const IdParam = v.object({ id: v.pipe(v.string(), v.minLength(1)) });
@@ -218,7 +222,7 @@ export const nodeRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const node = await db.select().from(schema.node).where(eq(schema.node.id, id)).get();
     if (!node) return c.json({ error: "not_found" }, 404);
-    const [inbounds, live, certs, settings, job] = await Promise.all([
+    const [inbounds, live, certs, settings, job, instance] = await Promise.all([
       db
         .select()
         .from(schema.inbound)
@@ -228,6 +232,7 @@ export const nodeRoutes = new Hono<AppEnv>()
       db.select().from(schema.certificate).where(eq(schema.certificate.nodeId, id)),
       readCertificateSettings(c.env.DB),
       certificateJob(c.env, node.certificateJobId),
+      readSettings(c.env.DB),
     ]);
     const hosts = settings.zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, settings.zone.name) : null;
     return c.json({
@@ -237,6 +242,7 @@ export const nodeRoutes = new Hono<AppEnv>()
       acmeCertificate: presentAcmeCertificate(certs.find((x) => x.source === "acme")),
       certificateJob: job && node.certificateJobAt ? { ...job, startedAt: node.certificateJobAt } : null,
       dns: hosts ? { hostname: hosts.direct, cdnHostname: inbounds.some((i) => i.cdn) ? hosts.cdn : null } : null,
+      xrayTargetVersion: instance.xrayVersion,
     });
   })
   .patch("/nodes/:id", vValidator("param", IdParam), vValidator("json", NodeInput), async (c) => {
@@ -284,6 +290,66 @@ export const nodeRoutes = new Hono<AppEnv>()
     const [result] = await reconcileCertificates(c.env, [id], { force: true });
     if (result?.status !== "fulfilled") return c.json({ error: "certificate_failed" }, 502);
     return c.json({ result: result.value });
+  })
+  /** 修改节点调优开关：开启的项由 helper 应用，关闭的项还原（时间同步关闭时不做改动） */
+  .patch("/nodes/:id/tuning", vValidator("param", IdParam), vValidator("json", TuningInput), async (c) => {
+    const { id } = c.req.valid("param");
+    const input = c.req.valid("json");
+    const db = getDb(c.env.DB);
+    const node = await db.select({ tuning: schema.node.tuning }).from(schema.node).where(eq(schema.node.id, id)).get();
+    if (!node) return c.json({ error: "not_found" }, 404);
+    const tuning = { ...node.tuning, ...input };
+    await db.update(schema.node).set({ tuning }).where(eq(schema.node.id, id));
+    await pushDesiredState(c.env, [id]);
+    return c.json({ tuning });
+  })
+  /** 重新应用节点调优：递增 generation，helper 即使开关未变也重新执行一次 */
+  .post("/nodes/:id/tuning/reapply", vValidator("param", IdParam), async (c) => {
+    const { id } = c.req.valid("param");
+    const updated = await getDb(c.env.DB)
+      .update(schema.node)
+      .set({ tuningGeneration: sql`${schema.node.tuningGeneration} + 1` })
+      .where(eq(schema.node.id, id))
+      .returning({ generation: schema.node.tuningGeneration })
+      .get();
+    if (!updated) return c.json({ error: "not_found" }, 404);
+    await pushDesiredState(c.env, [id]);
+    return c.json(updated);
+  })
+  /** 最新发布的 Agent 版本（读取发布清单，缓存 10 分钟）；不可用时为 null */
+  .get("/agent-release", async (c) => c.json({ version: await latestAgentVersion() }))
+  /** 升级节点上的 Agent 到最新发布版本（ADR-0006：helper 验签后替换二进制） */
+  .post("/nodes/:id/agent-upgrade", vValidator("param", IdParam), async (c) => {
+    const { id } = c.req.valid("param");
+    const node = await getDb(c.env.DB)
+      .select({ enrolled: schema.node.enrolledAt, agentVersion: schema.node.agentVersion })
+      .from(schema.node)
+      .where(eq(schema.node.id, id))
+      .get();
+    if (!node) return c.json({ error: "not_found" }, 404);
+    if (!node.enrolled) return c.json({ error: "node_offline" }, 409);
+    const latest = await latestAgentVersion();
+    if (!latest) return c.json({ error: "release_unavailable" }, 502);
+    if (!agentUpgradable(node.agentVersion, latest)) return c.json({ error: "up_to_date" }, 409);
+    const res = await nodeConnection(c.env, id).upgradeAgent(latest);
+    if ("error" in res) return c.json({ error: res.error }, 409);
+    return c.json({ id: res.id, version: latest });
+  })
+  /** 节点最近的上下线事件（node.offline / node.online） */
+  .get("/nodes/:id/events", vValidator("param", IdParam), async (c) => {
+    const { id } = c.req.valid("param");
+    const rows = await getDb(c.env.DB)
+      .select({ id: schema.events.id, type: schema.events.type, createdAt: schema.events.createdAt })
+      .from(schema.events)
+      .where(
+        and(
+          inArray(schema.events.type, ["node.offline", "node.online"]),
+          sql`json_extract(${schema.events.payload}, '$.nodeId') = ${id}`,
+        ),
+      )
+      .orderBy(desc(schema.events.createdAt))
+      .limit(20);
+    return c.json(rows);
   })
   /** 重新生成接入令牌：用于令牌过期，或节点重装后重新接入 */
   .post("/nodes/:id/enrollment-token", vValidator("param", IdParam), async (c) => {

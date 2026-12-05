@@ -5,7 +5,8 @@ import { getDb, schema } from "./db/index.ts";
 export type DomainEvent =
   | { type: "user.unavailable"; payload: { userId: string; status: Exclude<UserStatus, "active"> } }
   | { type: "user.restored"; payload: { userId: string } }
-  | { type: "node.offline"; payload: { nodeId: string } };
+  | { type: "node.offline"; payload: { nodeId: string } }
+  | { type: "node.online"; payload: { nodeId: string } };
 
 export function eventRow(e: DomainEvent, now = Date.now()) {
   return { id: ulid(now), type: e.type, payload: e.payload, createdAt: new Date(now) };

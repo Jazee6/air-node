@@ -9,6 +9,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 export const TEST_CF_TOKEN = "test-cf-token";
+/** 假 GitHub 上最新的 Agent 发布 */
+export const TEST_AGENT_RELEASE = "v9.0.0";
 const ZONES = [{ id: "zone-example", name: "example.com" }];
 
 const fixtureChain = (): string =>
@@ -271,6 +273,10 @@ export async function upstreams(req: Request): Promise<Response> {
   }
   if (url.host === "acme-v02.api.letsencrypt.org" || url.host === "acme-staging-v02.api.letsencrypt.org") {
     return acme(req, url);
+  }
+  if (url.host === "github.com" && url.pathname === "/Jazee6/air-node/releases/latest/download/manifest.json") {
+    // Agent 发布清单：控制面只读取版本号，验签由节点上的 helper 完成
+    return json({ version: TEST_AGENT_RELEASE, artifacts: [] });
   }
   return new Response(`unexpected outbound request ${req.method} ${url.href}`, { status: 599 });
 }

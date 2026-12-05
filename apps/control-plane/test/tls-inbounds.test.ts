@@ -52,7 +52,7 @@ describe("TLS 入站与自签证书（M4a）", () => {
     });
   });
 
-  it("创建各类入站：TCP 与 UDP 端口互不冲突，期望状态不含控制面专属字段", async () => {
+  it("创建各类入站：TCP 与 UDP 端口互不冲突，期望状态带端口跳跃、不含控制面专属字段", async () => {
     const r = await create(reality);
     expect(r.status).toBe(201);
     ids.reality = ((await r.json()) as any).id;
@@ -68,7 +68,7 @@ describe("TLS 入站与自签证书（M4a）", () => {
       tag: ids.hy,
       protocol: "hysteria2",
       port: 443,
-      transport: { type: "hysteria" },
+      transport: { type: "hysteria", hopPorts: { start: 20000, end: 20100 } },
       security: { type: "tls", certificate: { source: "self-signed" } },
       flow: "",
     });
@@ -113,8 +113,9 @@ describe("TLS 入站与自签证书（M4a）", () => {
     const detail = (await (await call(`/api/admin/nodes/${nodeId}`, { cookie })).json()) as any;
     const hy = detail.inbounds.find((i: any) => i.id === ids.hy);
     expect(hy).toMatchObject({ kind: "hysteria2", network: "udp", transport: { type: "hysteria", hopPorts: null } });
-    // 端口跳跃范围不下发：修改它不改变期望状态
-    expect(box.pending()).toBe(0);
+    // 端口跳跃范围随期望状态下发：去掉后节点上的转发随之删除
+    const pushed = (await box.next()).state.inbounds.find((i: any) => i.tag === ids.hy);
+    expect(pushed.transport).toEqual({ type: "hysteria" });
   });
 
   it("订阅按能力矩阵输出，按指纹或内联 PEM 固定自签证书", async () => {

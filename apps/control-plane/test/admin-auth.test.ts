@@ -151,17 +151,18 @@ describe("管理员认证", () => {
     expect(await (await call("/api/admin/settings", { cookie })).json()).toEqual({
       timezone: "Asia/Shanghai",
       defaultLocale: "zh",
+      xrayVersion: "v26.11.9",
     });
     const bad = await call("/api/admin/settings", {
       method: "PUT",
       cookie,
-      body: { timezone: "Mars/Olympus", defaultLocale: "en" },
+      body: { timezone: "Mars/Olympus", defaultLocale: "en", xrayVersion: "v26.11.9" },
     });
     expect(bad.status).toBe(400);
     const ok = await call("/api/admin/settings", {
       method: "PUT",
       cookie,
-      body: { timezone: "Europe/Berlin", defaultLocale: "en" },
+      body: { timezone: "Europe/Berlin", defaultLocale: "en", xrayVersion: "v26.11.9" },
     });
     expect(ok.status).toBe(200);
     expect(await (await call("/api/public/settings")).json()).toEqual({ defaultLocale: "en" });

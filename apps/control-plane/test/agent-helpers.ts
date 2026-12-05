@@ -18,10 +18,10 @@ export class TestAgent {
     return this;
   }
 
-  enroll(token: string) {
+  enroll(token: string, extra: Record<string, unknown> = {}) {
     return call("/agent/v1/enroll", {
       method: "POST",
-      body: { token, publicKey: this.publicKey, hostname: "vps-1", os: "debian 12", arch: "amd64" },
+      body: { token, publicKey: this.publicKey, hostname: "vps-1", os: "debian 12", arch: "amd64", ...extra },
     });
   }
 
