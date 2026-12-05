@@ -1,3 +1,7 @@
+function hostPart(host: string): string {
+  return host.includes(":") ? `[${host}]` : host;
+}
+
 /** VLESS + Reality 的分享链接（vless://），v2rayN / v2rayNG 等客户端可直接导入 */
 export function vlessRealityLink(input: {
   credential: string;
@@ -21,6 +25,50 @@ export function vlessRealityLink(input: {
     type: "tcp",
   });
   if (!input.flow) params.delete("flow");
-  const host = input.host.includes(":") ? `[${input.host}]` : input.host;
-  return `vless://${input.credential}@${host}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
+  return `vless://${input.credential}@${hostPart(input.host)}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
+}
+
+/**
+ * VLESS + TLS（XHTTP / WS）的分享链接。pinSha256 为叶子证书 SHA-256（hex）时写入 pcs
+ * （Xray Discussion #716）；支持有限，因此自签证书的入站不会出现在分享链接格式中（能力矩阵）。
+ */
+export function vlessTlsLink(input: {
+  credential: string;
+  host: string;
+  port: number;
+  transport: { type: "xhttp" | "ws"; path: string };
+  serverName: string;
+  pinSha256: string | null;
+  name: string;
+  fingerprint?: string;
+}): string {
+  const params = new URLSearchParams({
+    encryption: "none",
+    security: "tls",
+    sni: input.serverName,
+    fp: input.fingerprint ?? "chrome",
+    type: input.transport.type,
+    path: input.transport.path,
+    host: input.serverName,
+  });
+  if (input.transport.type === "xhttp") params.set("mode", "auto");
+  if (input.pinSha256) params.set("pcs", input.pinSha256);
+  return `vless://${input.credential}@${hostPart(input.host)}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
+}
+
+/**
+ * Hysteria2 的分享链接（hysteria2://）。自签证书时以 pinSHA256（叶子证书 SHA-256，hex）固定，
+ * 不设置 insecure。
+ */
+export function hysteria2Link(input: {
+  credential: string;
+  host: string;
+  port: number;
+  serverName: string;
+  pinSha256: string | null;
+  name: string;
+}): string {
+  const params = new URLSearchParams({ sni: input.serverName });
+  if (input.pinSha256) params.set("pinSHA256", input.pinSha256);
+  return `hysteria2://${encodeURIComponent(input.credential)}@${hostPart(input.host)}:${input.port}/?${params.toString()}#${encodeURIComponent(input.name)}`;
 }

@@ -1,5 +1,5 @@
 export { currentPeriod, type Period, type ResetCycle, startOfDayAt, startOfZonedDay } from "./reset-cycle.ts";
-export { vlessRealityLink } from "./share-link.ts";
+export { hysteria2Link, vlessRealityLink, vlessTlsLink } from "./share-link.ts";
 export * from "./subscription/index.ts";
 export { ulid, ulidTime } from "./ulid.ts";
 export {

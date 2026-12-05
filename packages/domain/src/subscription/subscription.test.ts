@@ -3,28 +3,54 @@ import { parse } from "yaml";
 import { CAPABILITIES, USER_AGENT_RULES, detectFormat, isBrowserRequest, supports } from "./formats.ts";
 import {
   type SubscriptionProxy,
+  type TlsClientSecurity,
   filterForFormat,
   placeholderProxy,
   renderSubscription,
+  requiredCapabilities,
   validateTemplate,
 } from "./render.ts";
 import { BUILTIN_TEMPLATES } from "./templates.ts";
 
-const proxy = (name: string, extra: Partial<SubscriptionProxy> = {}): SubscriptionProxy => ({
+const proxy = (name: string, extra: { port?: number } = {}): SubscriptionProxy => ({
   name,
   host: "203.0.113.10",
   port: 443,
   protocol: "vless",
   credential: "c1b2d3e4-0000-4000-8000-000000000001",
   flow: "xtls-rprx-vision",
+  transport: { type: "raw" },
   security: {
     type: "reality",
     serverName: "www.example.com",
     publicKey: "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
     shortId: "6ba85179e30d4fc2",
   },
-  requires: ["vless-reality"],
   ...extra,
+});
+
+const PIN = "679c6cda3906bd7ac37f2edadf416da2db96a7084e3c394f0b687f50a995e09c";
+const PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+const pinned: TlsClientSecurity = { type: "tls", serverName: "0a1b2c3d4e5f.invalid", pin: { sha256: PIN, pem: PEM } };
+
+const hy2 = (name: string, security: TlsClientSecurity = pinned): SubscriptionProxy => ({
+  name,
+  host: "203.0.113.10",
+  port: 443,
+  protocol: "hysteria2",
+  credential: "c1b2d3e4-0000-4000-8000-000000000001",
+  security,
+});
+
+const vlessTls = (name: string, type: "ws" | "xhttp", security: TlsClientSecurity = pinned): SubscriptionProxy => ({
+  name,
+  host: "203.0.113.10",
+  port: 8443,
+  protocol: "vless",
+  credential: "c1b2d3e4-0000-4000-8000-000000000001",
+  flow: "",
+  transport: { type, path: "/p" },
+  security,
 });
 
 describe("isBrowserRequest", () => {
@@ -84,17 +110,31 @@ describe("能力矩阵", () => {
     for (const caps of Object.values(CAPABILITIES)) expect(caps.has("vless-reality")).toBe(true);
   });
 
-  it("sing-box 不支持 XHTTP 与整本证书 SHA-256 固定", () => {
-    expect(supports("sing-box", ["xhttp"])).toBe(false);
-    expect(supports("sing-box", ["cert-pin-sha256"])).toBe(false);
-    expect(supports("mihomo", ["xhttp", "cert-pin-sha256"])).toBe(true);
-    expect(supports("xray", ["xhttp", "cert-pin-sha256"])).toBe(true);
+  it("sing-box 不支持 XHTTP；分享链接不固定 VLESS 自签证书", () => {
+    expect(supports("sing-box", ["vless-xhttp"])).toBe(false);
+    expect(supports("sing-box", ["vless-ws", "pin-vless"])).toBe(true);
+    expect(supports("sing-box", ["hysteria2", "pin-hysteria2"])).toBe(true);
+    expect(supports("links", ["vless-ws", "pin-vless"])).toBe(false);
+    expect(supports("links", ["hysteria2", "pin-hysteria2"])).toBe(true);
+    expect(supports("mihomo", ["vless-xhttp", "pin-vless"])).toBe(true);
+    expect(supports("xray", ["vless-xhttp", "pin-vless"])).toBe(true);
+  });
+
+  it("所需能力由入站推导", () => {
+    expect(requiredCapabilities(proxy("a"))).toEqual(["vless-reality"]);
+    expect(requiredCapabilities(hy2("h"))).toEqual(["hysteria2", "pin-hysteria2"]);
+    expect(requiredCapabilities(vlessTls("x", "xhttp"))).toEqual(["vless-xhttp", "pin-vless"]);
+    // 公共 CA 签发的证书无需固定（M4b）
+    expect(requiredCapabilities(vlessTls("w", "ws", { ...pinned, pin: null }))).toEqual(["vless-ws"]);
   });
 
   it("按格式过滤入站", () => {
-    const list = [proxy("a"), proxy("b", { requires: ["vless-reality", "xhttp"] })];
-    expect(filterForFormat(list, "sing-box").map((p) => p.name)).toEqual(["a"]);
-    expect(filterForFormat(list, "mihomo").map((p) => p.name)).toEqual(["a", "b"]);
+    const list = [proxy("a"), vlessTls("x", "xhttp"), vlessTls("w", "ws"), hy2("h")];
+    const names = (f: Parameters<typeof filterForFormat>[1]) => filterForFormat(list, f).map((p) => p.name);
+    expect(names("sing-box")).toEqual(["a", "w", "h"]);
+    expect(names("links")).toEqual(["a", "h"]);
+    expect(names("mihomo")).toEqual(["a", "x", "w", "h"]);
+    expect(names("xray")).toEqual(["a", "x", "w", "h"]);
   });
 });
 
@@ -153,6 +193,56 @@ describe("渲染", () => {
     expect(configs[1].outbounds[0].settings.vnext[0].port).toBe(8443);
     // v2rayNG 以此判断是完整配置
     for (const key of ["inbounds", "outbounds", "routing"]) expect(configs[0]).toHaveProperty(key);
+  });
+
+  it("Hysteria2 与 VLESS-TLS：各格式按指纹或内联 PEM 固定自签证书，从不设置 insecure", () => {
+    const list = [hy2("H"), vlessTls("X", "xhttp"), vlessTls("W", "ws")];
+    const links = atob(renderSubscription("links", [hy2("H")]));
+    expect(links).toBe(
+      `hysteria2://c1b2d3e4-0000-4000-8000-000000000001@203.0.113.10:443/?sni=0a1b2c3d4e5f.invalid&pinSHA256=${PIN}#H`,
+    );
+
+    const mihomo = (parse(renderSubscription("mihomo", list)) as any).proxies;
+    expect(mihomo[0]).toEqual({
+      name: "H",
+      server: "203.0.113.10",
+      port: 443,
+      type: "hysteria2",
+      password: "c1b2d3e4-0000-4000-8000-000000000001",
+      sni: "0a1b2c3d4e5f.invalid",
+      alpn: ["h3"],
+      fingerprint: PIN,
+    });
+    expect(mihomo[1]).toMatchObject({ network: "xhttp", "xhttp-opts": { path: "/p" }, fingerprint: PIN, tls: true });
+    expect(mihomo[2]).toMatchObject({ network: "ws", "ws-opts": { path: "/p" }, servername: "0a1b2c3d4e5f.invalid" });
+    expect(mihomo.some((p: any) => p.flow || p["skip-cert-verify"])).toBe(false);
+
+    const sb = JSON.parse(renderSubscription("sing-box", [hy2("H"), vlessTls("W", "ws")])).outbounds;
+    const sbHy = sb.find((o: any) => o.type === "hysteria2");
+    expect(sbHy.tls).toEqual({
+      enabled: true,
+      server_name: "0a1b2c3d4e5f.invalid",
+      alpn: ["h3"],
+      certificate: PEM.trim(),
+    });
+    const sbWs = sb.find((o: any) => o.tag === "W");
+    expect(sbWs.transport).toEqual({ type: "ws", path: "/p", headers: { Host: "0a1b2c3d4e5f.invalid" } });
+    expect(sbWs.tls.certificate).toBe(PEM.trim());
+    expect(JSON.stringify(sb)).not.toContain("insecure");
+
+    const xray = JSON.parse(renderSubscription("xray", list));
+    expect(xray[0].outbounds[0]).toMatchObject({
+      protocol: "hysteria",
+      settings: { version: 2, address: "203.0.113.10", port: 443 },
+      streamSettings: {
+        network: "hysteria",
+        hysteriaSettings: { version: 2, auth: "c1b2d3e4-0000-4000-8000-000000000001" },
+        tlsSettings: { serverName: "0a1b2c3d4e5f.invalid", pinnedPeerCertSha256: PIN, alpn: ["h3"] },
+      },
+    });
+    expect(xray[1].outbounds[0].streamSettings).toMatchObject({ network: "xhttp", xhttpSettings: { path: "/p" } });
+    expect(xray[1].outbounds[0].settings.vnext[0].users[0]).not.toHaveProperty("flow");
+    expect(JSON.stringify(xray)).not.toContain("allowInsecure");
   });
 
   it("占位节点在各格式下都是合法内容", () => {

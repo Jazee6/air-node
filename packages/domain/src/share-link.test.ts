@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { vlessRealityLink } from "./share-link.ts";
+import { hysteria2Link, vlessRealityLink, vlessTlsLink } from "./share-link.ts";
 
 describe("vlessRealityLink", () => {
   const base = {
@@ -33,5 +33,47 @@ describe("vlessRealityLink", () => {
 
   it("IPv6 地址加方括号", () => {
     expect(vlessRealityLink({ ...base, host: "2001:db8::1" })).toContain("@[2001:db8::1]:443?");
+  });
+});
+
+describe("vlessTlsLink", () => {
+  it("XHTTP：type、path 与 mode，固定时写入 pcs", () => {
+    const link = new URL(
+      vlessTlsLink({
+        credential: "c1b2d3e4-0000-4000-8000-000000000001",
+        host: "203.0.113.1",
+        port: 8443,
+        transport: { type: "xhttp", path: "/a b" },
+        serverName: "x.invalid",
+        pinSha256: "ab".repeat(32),
+        name: "X",
+      }),
+    );
+    expect(link.protocol).toBe("vless:");
+    expect(Object.fromEntries(link.searchParams)).toEqual({
+      encryption: "none",
+      security: "tls",
+      sni: "x.invalid",
+      fp: "chrome",
+      type: "xhttp",
+      path: "/a b",
+      host: "x.invalid",
+      mode: "auto",
+      pcs: "ab".repeat(32),
+    });
+  });
+});
+
+describe("hysteria2Link", () => {
+  it("凭据转义，IPv6 加方括号，无固定时不带 pinSHA256", () => {
+    const link = hysteria2Link({
+      credential: "a@b",
+      host: "2001:db8::1",
+      port: 443,
+      serverName: "h.invalid",
+      pinSha256: null,
+      name: "香港",
+    });
+    expect(link).toBe(`hysteria2://a%40b@[2001:db8::1]:443/?sni=h.invalid#${encodeURIComponent("香港")}`);
   });
 });

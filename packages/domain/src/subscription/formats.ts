@@ -43,20 +43,24 @@ export function isBrowserRequest(
   return /\btext\/html\b/i.test(accept ?? "");
 }
 
-/** 入站在订阅中需要的能力 */
-export type Capability = "vless-reality" | "xhttp" | "cert-pin-sha256";
+/**
+ * 入站在订阅中需要的能力：协议与传输，以及自签证书时的证书固定。
+ * pin-vless / pin-hysteria2：入站使用自签证书，客户端必须能按指纹（或内联 PEM）固定证书。
+ */
+export type Capability = "vless-reality" | "vless-ws" | "vless-xhttp" | "hysteria2" | "pin-vless" | "pin-hysteria2";
 
 /**
- * 客户端能力矩阵（docs/verification.md §3）。
- * M2 只有 VLESS-Reality；XHTTP 与证书指纹固定在 M4 落地时据此过滤。
+ * 客户端能力矩阵（docs/verification.md §3）：
+ * - mihomo：fingerprint（叶子证书 SHA-256 hex）
+ * - sing-box：官方上游不支持 XHTTP；证书固定用内联 PEM（tls.certificate，全版本可用）
+ * - 分享链接：hysteria2:// 的 pinSHA256 可用；vless:// 的 pcs 支持有限，剔除自签证书的 VLESS 入站
+ * - Xray JSON：tlsSettings.pinnedPeerCertSha256
  */
 export const CAPABILITIES: Record<SubscriptionFormat, ReadonlySet<Capability>> = {
-  mihomo: new Set(["vless-reality", "xhttp", "cert-pin-sha256"]),
-  // 官方 sing-box 不支持 XHTTP；证书固定用公钥哈希或内联 PEM，不支持整本证书 SHA-256
-  "sing-box": new Set(["vless-reality"]),
-  // vless:// 的 pcs 参数支持有限，hysteria2:// 的 pinSHA256 另行处理
-  links: new Set(["vless-reality", "xhttp"]),
-  xray: new Set(["vless-reality", "xhttp", "cert-pin-sha256"]),
+  mihomo: new Set(["vless-reality", "vless-ws", "vless-xhttp", "hysteria2", "pin-vless", "pin-hysteria2"]),
+  "sing-box": new Set(["vless-reality", "vless-ws", "hysteria2", "pin-vless", "pin-hysteria2"]),
+  links: new Set(["vless-reality", "vless-ws", "vless-xhttp", "hysteria2", "pin-hysteria2"]),
+  xray: new Set(["vless-reality", "vless-ws", "vless-xhttp", "hysteria2", "pin-vless", "pin-hysteria2"]),
 };
 
 export function supports(format: SubscriptionFormat, required: readonly Capability[]): boolean {
