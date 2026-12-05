@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"io"
+	"log/slog"
+	"path/filepath"
 	"testing"
 
+	"github.com/Jazee6/air-node/agent/internal/nodetraffic"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
@@ -25,5 +29,20 @@ func TestHelloRequestsFullSyncForLegacyAppliedState(t *testing.T) {
 	a.applied = applied{Revision: 7, State: &legacy}
 	if got := a.hello().Revision; got != 0 {
 		t.Fatalf("revision = %d, want 0", got)
+	}
+}
+
+func TestHelloRequestsFullSyncWithoutNodeTraffic(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &Agent{Xray: &fakeXray{}, NodeTraffic: nodetraffic.Open(filepath.Join(t.TempDir(), "nt.json"), &fakeMeter{}, log)}
+	// 自升级前的 Agent 保存的状态没有 nodeTraffic：请求全量同步，否则上限不会生效
+	st := state(443)
+	a.applied = applied{Revision: 7, State: &st}
+	if got := a.hello().Revision; got != 0 {
+		t.Fatalf("revision = %d, want 0", got)
+	}
+	st.NodeTraffic = &protocol.NodeTraffic{Direction: protocol.DirectionOut, PeriodStart: 1}
+	if got := a.hello().Revision; got != 7 {
+		t.Fatalf("revision = %d, want 7", got)
 	}
 }

@@ -29,6 +29,16 @@ type fakeXray struct {
 	fail    bool
 	// err 在记录之后返回（例如 *xray.VersionError：其余部分已生效）
 	err error
+	// stops 是 Stop 的调用次数；stopped 为 true 时直到下一次 Apply 都不在运行
+	stops   int
+	stopped bool
+}
+
+func (f *fakeXray) Stop() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stops++
+	f.stopped = true
 }
 
 func (f *fakeXray) Apply(_ context.Context, s protocol.DesiredState) error {
@@ -38,10 +48,15 @@ func (f *fakeXray) Apply(_ context.Context, s protocol.DesiredState) error {
 		return errors.New("boom")
 	}
 	f.applied = append(f.applied, s)
+	f.stopped = false
 	return f.err
 }
 func (f *fakeXray) Version() *string { v := "v26.11.9"; return &v }
-func (f *fakeXray) Running() bool    { return true }
+func (f *fakeXray) Running() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.stopped
+}
 
 // 假的控制面：校验签名，然后把收到的消息转交给测试
 type fakeControlPlane struct {
@@ -247,6 +262,7 @@ func (b *blockingXray) Apply(ctx context.Context, _ protocol.DesiredState) error
 }
 func (b *blockingXray) Version() *string { return nil }
 func (b *blockingXray) Running() bool    { return false }
+func (b *blockingXray) Stop()            {}
 
 func TestSlowApplySurvivesReconnect(t *testing.T) {
 	key, _ := identity.NewKey()

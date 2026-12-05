@@ -118,8 +118,11 @@ func (a *Agent) usageLoop(ctx context.Context) {
 		case <-tick.C:
 			now := a.Now()
 			users := a.appliedUsers()
-			if err := a.collectUsage(ctx, users, now); err != nil {
-				a.Log.Warn("collect usage", "err", err)
+			// 节点超限时 Xray 已停止，没有可读的统计（停止前已记过账）
+			if !a.capped.Load() {
+				if err := a.collectUsage(ctx, users, now); err != nil {
+					a.Log.Warn("collect usage", "err", err)
+				}
 			}
 			hourly := now.Sub(lastHourly) >= hourlyFlush
 			if hourly {

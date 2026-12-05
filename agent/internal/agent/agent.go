@@ -23,6 +23,7 @@ import (
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/ledger"
 	"github.com/Jazee6/air-node/agent/internal/metrics"
+	"github.com/Jazee6/air-node/agent/internal/nodetraffic"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 	"github.com/Jazee6/air-node/agent/internal/version"
 	"github.com/Jazee6/air-node/agent/internal/xray"
@@ -51,6 +52,8 @@ type Xray interface {
 	Apply(ctx context.Context, state protocol.DesiredState) error
 	Version() *string
 	Running() bool
+	// Stop 停止 Xray（节点超限时），之后的 Apply 会重新启动它
+	Stop()
 }
 
 type Agent struct {
@@ -78,6 +81,10 @@ type Agent struct {
 	HelperStatus string
 	// HelperUpgrade 是写给 helper 的升级请求（upgrade_agent）；为空时忽略升级请求
 	HelperUpgrade string
+	// NodeTraffic 统计节点流量并判断节点超限（ADR-0007）；为 nil 时不统计
+	NodeTraffic *nodetraffic.Tracker
+	// NodeTrafficInterval 是读取网卡计数的间隔，默认 10 秒
+	NodeTrafficInterval time.Duration
 
 	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
 	RetryInterval time.Duration
@@ -94,6 +101,10 @@ type Agent struct {
 	current atomic.Pointer[conn]
 	// usageEvents 把连接事件与落库回执转交给记账循环
 	usageEvents chan usageEvent
+	// capChanged 通知 worker 节点超限状态可能变化，需要停止或重新启动 Xray
+	capChanged chan struct{}
+	// capped 为 true 时 Xray 因节点超限而停止
+	capped atomic.Bool
 }
 
 // applied 是本地已应用的期望状态；断连或重启后仍据此运行 Xray（ADR-0004）
@@ -147,6 +158,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.loadApplied()
 	a.work = make(chan any, 64)
 	a.usageEvents = make(chan usageEvent, 64)
+	a.capChanged = make(chan struct{}, 1)
+	if a.NodeTraffic != nil {
+		// 先按本地状态统计一次（含 Agent 停止期间的流量），超限的节点在启动时就不拉起 Xray
+		if st := a.applied.State; st != nil {
+			a.NodeTraffic.Configure(st.NodeTraffic, a.Now())
+		}
+		if err := a.NodeTraffic.Observe(a.Now()); err != nil {
+			a.Log.Warn("measure node traffic", "err", err)
+		}
+		go a.nodeTrafficLoop(ctx)
+	}
 	go a.worker(ctx)
 	go a.usageLoop(ctx)
 
@@ -377,7 +399,7 @@ func (a *Agent) worker(ctx context.Context) {
 	}
 	if local.State != nil {
 		// 先按本地状态拉起 Xray，不等待控制面（ADR-0004）
-		if err := a.Xray.Apply(ctx, Effective(*local.State, a.Now())); err != nil {
+		if err := a.applyXray(ctx, *local.State); err != nil {
 			a.Log.Error("apply local state", "err", err)
 		}
 		a.syncHelper(*local.State)
@@ -398,11 +420,25 @@ func (a *Agent) worker(ctx context.Context) {
 			st := a.applied.State
 			a.mu.Unlock()
 			if st != nil {
-				if err := a.Xray.Apply(ctx, Effective(*st, a.Now())); err != nil {
+				if err := a.applyXray(ctx, *st); err != nil {
 					a.Log.Error("apply local expiry", "err", err)
 				}
 			}
 			armExpiry()
+			continue
+		case <-a.capChanged:
+			// 节点超限或解除：按已应用的状态停止或重新启动 Xray，不改变 revision
+			a.mu.Lock()
+			cur := a.applied
+			a.mu.Unlock()
+			if cur.State != nil {
+				if err := a.applyXray(ctx, *cur.State); err != nil {
+					// 重新启动失败：按已应用的状态定时重试，直到成功或收到新的期望状态
+					a.Log.Error("apply node traffic cap", "err", err)
+					retry = &pending{cur.Revision, *cur.State}
+					timer.Reset(a.RetryInterval)
+				}
+			}
 			continue
 		case msg = <-a.work:
 		case <-timer.C:
@@ -481,13 +517,18 @@ func (a *Agent) hello() protocol.Hello {
 	}
 }
 
-// needsFullSync 报告已应用的状态是否来自不认识 periodStart 的旧版 Agent（M2 及之前）：
-// 这样的状态里所有用户的周期都为 0，无法记账。
+// needsFullSync 报告已应用的状态是否来自旧版 Agent，需要控制面重新下发全量状态：
+//   - 不认识 periodStart（M2 及之前）：所有用户的周期都为 0，无法记账；
+//   - 不认识 nodeTraffic（节点流量上限之前）：自升级后 revision 不变，控制面不会主动重发，
+//     节点流量上限就不会生效。控制面仍是旧版时每次重连都会收到一次全量状态（配置不变，Xray 不重启）。
 func (a *Agent) needsFullSync() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.applied.State == nil {
 		return false
+	}
+	if a.NodeTraffic != nil && a.applied.State.NodeTraffic == nil {
+		return true
 	}
 	for _, u := range a.applied.State.Users {
 		if u.PeriodStart == 0 {
@@ -517,6 +558,9 @@ func (a *Agent) status(ctx context.Context) protocol.Status {
 			a.Log.Warn("read helper status", "err", err)
 		}
 	}
+	if a.NodeTraffic != nil {
+		st.NodeTraffic, st.NodeTrafficError = a.NodeTraffic.Report()
+	}
 	if a.Online != nil {
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		ips, err := a.Online.OnlineIPs(qctx)
@@ -544,7 +588,10 @@ func (a *Agent) status(ctx context.Context) protocol.Status {
 // 只有 Xray 目标版本下载失败时按 VersionRetryInterval 重试；目标版本无法运行时不重试（见 xray.Manager.Apply）。
 func (a *Agent) applyRevision(ctx context.Context, revision int64, state protocol.DesiredState) (protocol.Ack, time.Duration) {
 	current := a.revision()
-	err := a.Xray.Apply(ctx, Effective(state, a.Now()))
+	if a.NodeTraffic != nil {
+		a.NodeTraffic.Configure(state.NodeTraffic, a.Now())
+	}
+	err := a.applyXray(ctx, state)
 	var versionErr *xray.VersionError
 	if errors.As(err, &versionErr) {
 		// 其余部分已在当前版本上生效：照常记为已应用，只报告版本切换失败
@@ -572,6 +619,67 @@ func (a *Agent) applyRevision(ctx context.Context, revision int64, state protoco
 	}
 	a.Log.Info("applied desired state", "revision", revision)
 	return protocol.Ack{Type: "ack", ID: newID(), Revision: revision, OK: true, Errors: []protocol.AckError{}}, 0
+}
+
+// applyXray 是所有 Xray.Apply 的唯一入口：节点超限时停止 Xray（立即断开所有连接，ADR-0007），
+// 否则应用 now 时刻实际生效的期望状态（停止后再次应用会重新启动 Xray）。
+func (a *Agent) applyXray(ctx context.Context, state protocol.DesiredState) error {
+	if a.NodeTraffic != nil && a.NodeTraffic.OverCap() {
+		if !a.capped.Swap(true) {
+			a.Log.Warn("node traffic cap reached, stopping xray")
+			// Xray 的按用户统计随进程一起消失：停止前先记一次账
+			if a.Ledger != nil && a.Traffic != nil {
+				if err := a.collectUsage(ctx, a.appliedUsers(), a.Now()); err != nil {
+					a.Log.Warn("collect usage before stopping xray", "err", err)
+				}
+			}
+		}
+		a.Xray.Stop()
+		return nil
+	}
+	if a.capped.Swap(false) {
+		a.Log.Info("node traffic below cap, starting xray")
+	}
+	return a.Xray.Apply(ctx, Effective(state, a.Now()))
+}
+
+// nodeTrafficLoop 定时统计节点流量；超限状态变化时通知 worker（断连时同样执行，ADR-0007）
+func (a *Agent) nodeTrafficLoop(ctx context.Context) {
+	interval := a.NodeTrafficInterval
+	if interval == 0 {
+		interval = 10 * time.Second
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	lastErr := ""
+	for {
+		select {
+		case <-ctx.Done():
+			a.NodeTraffic.Save()
+			return
+		case <-tick.C:
+		}
+		err := a.NodeTraffic.Observe(a.Now())
+		if msg := errString(err); msg != lastErr {
+			if err != nil {
+				a.Log.Warn("measure node traffic", "err", err)
+			}
+			lastErr = msg
+		}
+		if a.NodeTraffic.OverCap() != a.capped.Load() {
+			select {
+			case a.capChanged <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func failedAck(revision int64, item string, err error) protocol.Ack {

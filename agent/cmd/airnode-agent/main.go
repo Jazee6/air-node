@@ -23,6 +23,7 @@ import (
 	"github.com/Jazee6/air-node/agent/internal/helper"
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/ledger"
+	"github.com/Jazee6/air-node/agent/internal/nodetraffic"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 	"github.com/Jazee6/air-node/agent/internal/release"
 	"github.com/Jazee6/air-node/agent/internal/tlscert"
@@ -153,6 +154,8 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		HelperDesired: filepath.Join(*stateDir, helper.DesiredDir, helper.DesiredFile),
 		HelperUpgrade: filepath.Join(*stateDir, helper.DesiredDir, helper.UpgradeFile),
 		HelperStatus:  filepath.Join(helper.StatusDir, helper.StatusFile),
+
+		NodeTraffic: nodetraffic.Open(filepath.Join(*stateDir, "node-traffic.json"), &nodetraffic.ProcMeter{}, log),
 	}
 	return a.Run(ctx)
 }

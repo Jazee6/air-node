@@ -123,6 +123,34 @@ type DesiredState struct {
 	AcmeCertificate *AcmeCertificate `json:"acmeCertificate,omitempty"`
 	// Tuning 是节点调优；旧版控制面不下发，视为全部关闭
 	Tuning *Tuning `json:"tuning,omitempty"`
+	// NodeTraffic 是节点流量（ADR-0007）；旧版控制面不下发，此时不统计也不执行上限
+	NodeTraffic *NodeTraffic `json:"nodeTraffic,omitempty"`
+}
+
+// 计费方向
+const (
+	DirectionOut  = "out"
+	DirectionBoth = "both"
+	DirectionMax  = "max"
+)
+
+// NodeTraffic 是节点流量上限的配置（ADR-0007）：Agent 在本地累计公网出口网卡的流量，达到上限时停止 Xray。
+type NodeTraffic struct {
+	// CapBytes 是节点流量上限；nil 表示不限（只统计）
+	CapBytes  *int64 `json:"capBytes"`
+	Direction string `json:"direction"`
+	// PeriodStart 是节点当前重置周期的起点（毫秒时间戳），也是周期标识
+	PeriodStart int64 `json:"periodStart"`
+	// PeriodEnd 是下一次重置的时刻；nil 表示不重置。断连时 Agent 也按此在本地清零
+	PeriodEnd   *int64                  `json:"periodEnd"`
+	Calibration *NodeTrafficCalibration `json:"calibration,omitempty"`
+}
+
+// NodeTrafficCalibration 是管理员对本周期节点流量的校准：同一个 ID 只应用一次，周期不符时忽略。
+type NodeTrafficCalibration struct {
+	ID          string `json:"id"`
+	PeriodStart int64  `json:"periodStart"`
+	Bytes       int64  `json:"bytes"`
 }
 
 // Tuning 是节点调优的四项开关（ADR-0006）；Generation 在“重新应用”时递增。
@@ -223,6 +251,28 @@ type Status struct {
 	OnlineIPs map[string]int `json:"onlineIps,omitempty"`
 	// Helper 是 helper 最近一次执行的结果；helper 从未运行时为 nil
 	Helper *HelperStatus `json:"helper,omitempty"`
+	// NodeTraffic 是本节点的节点流量；未统计时为 nil
+	NodeTraffic *NodeTrafficReport `json:"nodeTraffic,omitempty"`
+	// NodeTrafficError 是无法统计节点流量的原因（此时不执行上限）
+	NodeTrafficError string `json:"nodeTrafficError,omitempty"`
+}
+
+// NodeTrafficReport 是 Agent 统计的节点流量。
+type NodeTrafficReport struct {
+	// Epoch 是节点流量账本的纪元：TotalRx/TotalTx 只在同一纪元内单调递增
+	Epoch       string `json:"epoch"`
+	PeriodStart int64  `json:"periodStart"`
+	// Rx、Tx 是本周期网卡入站、出站字节数
+	Rx int64 `json:"rx"`
+	Tx int64 `json:"tx"`
+	// Offset 是校准偏移：节点流量 = max(0, Offset + 按计费方向折算的 Rx/Tx)
+	Offset int64 `json:"offset"`
+	// TotalRx、TotalTx 是本纪元内的累计字节数（跨周期）
+	TotalRx   int64  `json:"totalRx"`
+	TotalTx   int64  `json:"totalTx"`
+	Interface string `json:"interface"`
+	// OverCap 表示 Agent 因节点超限停止了 Xray
+	OverCap bool `json:"overCap"`
 }
 
 // helper 每一项的执行结果
