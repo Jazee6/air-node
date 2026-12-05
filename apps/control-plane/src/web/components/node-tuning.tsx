@@ -134,16 +134,26 @@ const nodeEventsQuery = (id: string) =>
 
 type NodeEvent = { id: string; type: string; createdAt: string };
 
+function NodeEventBadge({ type }: { type: string }) {
+  switch (type) {
+    case "node.offline":
+      return <Badge variant="destructive">{m.node_event_offline()}</Badge>;
+    case "node.over_cap":
+      return <Badge variant="destructive">{m.node_event_over_cap()}</Badge>;
+    case "node.traffic_warning":
+      return <Badge variant="outline">{m.node_event_traffic_warning()}</Badge>;
+    case "node.cap_restored":
+      return <Badge>{m.node_event_cap_restored()}</Badge>;
+    default:
+      return <Badge>{m.node_event_online()}</Badge>;
+  }
+}
+
 const eventColumns: ColumnDef<NodeEvent>[] = [
   {
     id: "event",
     header: m.node_event(),
-    cell: ({ row }) =>
-      row.original.type === "node.offline" ? (
-        <Badge variant="destructive">{m.node_event_offline()}</Badge>
-      ) : (
-        <Badge>{m.node_event_online()}</Badge>
-      ),
+    cell: ({ row }) => <NodeEventBadge type={row.original.type} />,
   },
   { id: "time", header: m.node_event_time(), cell: ({ row }) => formatDateTime(row.original.createdAt) },
 ];

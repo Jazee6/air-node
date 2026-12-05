@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { InferResponseType } from "hono/client";
+import { formatBytes } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
 import type { InboundKind } from "../../shared/inbounds.ts";
 import { api, unwrap } from "./api.ts";
@@ -9,6 +10,13 @@ export const nodesQuery = queryOptions({
   queryFn: () => unwrap(api.admin.nodes.$get()),
   refetchInterval: 15_000,
 });
+
+export const nodeTrafficDailyQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["admin", "nodes", id, "traffic-daily"],
+    queryFn: () => unwrap(api.admin.nodes[":id"].traffic.daily.$get({ param: { id } })),
+    refetchInterval: 300_000,
+  });
 
 export const nodeQuery = (id: string) =>
   queryOptions({
@@ -60,9 +68,17 @@ export function uninstallCommand(): string {
   return `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- --uninstall`;
 }
 
-export type NodeState = "online" | "offline" | "pending";
+export type NodeState = "online" | "offline" | "pending" | "over_cap";
 
-export function nodeState(node: Pick<NodeListItem, "enrolled" | "live">): NodeState {
+export function nodeState(node: Pick<NodeListItem, "enrolled" | "live" | "traffic">): NodeState {
   if (!node.enrolled) return "pending";
-  return node.live.online ? "online" : "offline";
+  if (!node.live.online) return "offline";
+  return node.traffic.overCap ? "over_cap" : "online";
+}
+
+/** 节点流量摘要：设置了上限时为“已用 / 上限”，否则只有已用 */
+export function nodeTrafficSummary(traffic: NodeListItem["traffic"]): string {
+  return traffic.capBytes === null
+    ? formatBytes(traffic.bytes)
+    : `${formatBytes(traffic.bytes)} / ${formatBytes(traffic.capBytes)}`;
 }

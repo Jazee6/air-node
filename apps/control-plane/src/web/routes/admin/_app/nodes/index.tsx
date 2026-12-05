@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatBitrate, formatBytes, formatPercent } from "@/lib/format";
-import { type NodeListItem, nodeState, nodesQuery } from "@/lib/nodes";
+import { type NodeListItem, nodeState, nodeTrafficSummary, nodesQuery } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
 
 export const Route = createFileRoute("/admin/_app/nodes/")({
@@ -54,6 +54,11 @@ function NodesPage() {
         const s = row.original.live.online ? row.original.live.status : null;
         return s ? `↓ ${formatBitrate(s.net.rxBps)} ↑ ${formatBitrate(s.net.txBps)}` : "—";
       },
+    },
+    {
+      id: "traffic",
+      header: m.node_traffic(),
+      cell: ({ row }) => (row.original.enrolled ? nodeTrafficSummary(row.original.traffic) : "—"),
     },
     {
       accessorKey: "agentVersion",

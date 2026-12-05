@@ -19,6 +19,7 @@ import { DataTable } from "@/components/data-table";
 import { CloneInboundDialog, InboundDialog } from "@/components/inbound-dialogs";
 import { EditNodeDialog, ReinstallDialog } from "@/components/node-dialogs";
 import { NodeStatusBadge } from "@/components/node-status-badge";
+import { NodeTrafficSection } from "@/components/node-traffic";
 import { NodeEventsSection, TuningSection } from "@/components/node-tuning";
 import { StatCard } from "@/components/stat-card";
 import { UsageTrendCard } from "@/components/usage-trend";
@@ -183,6 +184,7 @@ function NodeView({ node }: { node: NodeDetail }) {
 
       {node.enrolled && <AgentUpgradeNotice node={node} />}
       {node.enrolled && <NodeOverview node={node} />}
+      {node.enrolled && <NodeTrafficSection node={node} />}
       {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
       <InboundSection node={node} />
       {node.enrolled && <TuningSection node={node} />}
@@ -244,7 +246,8 @@ function NodeOverview({ node }: { node: NodeDetail }) {
 /** 运行中的 Xray 版本（取自最新的 status：D1 中的版本只在 hello 时更新）；与目标版本不同时一并显示 */
 function xrayVersionSummary(node: NodeDetail, s: NodeDetail["live"]["status"]): string {
   const running = s ? (s.xray.running ? s.xray.version : null) : node.xrayVersion;
-  const current = s && !s.xray.running ? m.node_xray_stopped() : (running ?? "—");
+  const stopped = s?.nodeTraffic?.overCap ? m.node_xray_over_cap() : m.node_xray_stopped();
+  const current = s && !s.xray.running ? stopped : (running ?? "—");
   return running && running !== node.xrayTargetVersion
     ? `${current} · ${m.node_xray_target({ version: node.xrayTargetVersion })}`
     : current;

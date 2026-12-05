@@ -10,5 +10,7 @@ export function NodeStatusBadge({ state }: { state: NodeState }) {
       return <Badge variant="destructive">{m.node_offline()}</Badge>;
     case "pending":
       return <Badge variant="outline">{m.node_pending()}</Badge>;
+    case "over_cap":
+      return <Badge variant="destructive">{m.node_over_cap()}</Badge>;
   }
 }
