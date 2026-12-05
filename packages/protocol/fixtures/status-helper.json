@@ -1,0 +1,58 @@
+{
+  "type": "status",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T91",
+  "at": 1764806400000,
+  "cpu": 12.5,
+  "memory": {
+    "total": 2147483648,
+    "used": 536870912
+  },
+  "load": [0.12, 0.08, 0.05],
+  "net": {
+    "rxBps": 10240,
+    "txBps": 20480
+  },
+  "uptime": 86400,
+  "xray": {
+    "running": true,
+    "version": "v26.11.9"
+  },
+  "onlineIps": {
+    "01JDV7Q4ZB8M6N1K2P3R4S5T71": 2
+  },
+  "helper": {
+    "at": 1764806395000,
+    "generation": 2,
+    "items": {
+      "network": {
+        "state": "on"
+      },
+      "resources": {
+        "state": "unsupported",
+        "message": "swap: running in a container (lxc)"
+      },
+      "timeSync": {
+        "state": "on",
+        "message": "chronyd"
+      },
+      "firewall": {
+        "state": "on"
+      }
+    },
+    "firewallBackend": "nftables",
+    "hops": [
+      {
+        "start": 20000,
+        "end": 30000,
+        "port": 443
+      }
+    ],
+    "upgrade": {
+      "id": "01JDV7Q4ZB8M6N1K2P3R4S5T95",
+      "version": "v1.2.0",
+      "state": "failed",
+      "message": "manifest signature does not match any trusted key",
+      "at": 1764806390000
+    }
+  }
+}

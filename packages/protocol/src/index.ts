@@ -67,7 +67,18 @@ const HttpPath = v.pipe(v.string(), v.regex(/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{0
 export const RawTransport = v.object({ type: v.literal("raw") });
 export const XhttpTransport = v.object({ type: v.literal("xhttp"), path: HttpPath });
 export const WsTransport = v.object({ type: v.literal("ws"), path: HttpPath });
-export const HysteriaTransport = v.object({ type: v.literal("hysteria") });
+/** 闭区间端口范围 */
+export const PortRange = v.pipe(
+  v.object({ start: Port, end: Port }),
+  v.check((r) => r.start < r.end, "start must be less than end"),
+);
+export type PortRange = v.InferOutput<typeof PortRange>;
+
+/**
+ * hopPorts：UDP 端口跳跃范围。节点上的 helper 把这个范围内的 UDP 流量转发到入站端口（M5）；
+ * M4 及之前的 Agent 忽略该字段。
+ */
+export const HysteriaTransport = v.object({ type: v.literal("hysteria"), hopPorts: v.optional(PortRange) });
 export const VlessTransport = v.variant("type", [RawTransport, XhttpTransport, WsTransport]);
 export type VlessTransport = v.InferOutput<typeof VlessTransport>;
 
@@ -135,6 +146,23 @@ export const AcmeCertificate = v.object({
 });
 export type AcmeCertificate = v.InferOutput<typeof AcmeCertificate>;
 
+/** 节点调优的四项（architecture §7.8） */
+export const TUNING_ITEMS = ["network", "resources", "timeSync", "firewall"] as const;
+export type TuningItem = (typeof TUNING_ITEMS)[number];
+
+/**
+ * 节点调优（ADR-0006）：每项开启时由 helper 应用，关闭时还原（时间同步关闭时不做改动）。
+ * generation 每次“重新应用”时递增，让 helper 即使开关未变也重新执行。
+ */
+export const NodeTuning = v.object({
+  network: v.boolean(),
+  resources: v.boolean(),
+  timeSync: v.boolean(),
+  firewall: v.boolean(),
+  generation: v.pipe(v.number(), v.integer(), v.minValue(0)),
+});
+export type NodeTuning = v.InferOutput<typeof NodeTuning>;
+
 export const DesiredState = v.pipe(
   v.object({
     xrayVersion: v.pipe(v.string(), v.regex(/^v\d+\.\d+\.\d+$/)),
@@ -143,6 +171,8 @@ export const DesiredState = v.pipe(
     users: v.array(DesiredUser),
     /** 有入站引用 acme 证书时必须提供；M4a 及之前的 Agent 不认识（控制面只在 Agent 回复过 CSR 后才签发） */
     acmeCertificate: v.optional(AcmeCertificate),
+    /** 节点调优；M4 及之前的控制面不下发，Agent 视为全部关闭 */
+    tuning: v.optional(NodeTuning),
   }),
   v.check(
     (s) =>
@@ -221,6 +251,60 @@ export const AckMessage = v.object({
 });
 export type AckMessage = v.InferOutput<typeof AckMessage>;
 
+export const HELPER_ITEM_STATES = ["on", "off", "unsupported", "failed"] as const;
+export type HelperItemState = (typeof HELPER_ITEM_STATES)[number];
+
+/** helper 执行某一项调优的结果：on 已应用、off 未启用（或已还原）、unsupported 本节点不支持、failed 执行失败 */
+export const HelperItem = v.object({
+  state: v.picklist(HELPER_ITEM_STATES),
+  message: v.optional(v.pipe(v.string(), v.maxLength(1024))),
+});
+export type HelperItem = v.InferOutput<typeof HelperItem>;
+
+/** iptables：只有 iptables（iptables-nft，例如 Docker 创建的）规则，AirNode 不改动，需要管理员手动放行 */
+export const FIREWALL_BACKENDS = ["ufw", "firewalld", "nftables", "iptables", "none"] as const;
+
+/** 已生效的端口跳跃转发：UDP start–end → port */
+export const HopRule = v.object({ start: Port, end: Port, port: Port });
+export type HopRule = v.InferOutput<typeof HopRule>;
+
+/** Agent 发布版本号：vMAJOR.MINOR.PATCH */
+export const AgentVersion = v.pipe(
+  v.string(),
+  v.regex(/^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$/),
+);
+
+export const AGENT_UPGRADE_STATES = ["succeeded", "failed", "unsupported"] as const;
+
+/** helper 处理一次 Agent 自升级请求的结果 */
+export const AgentUpgrade = v.object({
+  /** 触发升级的 upgrade_agent 消息的 id */
+  id: Id,
+  version: v.pipe(v.string(), v.maxLength(64)),
+  state: v.picklist(AGENT_UPGRADE_STATES),
+  message: v.optional(v.pipe(v.string(), v.maxLength(1024))),
+  at: v.number(),
+});
+export type AgentUpgrade = v.InferOutput<typeof AgentUpgrade>;
+
+/** helper（root）最近一次执行的结果，由 Agent 随 status 上报（ADR-0006） */
+export const HelperStatus = v.object({
+  /** 执行完成的时刻（毫秒时间戳） */
+  at: v.number(),
+  /** 执行时期望状态中的调优 generation */
+  generation: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  items: v.object({ network: HelperItem, resources: HelperItem, timeSync: HelperItem, firewall: HelperItem }),
+  /** 检测到的防火墙后端 */
+  firewallBackend: v.picklist(FIREWALL_BACKENDS),
+  /** 已生效的端口跳跃转发 */
+  hops: v.pipe(v.array(HopRule), v.maxLength(64)),
+  /** 端口跳跃转发失败的原因 */
+  hopError: v.optional(v.pipe(v.string(), v.maxLength(1024))),
+  /** 最近一次 Agent 自升级的结果 */
+  upgrade: v.optional(AgentUpgrade),
+});
+export type HelperStatus = v.InferOutput<typeof HelperStatus>;
+
 /** A→C：每 60 秒一次的节点状态；DO 只保留最新一份 */
 export const StatusMessage = v.object({
   type: v.literal("status"),
@@ -238,6 +322,8 @@ export const StatusMessage = v.object({
   xray: v.object({ running: v.boolean(), version: v.nullable(v.string()) }),
   /** 每个用户的在线 IP 数（只含有在线 IP 的用户）；M2 Agent 不上报 */
   onlineIps: v.optional(v.record(Id, v.pipe(v.number(), v.integer(), v.minValue(0)))),
+  /** helper 最近一次执行的结果；helper 从未运行或 M4 及之前的 Agent 不上报 */
+  helper: v.optional(HelperStatus),
 });
 export type StatusMessage = v.InferOutput<typeof StatusMessage>;
 
@@ -306,6 +392,14 @@ export const CsrRequestMessage = v.object({
 });
 export type CsrRequestMessage = v.InferOutput<typeof CsrRequestMessage>;
 
+/** C→A：升级 Agent 自身。Agent 写入 helper 的升级请求，helper 用内嵌公钥验证发布清单后替换二进制（ADR-0006） */
+export const UpgradeAgentMessage = v.object({
+  type: v.literal("upgrade_agent"),
+  id: Id,
+  version: AgentVersion,
+});
+export type UpgradeAgentMessage = v.InferOutput<typeof UpgradeAgentMessage>;
+
 /** A→C：对 csr_request 的回复 */
 export const CsrMessage = v.object({
   type: v.literal("csr"),
@@ -334,6 +428,7 @@ export const ControlMessage = v.variant("type", [
   UsageFlushAckMessage,
   RequestLiveUsageMessage,
   CsrRequestMessage,
+  UpgradeAgentMessage,
 ]);
 export type ControlMessage = v.InferOutput<typeof ControlMessage>;
 
@@ -346,6 +441,8 @@ export const EnrollRequest = v.object({
   hostname: v.pipe(v.string(), v.maxLength(253)),
   os: v.pipe(v.string(), v.maxLength(64)),
   arch: v.pipe(v.string(), v.maxLength(32)),
+  /** 安装时是否执行节点调优（安装脚本的 --no-tune 为 false）；缺省视为 false */
+  tuning: v.optional(v.boolean()),
 });
 export type EnrollRequest = v.InferOutput<typeof EnrollRequest>;
 

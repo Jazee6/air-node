@@ -18,6 +18,7 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "desired-state-tls.json": ControlMessage,
   "desired-state-acme.json": ControlMessage,
   "csr-request.json": ControlMessage,
+  "upgrade-agent.json": ControlMessage,
   "csr.json": AgentMessage,
   "hello-cert.json": AgentMessage,
   "patch.json": ControlMessage,
@@ -26,6 +27,9 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "request-live-usage.json": ControlMessage,
   "live-usage.json": AgentMessage,
   "enroll-request.json": EnrollRequest,
+  "enroll-request-tuning.json": EnrollRequest,
+  "desired-state-tuning.json": ControlMessage,
+  "status-helper.json": AgentMessage,
   "enroll-response.json": EnrollResponse,
 };
 

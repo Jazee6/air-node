@@ -1,0 +1,97 @@
+{
+  "type": "desired_state",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T90",
+  "revision": 9,
+  "state": {
+    "xrayVersion": "v26.11.9",
+    "routing": {
+      "blockPrivate": true,
+      "blockBittorrent": true
+    },
+    "inbounds": [
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T81",
+        "protocol": "vless",
+        "port": 443,
+        "transport": {
+          "type": "raw"
+        },
+        "security": {
+          "type": "reality",
+          "target": "www.example.com:443",
+          "serverNames": ["www.example.com"],
+          "privateKey": "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
+          "shortIds": ["6ba85179e30d4fc2"]
+        },
+        "flow": "xtls-rprx-vision"
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T82",
+        "protocol": "hysteria2",
+        "port": 443,
+        "transport": {
+          "type": "hysteria",
+          "hopPorts": {
+            "start": 20000,
+            "end": 30000
+          }
+        },
+        "security": {
+          "type": "tls",
+          "certificate": {
+            "source": "self-signed"
+          }
+        },
+        "flow": ""
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T83",
+        "protocol": "vless",
+        "port": 8443,
+        "transport": {
+          "type": "xhttp",
+          "path": "/a1b2c3"
+        },
+        "security": {
+          "type": "tls",
+          "certificate": {
+            "source": "self-signed"
+          }
+        },
+        "flow": ""
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T84",
+        "protocol": "vless",
+        "port": 2053,
+        "transport": {
+          "type": "ws",
+          "path": "/ws"
+        },
+        "security": {
+          "type": "tls",
+          "certificate": {
+            "source": "self-signed"
+          }
+        },
+        "flow": ""
+      }
+    ],
+    "users": [
+      {
+        "id": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+        "credential": "c1b2d3e4-0000-4000-8000-000000000001",
+        "expiresAt": null,
+        "periodStart": 1796054400000,
+        "flushThreshold": null
+      }
+    ],
+    "tuning": {
+      "network": true,
+      "resources": true,
+      "timeSync": true,
+      "firewall": true,
+      "generation": 2
+    }
+  }
+}
