@@ -12,6 +12,7 @@ import { vValidator } from "../lib/validator.ts";
 import { readSettings, writeSettings } from "../settings.ts";
 import { nodeRoutes } from "./nodes.ts";
 import { templateRoutes } from "./templates.ts";
+import { usageRoutes } from "./usage.ts";
 import { userRoutes } from "./users.ts";
 import type { AppEnv } from "../types.ts";
 
@@ -143,4 +144,5 @@ export const adminRoutes = new Hono<AppEnv>()
   })
   .route("/", nodeRoutes)
   .route("/", userRoutes)
-  .route("/", templateRoutes);
+  .route("/", templateRoutes)
+  .route("/", usageRoutes);

@@ -194,3 +194,56 @@ export const subscriptionTemplate = sqliteTable("subscription_template", {
   format: text("format", { enum: ["mihomo", "sing-box", "xray"] }).primaryKey(),
   body: text("body").notNull(),
 });
+
+// ---------------- 流量记账（ADR-0005） ----------------
+// 高频写入的表：复合主键 + WITHOUT ROWID（drizzle-kit 不支持，迁移中手工追加），每次写入只计 1 行。
+// 不设外键：迟到的落库不能因用户或节点已删除而让整个 batch 失败；节点删除后其历史流量仍计入用户。
+
+/** (用户, 节点, 周期) 的累计记账；用户的已用流量 = Σ billedBytes（同一 periodStart） */
+export const usagePeriod = sqliteTable(
+  "usage_period",
+  {
+    userId: text("user_id").notNull(),
+    nodeId: text("node_id").notNull(),
+    /** 周期起点（毫秒时间戳） */
+    periodStart: integer("period_start").notNull(),
+    ledgerEpoch: text("ledger_epoch").notNull(),
+    /** 该纪元下最近一次落库的累计值 */
+    rawUp: integer("raw_up").notNull(),
+    rawDown: integer("raw_down").notNull(),
+    billedBytes: integer("billed_bytes").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.nodeId, t.periodStart] })],
+);
+
+/** 小时汇总（按落库时刻归入小时），保留 90 天 */
+export const usageHourly = sqliteTable(
+  "usage_hourly",
+  {
+    /** 小时起点（毫秒时间戳，UTC 整点） */
+    hour: integer("hour").notNull(),
+    userId: text("user_id").notNull(),
+    nodeId: text("node_id").notNull(),
+    rawBytes: integer("raw_bytes").notNull(),
+    billedBytes: integer("billed_bytes").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.hour, t.userId, t.nodeId] }),
+    // 按用户读取趋势（门户、用户详情）：否则会扫描时间范围内所有用户的行
+    index("usage_hourly_user_idx").on(t.userId, t.hour),
+  ],
+);
+
+/** 日汇总（实例时区的自然日），永久保留 */
+export const usageDaily = sqliteTable(
+  "usage_daily",
+  {
+    /** 实例时区当日 00:00 的毫秒时间戳 */
+    day: integer("day").notNull(),
+    userId: text("user_id").notNull(),
+    nodeId: text("node_id").notNull(),
+    rawBytes: integer("raw_bytes").notNull(),
+    billedBytes: integer("billed_bytes").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.userId, t.nodeId] }), index("usage_daily_user_idx").on(t.userId, t.day)],
+);

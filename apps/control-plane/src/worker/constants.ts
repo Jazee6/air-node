@@ -15,3 +15,12 @@ export const AGENT_RELEASE_BASE = "https://github.com/Jazee6/air-node/releases/l
 
 /** 超过这个时长没有收到心跳或消息，即视为不在线（Agent 每 30 秒发一次心跳） */
 export const ONLINE_GRACE_MS = 90 * 1000;
+
+/** 管理员拉取实时增量时等待 Agent 回复的上限 */
+export const LIVE_USAGE_TIMEOUT_MS = 3000;
+
+/** 总览中“即将超额”：已用流量达到配额的这个比例 */
+export const NEAR_QUOTA_RATIO = 0.8;
+
+/** 总览中“即将到期”：到期时间在这个时长之内 */
+export const NEAR_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;

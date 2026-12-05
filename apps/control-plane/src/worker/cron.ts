@@ -1,16 +1,109 @@
-import { enrolledNodeIds, pushDesiredState } from "./desired-state.ts";
+import { currentPeriod, startOfDayAt, userStatus } from "@airnode/domain";
+import { lt } from "drizzle-orm";
+import { getDb, schema } from "./db/index.ts";
+import { enrolledNodeIds, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
+import { availabilityEvent, type DomainEvent, writeEvents } from "./events.ts";
+import { readSettings } from "./settings.ts";
+import { billedByPeriod } from "./usage.ts";
+
+export const CRON_EVERY_5_MIN = "*/5 * * * *";
+export const CRON_DAILY = "0 3 * * *";
+
+const WINDOW_MS = 5 * 60_000;
+const DAY_MS = 86_400_000;
+/** 小时数据保留期 */
+export const HOURLY_RETENTION_MS = 90 * DAY_MS;
 
 /** Cron 入口 */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
   switch (controller.cron) {
-    case "*/5 * * * *":
-      // 到期检查：重新推导所有节点的期望状态，DO 只在内容变化时推送（ADR-0003）。
-      // 1 分钟内生效由 Agent 本地按 expiresAt 移除保证（ADR-0004），这里负责让控制面收敛。
-      await pushDesiredState(env, await enrolledNodeIds(env.DB));
+    case CRON_EVERY_5_MIN:
+      await checkTransitions(env, controller.scheduledTime);
       return;
-    case "0 3 * * *":
+    case CRON_DAILY:
+      await Promise.all([
+        // 兜底收敛：任何遗漏的变化都会在这里下发（DO 只在内容变化时推送）
+        pushDesiredState(env, await enrolledNodeIds(env.DB)),
+        rollupDaily(env.DB, Date.now()),
+        pruneHourly(env.DB, Date.now()),
+      ]);
       return;
     default:
       console.warn("unknown cron", controller.cron);
   }
+}
+
+/**
+ * 周期切换与到期检查（architecture §5.1、§5.2）：只看时刻落在 (windowEnd − 5 分钟, windowEnd] 的用户，
+ * 重新下发他们可达节点的期望状态，并写入“用户变为不可用 / 用户恢复”事件。
+ * 用户状态不存储（ADR-0003）：变化由“这个时刻之前”与“现在”的推导结果比较得出。
+ * 1 分钟内生效由 Agent 本地按 expiresAt 移除保证（ADR-0004），这里负责让控制面收敛。
+ */
+export async function checkTransitions(env: Env, windowEnd: number) {
+  const windowStart = windowEnd - WINDOW_MS;
+  const inWindow = (t: number | null) => t !== null && t > windowStart && t <= windowEnd;
+  const [users, settings] = await Promise.all([getDb(env.DB).select().from(schema.user), readSettings(env.DB)]);
+  type Candidate = { user: (typeof users)[number]; at: number; before: number; after: number };
+  const candidates: Candidate[] = [];
+  for (const u of users) {
+    const anchor = u.periodAnchor.getTime();
+    const period = currentPeriod(u.resetCycle, anchor, windowEnd, settings.timezone);
+    const expiresAt = u.expiresAt?.getTime() ?? null;
+    if (inWindow(period.start)) {
+      const prev = currentPeriod(u.resetCycle, anchor, period.start - 1, settings.timezone);
+      candidates.push({ user: u, at: period.start, before: prev.start, after: period.start });
+    } else if (inWindow(expiresAt)) {
+      candidates.push({ user: u, at: expiresAt!, before: period.start, after: period.start });
+    }
+  }
+  if (candidates.length === 0) return;
+  const billed = await billedByPeriod(
+    env.DB,
+    candidates.flatMap((c) => [
+      { userId: c.user.id, periodStart: c.before },
+      { userId: c.user.id, periodStart: c.after },
+    ]),
+  );
+  const usage = (userId: string, periodStart: number) => billed.get(`${userId}|${periodStart}`) ?? 0;
+  const events: DomainEvent[] = [];
+  for (const c of candidates) {
+    const u = c.user;
+    const base = { disabled: u.disabled, expiresAt: u.expiresAt?.getTime() ?? null, quotaBytes: u.quotaBytes };
+    const event = availabilityEvent(
+      u.id,
+      userStatus({ ...base, usageBytes: usage(u.id, c.before) }, c.at - 1),
+      userStatus({ ...base, usageBytes: usage(u.id, c.after) }, windowEnd),
+    );
+    if (event) events.push(event);
+  }
+  const nodes = await reachableNodeIds(
+    env.DB,
+    candidates.map((c) => c.user.id),
+  );
+  await Promise.all([pushDesiredState(env, nodes), writeEvents(env.DB, events)]);
+}
+
+/**
+ * 小时汇总折叠为日汇总（实例时区的自然日）：重算最近两个完整的自然日，结果覆盖写入，可重复执行。
+ */
+export async function rollupDaily(d1: D1Database, now: number) {
+  const { timezone } = await readSettings(d1);
+  const today = startOfDayAt(now, timezone);
+  const yesterday = startOfDayAt(today - 1, timezone);
+  const before = startOfDayAt(yesterday - 1, timezone);
+  const fold = d1.prepare(`
+    INSERT INTO usage_daily (day, user_id, node_id, raw_bytes, billed_bytes)
+    SELECT ?1, user_id, node_id, sum(raw_bytes), sum(billed_bytes)
+    FROM usage_hourly WHERE hour >= ?1 AND hour < ?2
+    GROUP BY user_id, node_id
+    ON CONFLICT (day, user_id, node_id) DO UPDATE
+    SET raw_bytes = excluded.raw_bytes, billed_bytes = excluded.billed_bytes`);
+  await d1.batch([fold.bind(before, yesterday), fold.bind(yesterday, today)]);
+}
+
+/** 清理超过保留期的小时数据 */
+export async function pruneHourly(d1: D1Database, now: number) {
+  await getDb(d1)
+    .delete(schema.usageHourly)
+    .where(lt(schema.usageHourly.hour, now - HOURLY_RETENTION_MS));
 }

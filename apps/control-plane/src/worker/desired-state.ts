@@ -1,9 +1,10 @@
-import { isAvailable } from "@airnode/domain";
+import { currentPeriod, flushThreshold, isAvailable } from "@airnode/domain";
 import type { DesiredState, DesiredUser } from "@airnode/protocol";
-import { asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { XRAY_VERSION } from "./constants.ts";
 import { type Db, getDb, schema } from "./db/index.ts";
 import { readRoutingPolicy } from "./routing-policy.ts";
+import { readSettings } from "./settings.ts";
 import { usageOf } from "./usage.ts";
 
 /** 经节点组被授权使用某节点的用户（不考虑用户状态） */
@@ -15,6 +16,8 @@ async function grantedUsers(db: Db, nodeId: string) {
       disabled: schema.user.disabled,
       expiresAt: schema.user.expiresAt,
       quotaBytes: schema.user.quotaBytes,
+      resetCycle: schema.user.resetCycle,
+      periodAnchor: schema.user.periodAnchor,
     })
     .from(schema.user)
     .innerJoin(schema.userNodeGroup, eq(schema.userNodeGroup.userId, schema.user.id))
@@ -22,10 +25,28 @@ async function grantedUsers(db: Db, nodeId: string) {
     .where(eq(schema.nodeGroupMember.nodeId, nodeId));
 }
 
+/** 授权使用某节点的各用户可达的节点数（落库阈值公式中的 k） */
+async function reachableNodeCounts(db: Db, nodeId: string): Promise<Map<string, number>> {
+  const ung = schema.userNodeGroup;
+  const m = schema.nodeGroupMember;
+  const granted = db
+    .selectDistinct({ id: ung.userId })
+    .from(ung)
+    .innerJoin(m, eq(m.groupId, ung.groupId))
+    .where(eq(m.nodeId, nodeId));
+  const rows = await db
+    .select({ userId: ung.userId, k: sql<number>`count(distinct ${m.nodeId})` })
+    .from(ung)
+    .innerJoin(m, eq(m.groupId, ung.groupId))
+    .where(inArray(ung.userId, granted))
+    .groupBy(ung.userId);
+  return new Map(rows.map((r) => [r.userId, Number(r.k)]));
+}
+
 /** 由 D1 构建某个节点的完整期望状态 */
 export async function buildDesiredState(d1: D1Database, nodeId: string, now = Date.now()): Promise<DesiredState> {
   const db = getDb(d1);
-  const [inbounds, routing, granted] = await Promise.all([
+  const [inbounds, routing, granted, settings, node, counts] = await Promise.all([
     db
       .select()
       .from(schema.inbound)
@@ -33,11 +54,12 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
       .orderBy(asc(schema.inbound.sortOrder), asc(schema.inbound.createdAt)),
     readRoutingPolicy(d1),
     grantedUsers(db, nodeId),
+    readSettings(d1),
+    db.select({ multiplier: schema.node.trafficMultiplier }).from(schema.node).where(eq(schema.node.id, nodeId)).get(),
+    reachableNodeCounts(db, nodeId),
   ]);
-  const usage = await usageOf(
-    d1,
-    granted.map((u) => u.id),
-  );
+  const usage = await usageOf(d1, granted, settings.timezone, now);
+  const multiplier = node?.multiplier ?? 1;
   const users: DesiredUser[] = granted
     .filter((u) =>
       isAvailable(
@@ -50,7 +72,13 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
         now,
       ),
     )
-    .map((u) => ({ id: u.id, credential: u.proxyCredential, expiresAt: u.expiresAt?.getTime() ?? null }))
+    .map((u) => ({
+      id: u.id,
+      credential: u.proxyCredential,
+      expiresAt: u.expiresAt?.getTime() ?? null,
+      periodStart: currentPeriod(u.resetCycle, u.periodAnchor.getTime(), now, settings.timezone).start,
+      flushThreshold: flushThreshold(u.quotaBytes, usage.get(u.id) ?? 0, counts.get(u.id) ?? 1, multiplier),
+    }))
     // 稳定顺序：DO 据此判断内容是否变化并计算增量
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return {

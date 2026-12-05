@@ -26,7 +26,8 @@ export async function userByToken(d1: D1Database, token: string): Promise<UserRo
 
 /** 用户的当前状态与周期信息（门户与订阅共用） */
 export async function userView(d1: D1Database, user: UserRow, now = Date.now()) {
-  const [usage, settings] = await Promise.all([usageOf(d1, [user.id]), readSettings(d1)]);
+  const settings = await readSettings(d1);
+  const usage = await usageOf(d1, [user], settings.timezone, now);
   const usageBytes = usage.get(user.id) ?? 0;
   const expiresAt = user.expiresAt?.getTime() ?? null;
   const status = userStatus({ disabled: user.disabled, expiresAt, quotaBytes: user.quotaBytes, usageBytes }, now);

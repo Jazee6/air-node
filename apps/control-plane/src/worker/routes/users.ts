@@ -6,6 +6,7 @@ import { NodeGroupInput, UserInput } from "../../shared/users.ts";
 import { type Db, getDb, schema } from "../db/index.ts";
 import { groupNodeIds, pushDesiredState, reachableNodeIds } from "../desired-state.ts";
 import { randomToken } from "../lib/crypto.ts";
+import { availabilityEvent, writeEvents } from "../events.ts";
 import { vValidator } from "../lib/validator.ts";
 import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
@@ -70,6 +71,21 @@ function userValues(body: UserInput) {
   };
 }
 
+/** 用户当前的状态（用于判断编辑前后可用性是否变化） */
+async function statusOf(d1: D1Database, u: UserRow, now = Date.now()) {
+  const settings = await readSettings(d1);
+  const usage = await usageOf(d1, [u], settings.timezone, now);
+  return userStatus(
+    {
+      disabled: u.disabled,
+      expiresAt: u.expiresAt?.getTime() ?? null,
+      quotaBytes: u.quotaBytes,
+      usageBytes: usage.get(u.id) ?? 0,
+    },
+    now,
+  );
+}
+
 const union = (...sets: Iterable<string>[]) => new Set(sets.flatMap((s) => [...s]));
 
 export const userRoutes = new Hono<AppEnv>()
@@ -81,8 +97,8 @@ export const userRoutes = new Hono<AppEnv>()
       readSettings(c.env.DB),
     ]);
     const ids = users.map((u) => u.id);
-    const [usage, groups] = await Promise.all([usageOf(c.env.DB, ids), groupsOf(db, ids)]);
     const now = Date.now();
+    const [usage, groups] = await Promise.all([usageOf(c.env.DB, users, settings.timezone, now), groupsOf(db, ids)]);
     return c.json(
       users.map((u) =>
         presentUser(u, {
@@ -117,17 +133,15 @@ export const userRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const u = await db.select().from(schema.user).where(eq(schema.user.id, id)).get();
     if (!u) return c.json({ error: "not_found" }, 404);
-    const [usage, groups, settings] = await Promise.all([
-      usageOf(c.env.DB, [id]),
-      groupsOf(db, [id]),
-      readSettings(c.env.DB),
-    ]);
+    const [groups, settings] = await Promise.all([groupsOf(db, [id]), readSettings(c.env.DB)]);
+    const now = Date.now();
+    const usage = await usageOf(c.env.DB, [u], settings.timezone, now);
     return c.json(
       presentUser(u, {
         usageBytes: usage.get(id) ?? 0,
         groupIds: groups.get(id) ?? [],
         timezone: settings.timezone,
-        now: Date.now(),
+        now,
       }),
     );
   })
@@ -135,18 +149,24 @@ export const userRoutes = new Hono<AppEnv>()
     const { id } = c.req.valid("param");
     const body = c.req.valid("json");
     const db = getDb(c.env.DB);
-    const existing = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.id, id)).get();
+    const existing = await db.select().from(schema.user).where(eq(schema.user.id, id)).get();
     if (!existing) return c.json({ error: "not_found" }, 404);
+    const before = await statusOf(c.env.DB, existing);
     // 受影响节点 = 变更前可达 ∪ 变更后可达
-    const before = await reachableNodeIds(c.env.DB, [id]);
+    const nodesBefore = await reachableNodeIds(c.env.DB, [id]);
     const groupIds = await existingGroupIds(db, body.groupIds);
     await db.batch([
       db.update(schema.user).set(userValues(body)).where(eq(schema.user.id, id)),
       db.delete(schema.userNodeGroup).where(eq(schema.userNodeGroup.userId, id)),
       ...groupIds.map((groupId) => db.insert(schema.userNodeGroup).values({ userId: id, groupId })),
     ]);
-    const after = await reachableNodeIds(c.env.DB, [id]);
-    await pushDesiredState(c.env, union(before, after));
+    const nodesAfter = await reachableNodeIds(c.env.DB, [id]);
+    const after = await statusOf(c.env.DB, { ...existing, ...userValues(body) });
+    const event = availabilityEvent(id, before, after);
+    await Promise.all([
+      pushDesiredState(c.env, union(nodesBefore, nodesAfter)),
+      writeEvents(c.env.DB, event ? [event] : []),
+    ]);
     return c.json({ ok: true as const });
   })
   .delete("/users/:id", vValidator("param", IdParam), async (c) => {
@@ -158,7 +178,15 @@ export const userRoutes = new Hono<AppEnv>()
       .returning({ id: schema.user.id })
       .get();
     if (!deleted) return c.json({ error: "not_found" }, 404);
-    await pushDesiredState(c.env, before);
+    const db = getDb(c.env.DB);
+    await Promise.all([
+      pushDesiredState(c.env, before),
+      db.batch([
+        db.delete(schema.usagePeriod).where(eq(schema.usagePeriod.userId, id)),
+        db.delete(schema.usageHourly).where(eq(schema.usageHourly.userId, id)),
+        db.delete(schema.usageDaily).where(eq(schema.usageDaily.userId, id)),
+      ]),
+    ]);
     return c.json({ ok: true as const });
   })
   /** 重置订阅令牌：同时轮换代理凭据，旧订阅与已导入的旧配置立即失效（architecture §7.5） */

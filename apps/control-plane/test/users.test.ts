@@ -8,8 +8,8 @@ const baseState = {
   routing: { blockPrivate: true, blockBittorrent: false },
   inbounds: [],
   users: [
-    { id: "a", credential: "1", expiresAt: null },
-    { id: "b", credential: "2", expiresAt: null },
+    { id: "a", credential: "1", expiresAt: null, periodStart: 0, flushThreshold: null },
+    { id: "b", credential: "2", expiresAt: null, periodStart: 0, flushThreshold: null },
   ],
 };
 
@@ -19,14 +19,14 @@ describe("diffUsers", () => {
       diffUsers(baseState, {
         ...baseState,
         users: [
-          { id: "b", credential: "3", expiresAt: null },
-          { id: "c", credential: "4", expiresAt: 5 },
+          { id: "b", credential: "3", expiresAt: null, periodStart: 0, flushThreshold: null },
+          { id: "c", credential: "4", expiresAt: 5, periodStart: 0, flushThreshold: null },
         ],
       }),
     ).toEqual([
       { op: "remove_user", userId: "a" },
-      { op: "upsert_user", user: { id: "b", credential: "3", expiresAt: null } },
-      { op: "upsert_user", user: { id: "c", credential: "4", expiresAt: 5 } },
+      { op: "upsert_user", user: { id: "b", credential: "3", expiresAt: null, periodStart: 0, flushThreshold: null } },
+      { op: "upsert_user", user: { id: "c", credential: "4", expiresAt: 5, periodStart: 0, flushThreshold: null } },
     ]);
   });
 
@@ -73,7 +73,10 @@ describe("用户、节点组与变更传播", () => {
     const p1 = await box.next();
     expect(p1).toMatchObject({ type: "patch", baseRevision: 1, revision: 2 });
     expect(p1.ops).toHaveLength(1);
-    expect(p1.ops[0]).toMatchObject({ op: "upsert_user", user: { id: userId, expiresAt: null } });
+    expect(p1.ops[0]).toMatchObject({
+      op: "upsert_user",
+      user: { id: userId, expiresAt: null, periodStart: expect.any(Number), flushThreshold: 5 * 1024 ** 3 },
+    });
     const credential = p1.ops[0].user.credential;
     expect(credential).toMatch(/^[0-9a-f-]{36}$/);
 

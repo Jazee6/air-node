@@ -7,17 +7,22 @@ import {
   HEARTBEAT_PING,
   HEARTBEAT_PONG,
   type HelloMessage,
+  type LiveUsageMessage,
   type PatchMessage,
+  type RequestLiveUsageMessage,
   type StatusMessage,
+  type UsageEntry,
+  type UsageFlushMessage,
 } from "@airnode/protocol";
 import { ulid } from "@airnode/domain";
 import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import * as v from "valibot";
-import { ONLINE_GRACE_MS } from "./constants.ts";
+import { LIVE_USAGE_TIMEOUT_MS, ONLINE_GRACE_MS } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
-import { diffUsers } from "./desired-diff.ts";
-import { buildDesiredState } from "./desired-state.ts";
+import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
+import { buildDesiredState, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
+import { recordUsageFlush } from "./usage.ts";
 
 /** Worker 验签通过后转发给 DO 时附带的来源 IP */
 export const HEADER_CLIENT_IP = "x-airnode-client-ip";
@@ -39,9 +44,26 @@ export type NodeLiveInfo = {
 /**
  * 每个节点一个的 NodeConnection DO（ADR-0001）。
  * 只使用可休眠 WebSocket API；任何延迟任务都不得使用 setTimeout/setInterval（verification.md §4）。
+ * 唯一例外是 liveUsage：计时器只存在于一次进行中的 RPC 内，结束时总会清除，不跨越空闲期。
  * 存储：desired（期望状态与 revision）、appliedRevision、lastAck、status、disconnectedAt——全部覆盖写入。
  */
 export class NodeConnection extends DurableObject<Env> {
+  /** 落库串行执行：D1 I/O 期间 DO 仍会处理其他消息，读改写必须排队（不跨越空闲期，不影响休眠） */
+  private flushing: Promise<void> = Promise.resolve();
+  /**
+   * 期望状态的“读 → 重新构建（D1 I/O）→ 写 → 推送”串行执行：否则并发的调用会把同一个 revision
+   * 分配给不同的内容，之后的 patch 基于错误的状态计算。与 flushing 分开，落库触发 push 时不会互相等待。
+   */
+  private syncing: Promise<unknown> = Promise.resolve();
+  /** 等待 live_usage 回复的 liveUsage 调用（只在内存中，RPC 进行期间 DO 不会休眠） */
+  private liveWaiters = new Map<string, (entries: UsageEntry[]) => void>();
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.syncing.then(fn);
+    this.syncing = run.catch(() => {});
+    return run;
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // 心跳由运行时直接应答，不唤醒 DO
@@ -101,6 +123,14 @@ export class NodeConnection extends DurableObject<Env> {
         await this.ctx.storage.put("status", status);
         return;
       }
+      case "live_usage":
+        this.liveWaiters.get(msg.requestId)?.(msg.entries);
+        return;
+      case "usage_flush": {
+        const run = this.flushing.then(() => this.onUsageFlush(ws, nodeId, msg));
+        this.flushing = run.catch(() => {});
+        return run.catch((err) => console.error("usage flush failed", err));
+      }
     }
   }
 
@@ -132,16 +162,42 @@ export class NodeConnection extends DurableObject<Env> {
         .where(eq(schema.node.id, nodeId)),
     ]);
     // hello 的 revision 与当前期望状态不一致时，先下发全量期望状态
-    const desired = await this.ensureDesired(nodeId);
-    if (msg.revision !== desired.revision) this.send(ws, desired);
+    await this.serial(async () => {
+      const desired = await this.ensureDesired(nodeId);
+      if (msg.revision !== desired.revision) this.send(ws, desired);
+    });
   }
 
+  /**
+   * 落库（architecture §7.2）：写入 D1 成功后才回执；未回执的累计值由 Agent 稍后重发（幂等）。
+   * 可用性变化或剩余配额跨档的用户，重新下发其所有可达节点的期望状态。
+   */
+  private async onUsageFlush(ws: WebSocket, nodeId: string, msg: UsageFlushMessage) {
+    const { ack, notifyUserIds } = await recordUsageFlush(this.env.DB, nodeId, msg);
+    try {
+      ws.send(JSON.stringify(ack));
+    } catch {
+      // 连接已断开：Agent 重连后补报
+    }
+    if (notifyUserIds.length === 0) return;
+    const nodes = await reachableNodeIds(this.env.DB, notifyUserIds);
+    const self = nodes.delete(nodeId);
+    await Promise.all([self ? this.push(nodeId) : null, pushDesiredState(this.env, nodes)]);
+  }
+
+  /** hello 时按 D1 刷新期望状态（例如升级后新增了字段），内容变化时递增 revision，不推送 */
   private async ensureDesired(nodeId: string): Promise<Desired> {
+    return (await this.refresh(nodeId)).desired;
+  }
+
+  /** 重新构建期望状态；内容变化时递增 revision 并保存 */
+  private async refresh(nodeId: string): Promise<{ desired: Desired; changed: boolean; prev?: Desired }> {
     const stored = await this.ctx.storage.get<Desired>("desired");
-    if (stored) return stored;
-    const desired = { revision: 1, state: await buildDesiredState(this.env.DB, nodeId) };
+    const state = stabilizeThresholds(stored?.state, await buildDesiredState(this.env.DB, nodeId));
+    if (stored && JSON.stringify(stored.state) === JSON.stringify(state)) return { desired: stored, changed: false };
+    const desired = { revision: (stored?.revision ?? 0) + 1, state };
     await this.ctx.storage.put("desired", desired);
-    return desired;
+    return { desired, changed: true, ...(stored ? { prev: stored } : {}) };
   }
 
   private send(ws: WebSocket, desired: Desired) {
@@ -162,12 +218,13 @@ export class NodeConnection extends DurableObject<Env> {
    * 只有用户变化时推送 patch（Agent 经 AlterInbound 热增删用户），否则推送全量状态。
    */
   async push(nodeId: string): Promise<number> {
-    const state = await buildDesiredState(this.env.DB, nodeId);
-    const stored = await this.ctx.storage.get<Desired>("desired");
-    const ops = stored ? diffUsers(stored.state, state) : null;
-    if (stored && ops?.length === 0) return stored.revision;
-    const desired = { revision: (stored?.revision ?? 0) + 1, state };
-    await this.ctx.storage.put("desired", desired);
+    return this.serial(() => this.pushNow(nodeId));
+  }
+
+  private async pushNow(nodeId: string): Promise<number> {
+    const { desired, changed, prev: stored } = await this.refresh(nodeId);
+    if (!changed) return desired.revision;
+    const ops = stored ? diffUsers(stored.state, desired.state) : null;
     for (const ws of this.ctx.getWebSockets()) {
       if (stored && ops) {
         const patch: PatchMessage = {
@@ -183,6 +240,29 @@ export class NodeConnection extends DurableObject<Env> {
       }
     }
     return desired.revision;
+  }
+
+  /**
+   * 向在线的 Agent 拉取这些用户未落库的实时增量（原始流量）；离线、超时或旧版 Agent（不认识该消息）时返回 null。
+   */
+  async liveUsage(userIds: string[]): Promise<UsageEntry[] | null> {
+    const now = Date.now();
+    const ws = this.ctx.getWebSockets().find((s) => this.isAlive(s, now));
+    if (!ws || userIds.length === 0) return null;
+    const msg: RequestLiveUsageMessage = { type: "request_live_usage", id: ulid(), userIds };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<UsageEntry[] | null>((resolve) => {
+        timer = setTimeout(() => resolve(null), LIVE_USAGE_TIMEOUT_MS);
+        this.liveWaiters.set(msg.id, resolve);
+        ws.send(JSON.stringify(msg));
+      });
+    } catch {
+      return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.liveWaiters.delete(msg.id);
+    }
   }
 
   async info(): Promise<NodeLiveInfo> {

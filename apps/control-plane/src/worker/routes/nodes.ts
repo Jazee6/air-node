@@ -19,7 +19,11 @@ const Port = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(65535));
 const Target = v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9.-]+:\d{1,5}$/), v.maxLength(255));
 const ServerName = v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9.-]+$/), v.maxLength(253));
 
-const NodeInput = v.object({ name: Name });
+const NodeInput = v.object({
+  name: Name,
+  /** 流量倍率：修改只影响此后落库的流量，不追溯重算 */
+  trafficMultiplier: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(100))),
+});
 
 const InboundInput = v.object({
   name: Name,
@@ -111,10 +115,12 @@ export const nodeRoutes = new Hono<AppEnv>()
     return c.json(nodes.map((n, i) => presentNode(n, live[i]!)));
   })
   .post("/nodes", vValidator("json", NodeInput), async (c) => {
-    const { name } = c.req.valid("json");
+    const { name, trafficMultiplier } = c.req.valid("json");
     const db = getDb(c.env.DB);
     const id = ulid();
-    await db.insert(schema.node).values({ id, name });
+    await db
+      .insert(schema.node)
+      .values({ id, name, ...(trafficMultiplier === undefined ? {} : { trafficMultiplier }) });
     const enrollment = await newEnrollmentToken(db, id);
     return c.json({ id, enrollment }, 201);
   })
@@ -135,14 +141,16 @@ export const nodeRoutes = new Hono<AppEnv>()
   })
   .patch("/nodes/:id", vValidator("param", IdParam), vValidator("json", NodeInput), async (c) => {
     const { id } = c.req.valid("param");
-    const { name } = c.req.valid("json");
+    const { name, trafficMultiplier } = c.req.valid("json");
     const updated = await getDb(c.env.DB)
       .update(schema.node)
-      .set({ name })
+      .set({ name, ...(trafficMultiplier === undefined ? {} : { trafficMultiplier }) })
       .where(eq(schema.node.id, id))
       .returning({ id: schema.node.id })
       .get();
     if (!updated) return c.json({ error: "not_found" }, 404);
+    // 倍率影响落库阈值
+    if (trafficMultiplier !== undefined) await pushDesiredState(c.env, [id]);
     return c.json({ ok: true as const });
   })
   .delete("/nodes/:id", vValidator("param", IdParam), async (c) => {

@@ -1,4 +1,18 @@
+import { stableThreshold } from "@airnode/domain";
 import type { DesiredState, PatchOp } from "@airnode/protocol";
+
+/**
+ * 沿用与旧值相差不超过 10% 的落库阈值（architecture §5.3）：
+ * 否则每次落库、每次 Cron 重新计算都会向节点推送 patch。
+ */
+export function stabilizeThresholds(prev: DesiredState | undefined, next: DesiredState): DesiredState {
+  if (!prev) return next;
+  const before = new Map(prev.users.map((u) => [u.id, u.flushThreshold]));
+  return {
+    ...next,
+    users: next.users.map((u) => ({ ...u, flushThreshold: stableThreshold(before.get(u.id), u.flushThreshold) })),
+  };
+}
 
 /**
  * 比较两份期望状态：只有用户变化时返回增量操作（可能为空数组，表示完全相同）；
