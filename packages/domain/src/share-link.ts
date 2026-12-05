@@ -58,7 +58,7 @@ export function vlessTlsLink(input: {
 
 /**
  * Hysteria2 的分享链接（hysteria2://）。自签证书时以 pinSHA256（叶子证书 SHA-256，hex）固定，
- * 不设置 insecure。
+ * 不设置 insecure。端口跳跃写入 mport（v2rayN 等客户端识别；不识别的客户端忽略它，仍连接入站端口）。
  */
 export function hysteria2Link(input: {
   credential: string;
@@ -67,8 +67,10 @@ export function hysteria2Link(input: {
   serverName: string;
   pinSha256: string | null;
   name: string;
+  hopPorts?: { start: number; end: number };
 }): string {
   const params = new URLSearchParams({ sni: input.serverName });
   if (input.pinSha256) params.set("pinSHA256", input.pinSha256);
+  if (input.hopPorts) params.set("mport", `${input.hopPorts.start}-${input.hopPorts.end}`);
   return `hysteria2://${encodeURIComponent(input.credential)}@${hostPart(input.host)}:${input.port}/?${params.toString()}#${encodeURIComponent(input.name)}`;
 }

@@ -245,6 +245,23 @@ describe("渲染", () => {
     expect(JSON.stringify(xray)).not.toContain("allowInsecure");
   });
 
+  it("Hysteria2 端口跳跃：mihomo ports、sing-box server_ports、分享链接 mport；Xray JSON 只用入站端口", () => {
+    const hop = { ...hy2("H"), hopPorts: { start: 20000, end: 30000 } };
+    expect(atob(renderSubscription("links", [hop]))).toBe(
+      `hysteria2://c1b2d3e4-0000-4000-8000-000000000001@203.0.113.10:443/?sni=0a1b2c3d4e5f.invalid&pinSHA256=${PIN}&mport=20000-30000#H`,
+    );
+    const mihomo = (parse(renderSubscription("mihomo", [hop])) as any).proxies[0];
+    expect(mihomo).toMatchObject({ port: 443, ports: "20000-30000", type: "hysteria2" });
+    const sb = JSON.parse(renderSubscription("sing-box", [hop])).outbounds.find((o: any) => o.type === "hysteria2");
+    expect(sb).toMatchObject({ server_port: 443, server_ports: ["20000:30000"] });
+    const xray = JSON.parse(renderSubscription("xray", [hop]));
+    expect(xray[0].outbounds[0].settings.port).toBe(443);
+    expect(JSON.stringify(xray)).not.toContain("20000");
+    // 没有端口跳跃时不输出这些字段
+    expect((parse(renderSubscription("mihomo", [hy2("H")])) as any).proxies[0]).not.toHaveProperty("ports");
+    expect(JSON.stringify(JSON.parse(renderSubscription("sing-box", [hy2("H")])))).not.toContain("server_ports");
+  });
+
   it("占位节点在各格式下都是合法内容", () => {
     const ph = [placeholderProxy("流量已用尽")];
     expect((parse(renderSubscription("mihomo", ph)) as any).proxies[0].name).toBe("流量已用尽");

@@ -60,6 +60,15 @@ const tlsCases: SubscriptionProxy[] = [
     security: pinned,
   },
   {
+    name: "东京 Hysteria2 端口跳跃",
+    host: "203.0.113.10",
+    port: 8443,
+    protocol: "hysteria2",
+    credential: credential(1),
+    security: pinned,
+    hopPorts: { start: 20000, end: 30000 },
+  },
+  {
     name: "东京 XHTTP",
     host: "203.0.113.10",
     port: 8443,

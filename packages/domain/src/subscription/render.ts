@@ -32,7 +32,15 @@ export type VlessProxy = ProxyBase & {
   security: RealityClientSecurity | TlsClientSecurity;
 };
 
-export type Hysteria2Proxy = ProxyBase & { protocol: "hysteria2"; security: TlsClientSecurity };
+/**
+ * hopPorts：UDP 端口跳跃范围，节点上的转发已生效时才会出现。各格式的写法：mihomo `ports`、
+ * sing-box `server_ports`、分享链接 `mport`；Xray JSON 不写入（仍连接入站端口本身）。
+ */
+export type Hysteria2Proxy = ProxyBase & {
+  protocol: "hysteria2";
+  security: TlsClientSecurity;
+  hopPorts?: { start: number; end: number };
+};
 
 /** 订阅中的一个代理（一个入站） */
 export type SubscriptionProxy = VlessProxy | Hysteria2Proxy;
@@ -94,6 +102,7 @@ function shareLink(p: SubscriptionProxy): string {
       serverName: p.security.serverName,
       pinSha256: p.security.pin?.sha256 ?? null,
       name: p.name,
+      ...(p.hopPorts ? { hopPorts: p.hopPorts } : {}),
     });
   }
   if (p.security.type === "reality") {
@@ -143,7 +152,8 @@ function mihomoProxy(p: SubscriptionProxy) {
   const base = { name: p.name, server: p.host, port: p.port };
   if (p.protocol === "hysteria2") {
     const { sni, ...pin } = mihomoTls(p.security);
-    return { ...base, type: "hysteria2", password: p.credential, sni, alpn: ["h3"], ...pin };
+    const ports = p.hopPorts ? { ports: `${p.hopPorts.start}-${p.hopPorts.end}` } : {};
+    return { ...base, ...ports, type: "hysteria2", password: p.credential, sni, alpn: ["h3"], ...pin };
   }
   const vless = { ...base, type: "vless", uuid: p.credential, udp: true, tls: true };
   if (p.security.type === "reality") {
@@ -191,7 +201,8 @@ function singBoxTls(security: TlsClientSecurity, alpn?: string[]) {
 function singBoxOutbound(p: SubscriptionProxy) {
   const base = { tag: p.name, server: p.host, server_port: p.port };
   if (p.protocol === "hysteria2") {
-    return { type: "hysteria2", ...base, password: p.credential, tls: singBoxTls(p.security, ["h3"]) };
+    const ports = p.hopPorts ? { server_ports: [`${p.hopPorts.start}:${p.hopPorts.end}`] } : {};
+    return { type: "hysteria2", ...base, ...ports, password: p.credential, tls: singBoxTls(p.security, ["h3"]) };
   }
   if (p.security.type === "reality") {
     return {
