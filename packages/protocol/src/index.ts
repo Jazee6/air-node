@@ -44,16 +44,66 @@ export const RealitySecurity = v.object({
 });
 export type RealitySecurity = v.InferOutput<typeof RealitySecurity>;
 
-export const DesiredInbound = v.object({
+/**
+ * TLS 证书来源（ADR-0002），私钥都只在本节点。
+ * - self-signed：Agent 在本节点生成的自签证书，订阅中按指纹固定。
+ * - acme：控制面经 ACME DNS-01 签发、按 Agent 生成的 CSR 签出的证书，内容见期望状态的 acmeCertificate。
+ */
+export const CertificateRef = v.variant("source", [
+  v.object({ source: v.literal("self-signed") }),
+  v.object({ source: v.literal("acme") }),
+]);
+export type CertificateRef = v.InferOutput<typeof CertificateRef>;
+
+export const TlsSecurity = v.object({
+  type: v.literal("tls"),
+  certificate: CertificateRef,
+});
+export type TlsSecurity = v.InferOutput<typeof TlsSecurity>;
+
+/** HTTP 路径：以 / 开头，不含空白、? 与 # */
+const HttpPath = v.pipe(v.string(), v.regex(/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{0,127}$/));
+
+export const RawTransport = v.object({ type: v.literal("raw") });
+export const XhttpTransport = v.object({ type: v.literal("xhttp"), path: HttpPath });
+export const WsTransport = v.object({ type: v.literal("ws"), path: HttpPath });
+export const HysteriaTransport = v.object({ type: v.literal("hysteria") });
+export const VlessTransport = v.variant("type", [RawTransport, XhttpTransport, WsTransport]);
+export type VlessTransport = v.InferOutput<typeof VlessTransport>;
+
+const InboundBase = {
   /** Xray 入站 tag，等于入站 ID */
   tag: Id,
-  protocol: v.literal("vless"),
   port: Port,
-  transport: v.object({ type: v.literal("raw") }),
-  security: RealitySecurity,
-  /** VLESS flow，例如 xtls-rprx-vision */
-  flow: v.string(),
+};
+
+/** VLESS：Reality 只配 raw（flow 为 xtls-rprx-vision）；XHTTP 与 WS 使用 TLS，flow 为空 */
+export const VlessInbound = v.pipe(
+  v.object({
+    ...InboundBase,
+    protocol: v.literal("vless"),
+    transport: VlessTransport,
+    security: v.variant("type", [RealitySecurity, TlsSecurity]),
+    /** VLESS flow，例如 xtls-rprx-vision */
+    flow: v.string(),
+  }),
+  v.check(
+    (i) =>
+      (i.transport.type === "raw") === (i.security.type === "reality") && (i.transport.type === "raw" || i.flow === ""),
+    "unsupported vless transport/security combination",
+  ),
+);
+
+/** Hysteria2（UDP），总是 TLS；用户凭据即代理凭据 */
+export const Hysteria2Inbound = v.object({
+  ...InboundBase,
+  protocol: v.literal("hysteria2"),
+  transport: HysteriaTransport,
+  security: TlsSecurity,
+  flow: v.literal(""),
 });
+
+export const DesiredInbound = v.variant("protocol", [VlessInbound, Hysteria2Inbound]);
 export type DesiredInbound = v.InferOutput<typeof DesiredInbound>;
 
 /** 下发到节点的启用用户，按 id 排序 */
@@ -78,15 +128,41 @@ export const RoutingPolicy = v.object({
 });
 export type RoutingPolicy = v.InferOutput<typeof RoutingPolicy>;
 
-export const DesiredState = v.object({
-  xrayVersion: v.pipe(v.string(), v.regex(/^v\d+\.\d+\.\d+$/)),
-  routing: RoutingPolicy,
-  inbounds: v.array(DesiredInbound),
-  users: v.array(DesiredUser),
+/** 由控制面签发的证书（公开部分）：Agent 用此前为 CSR 生成的私钥与之配对 */
+export const AcmeCertificate = v.object({
+  /** 完整证书链（PEM）：叶子证书在前，随后是中间证书 */
+  pem: v.pipe(v.string(), v.maxLength(32768), v.startsWith("-----BEGIN CERTIFICATE-----")),
 });
+export type AcmeCertificate = v.InferOutput<typeof AcmeCertificate>;
+
+export const DesiredState = v.pipe(
+  v.object({
+    xrayVersion: v.pipe(v.string(), v.regex(/^v\d+\.\d+\.\d+$/)),
+    routing: RoutingPolicy,
+    inbounds: v.array(DesiredInbound),
+    users: v.array(DesiredUser),
+    /** 有入站引用 acme 证书时必须提供；M4a 及之前的 Agent 不认识（控制面只在 Agent 回复过 CSR 后才签发） */
+    acmeCertificate: v.optional(AcmeCertificate),
+  }),
+  v.check(
+    (s) =>
+      s.acmeCertificate !== undefined ||
+      s.inbounds.every((i) => i.security.type !== "tls" || i.security.certificate.source !== "acme"),
+    "acme certificate is required by inbounds",
+  ),
+);
 export type DesiredState = v.InferOutput<typeof DesiredState>;
 
 // ---------------- 消息 ----------------
+
+/** Agent 生成的自签证书：只含公开部分 */
+export const SelfSignedCertificate = v.object({
+  /** 叶子证书（PEM） */
+  pem: v.pipe(v.string(), v.minLength(1), v.maxLength(8192), v.startsWith("-----BEGIN CERTIFICATE-----")),
+  /** 证书 SAN 中的域名，客户端以此作为 SNI */
+  serverName: v.pipe(v.string(), v.regex(/^[a-z0-9.-]{1,253}$/)),
+});
+export type SelfSignedCertificate = v.InferOutput<typeof SelfSignedCertificate>;
 
 /** A→C：连接建立后的第一条消息 */
 export const HelloMessage = v.object({
@@ -101,6 +177,11 @@ export const HelloMessage = v.object({
   os: v.string(),
   arch: v.string(),
   hostname: v.string(),
+  /**
+   * Agent 在本节点生成的自签证书（ADR-0002）。控制面据此计算指纹，订阅中按格式下发
+   * 指纹或内联 PEM 做证书固定。M3 及之前的 Agent 不上报。
+   */
+  selfSignedCertificate: v.optional(SelfSignedCertificate),
 });
 export type HelloMessage = v.InferOutput<typeof HelloMessage>;
 
@@ -210,6 +291,31 @@ export const LiveUsageMessage = v.object({
 });
 export type LiveUsageMessage = v.InferOutput<typeof LiveUsageMessage>;
 
+/** 证书 SAN 中的域名（小写） */
+const Hostname = v.pipe(
+  v.string(),
+  v.maxLength(253),
+  v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/),
+);
+
+/** C→A：证书签发时，请 Agent 生成新私钥（只保存在本节点）与包含这些域名的 CSR */
+export const CsrRequestMessage = v.object({
+  type: v.literal("csr_request"),
+  id: Id,
+  hostnames: v.pipe(v.array(Hostname), v.minLength(1), v.maxLength(10)),
+});
+export type CsrRequestMessage = v.InferOutput<typeof CsrRequestMessage>;
+
+/** A→C：对 csr_request 的回复 */
+export const CsrMessage = v.object({
+  type: v.literal("csr"),
+  id: Id,
+  requestId: Id,
+  /** PKCS#10 CSR（PEM），SAN 与请求的域名一致 */
+  csr: v.pipe(v.string(), v.maxLength(8192), v.startsWith("-----BEGIN CERTIFICATE REQUEST-----")),
+});
+export type CsrMessage = v.InferOutput<typeof CsrMessage>;
+
 /** Agent 发往控制面的消息 */
 export const AgentMessage = v.variant("type", [
   HelloMessage,
@@ -217,6 +323,7 @@ export const AgentMessage = v.variant("type", [
   StatusMessage,
   UsageFlushMessage,
   LiveUsageMessage,
+  CsrMessage,
 ]);
 export type AgentMessage = v.InferOutput<typeof AgentMessage>;
 
@@ -226,6 +333,7 @@ export const ControlMessage = v.variant("type", [
   PatchMessage,
   UsageFlushAckMessage,
   RequestLiveUsageMessage,
+  CsrRequestMessage,
 ]);
 export type ControlMessage = v.InferOutput<typeof ControlMessage>;
 

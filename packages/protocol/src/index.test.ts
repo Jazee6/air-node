@@ -15,6 +15,11 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "ack-error.json": AgentMessage,
   "status.json": AgentMessage,
   "desired-state.json": ControlMessage,
+  "desired-state-tls.json": ControlMessage,
+  "desired-state-acme.json": ControlMessage,
+  "csr-request.json": ControlMessage,
+  "csr.json": AgentMessage,
+  "hello-cert.json": AgentMessage,
   "patch.json": ControlMessage,
   "usage-flush.json": AgentMessage,
   "usage-flush-ack.json": ControlMessage,
@@ -63,6 +68,36 @@ describe("消息校验", () => {
     const msg = structuredClone(fixture("desired-state.json")) as any;
     msg.state.inbounds[0].port = 70000;
     expect(v.safeParse(ControlMessage, msg).success).toBe(false);
+  });
+
+  it("拒绝不支持的传输与安全层组合", () => {
+    const msg = structuredClone(fixture("desired-state-tls.json")) as any;
+    msg.state.inbounds[2].flow = "xtls-rprx-vision";
+    expect(v.safeParse(ControlMessage, msg).success).toBe(false);
+    const reality = structuredClone(fixture("desired-state-tls.json")) as any;
+    reality.state.inbounds[2].security = reality.state.inbounds[0].security;
+    expect(v.safeParse(ControlMessage, reality).success).toBe(false);
+    const hy2 = structuredClone(fixture("desired-state-tls.json")) as any;
+    hy2.state.inbounds[1].security = reality.state.inbounds[0].security;
+    expect(v.safeParse(ControlMessage, hy2).success).toBe(false);
+  });
+
+  it("入站引用 acme 证书时必须提供 acmeCertificate", () => {
+    const msg = structuredClone(fixture("desired-state-acme.json")) as any;
+    delete msg.state.acmeCertificate;
+    expect(v.safeParse(ControlMessage, msg).success).toBe(false);
+  });
+
+  it("CSR 请求的域名必须是小写的完整域名", () => {
+    const msg = structuredClone(fixture("csr-request.json")) as any;
+    msg.hostnames = ["Upper.example.com"];
+    expect(v.safeParse(ControlMessage, msg).success).toBe(false);
+    msg.hostnames = ["localhost"];
+    expect(v.safeParse(ControlMessage, msg).success).toBe(false);
+  });
+
+  it("旧版 Agent 的 hello 不带证书", () => {
+    expect(v.safeParse(AgentMessage, fixture("hello.json")).success).toBe(true);
   });
 
   it("签名内容为 nodeId|timestamp|path", () => {

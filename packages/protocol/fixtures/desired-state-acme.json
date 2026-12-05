@@ -1,0 +1,89 @@
+{
+  "type": "desired_state",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T80",
+  "revision": 8,
+  "state": {
+    "xrayVersion": "v26.11.9",
+    "routing": {
+      "blockPrivate": true,
+      "blockBittorrent": true
+    },
+    "inbounds": [
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T81",
+        "protocol": "vless",
+        "port": 443,
+        "transport": {
+          "type": "raw"
+        },
+        "security": {
+          "type": "reality",
+          "target": "www.example.com:443",
+          "serverNames": ["www.example.com"],
+          "privateKey": "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
+          "shortIds": ["6ba85179e30d4fc2"]
+        },
+        "flow": "xtls-rprx-vision"
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T82",
+        "protocol": "hysteria2",
+        "port": 443,
+        "transport": {
+          "type": "hysteria"
+        },
+        "security": {
+          "type": "tls",
+          "certificate": {
+            "source": "acme"
+          }
+        },
+        "flow": ""
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T83",
+        "protocol": "vless",
+        "port": 8443,
+        "transport": {
+          "type": "xhttp",
+          "path": "/a1b2c3"
+        },
+        "security": {
+          "type": "tls",
+          "certificate": {
+            "source": "acme"
+          }
+        },
+        "flow": ""
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T84",
+        "protocol": "vless",
+        "port": 2053,
+        "transport": {
+          "type": "ws",
+          "path": "/ws"
+        },
+        "security": {
+          "type": "tls",
+          "certificate": {
+            "source": "acme"
+          }
+        },
+        "flow": ""
+      }
+    ],
+    "users": [
+      {
+        "id": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+        "credential": "c1b2d3e4-0000-4000-8000-000000000001",
+        "expiresAt": null,
+        "periodStart": 1796054400000,
+        "flushThreshold": null
+      }
+    ],
+    "acmeCertificate": {
+      "pem": "-----BEGIN CERTIFICATE-----\nMIIBjjCCATOgAwIBAgIUURcJD655Zenowbn2HihQT03mK1owCgYIKoZIzj0EAwIw\nGjEYMBYGA1UEAwwPQWlyTm9kZSBUZXN0IENBMB4XDTI2MTIwNTA1NTgxNVoXDTQ2\nMDIwMzA1NTgxNVowHzEdMBsGA1UEAwwUazN4OXAybTcuZXhhbXBsZS5jb20wWTAT\nBgcqhkjOPQIBBggqhkjOPQMBBwNCAAS2saLgYCPLIHl0IM6VAt8vWLA6CGafIX32\n5jP5Ef0ZfoNivcS3P9wJrMpVNkaA7bm7ZASx0tOryUbxvWM1CADFo1IwUDA5BgNV\nHREEMjAwghRrM3g5cDJtNy5leGFtcGxlLmNvbYIYazN4OXAybTctY2RuLmV4YW1w\nbGUuY29tMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0kAMEYCIQC9\n0mHfs10plMc0bERA/06MI9MEonEiJDfubYR37IMtCwIhAISvjFFlZ7txXNB/Hna3\nNcEsVLUzsE1PP+ZdRsnolEJW\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIBaTCCAQ6gAwIBAgIUdoeg2kWmEhAYFG5bgtK5m7kEmycwCgYIKoZIzj0EAwIw\nGjEYMBYGA1UEAwwPQWlyTm9kZSBUZXN0IENBMB4XDTI2MTIwNTA1NTgxNVoXDTQ2\nMTEzMDA1NTgxNVowGjEYMBYGA1UEAwwPQWlyTm9kZSBUZXN0IENBMFkwEwYHKoZI\nzj0CAQYIKoZIzj0DAQcDQgAEEZX2vLChXuoxZEBx6YmnAczWUO97t1Bx81KhZgWU\n96pxWSrVxYvcddxKM9GPcfxdu22weFhlkCteLtmpVKPcG6MyMDAwHQYDVR0OBBYE\nFDHWix++AO+QYFylKTbiTDuMpHHYMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0E\nAwIDSQAwRgIhAMzjZJnE9I+2TxvnMIxYKeRDxwTOedbd9yKIiacIWUUOAiEA0XPf\nNJIJqHYxLKguxk859Xkk8w7xuo0iZ90QL01zrQU=\n-----END CERTIFICATE-----\n"
+    }
+  }
+}

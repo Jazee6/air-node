@@ -1,0 +1,15 @@
+{
+  "type": "hello",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T85",
+  "protocolVersion": 1,
+  "agentVersion": "v0.2.0",
+  "xrayVersion": "v26.11.9",
+  "revision": 7,
+  "os": "debian 12",
+  "arch": "amd64",
+  "hostname": "tokyo-1",
+  "selfSignedCertificate": {
+    "pem": "-----BEGIN CERTIFICATE-----\nMIIBdTCCARqgAwIBAgIUBuzcCE5b8HI/h1NZUMT9+lNrn0wwCgYIKoZIzj0EAwIw\nEjEQMA4GA1UEAwwHYWlybm9kZTAeFw0yNjEyMDUwNTMyMzRaFw0zNjEyMDIwNTMy\nMzRaMBIxEDAOBgNVBAMMB2Fpcm5vZGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC\nAARPuEiALru1cc8qOjkPByrfPEg2nv0lYTpusUje2vf00Sx1Ga3iBnaMd1beQv9j\nvxjxnYPKkcuWBHpzJYMye4Ybo04wTDAdBgNVHQ4EFgQUz4X05AFw03Oeg2HqZoeh\n+29n7+UwDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgg9haXJub2RlLmludmFs\naWQwCgYIKoZIzj0EAwIDSQAwRgIhALNsrt/7sYj77QOQJfZv4qtdG7Yorl1SiTct\nKykt9OWRAiEAxAa1/YBlP3qfr4+aubhTsfDZiYTz95XfXs8SeGE5WGo=\n-----END CERTIFICATE-----\n",
+    "serverName": "airnode.invalid"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "type": "csr_request",
+  "id": "01JCSRREQ0000000000000000A",
+  "hostnames": ["k3x9p2m7.example.com", "k3x9p2m7-cdn.example.com"]
+}
