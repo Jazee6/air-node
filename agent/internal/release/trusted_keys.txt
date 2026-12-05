@@ -1,3 +1,4 @@
 # AirNode Agent 发布公钥：每行一个 base64 编码的 Ed25519 公钥，# 开头为注释。
 # 用 `go run ./cmd/airnode-release keygen` 生成；可同时保留新旧两个公钥以轮换。
 # 为空时 helper 拒绝一切自升级。
+gobcd/sgwxH1Y1Q2LA46/aPD3C0QFTrwEGMq/qBsxlM=
