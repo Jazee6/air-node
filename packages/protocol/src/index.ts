@@ -163,6 +163,37 @@ export const NodeTuning = v.object({
 });
 export type NodeTuning = v.InferOutput<typeof NodeTuning>;
 
+const Bytes = v.pipe(v.number(), v.integer(), v.minValue(0));
+const Timestamp = v.pipe(v.number(), v.integer());
+
+/** 计费方向（ADR-0007）：只算出站、入站与出站合计、取两者中较大的一个 */
+export const NODE_TRAFFIC_DIRECTIONS = ["out", "both", "max"] as const;
+
+/** 管理员对本周期节点流量的校准：Agent 对同一个 id 只应用一次，周期不符时忽略 */
+export const NodeTrafficCalibration = v.object({
+  id: Id,
+  periodStart: Timestamp,
+  /** 校准时刻的节点流量（字节） */
+  bytes: Bytes,
+});
+export type NodeTrafficCalibration = v.InferOutput<typeof NodeTrafficCalibration>;
+
+/**
+ * 节点流量上限（ADR-0007）：Agent 在本地按节点的重置周期与计费方向累计公网出口网卡的流量，
+ * 达到上限时停止 Xray，断连时同样执行。
+ */
+export const NodeTraffic = v.object({
+  /** 节点流量上限（字节），null 表示不限（只统计） */
+  capBytes: v.nullable(Bytes),
+  direction: v.picklist(NODE_TRAFFIC_DIRECTIONS),
+  /** 节点当前重置周期的起点（毫秒时间戳），也是周期标识 */
+  periodStart: Timestamp,
+  /** 下一次重置的时刻；不重置时为 null。Agent 断连时也按此在本地清零 */
+  periodEnd: v.nullable(Timestamp),
+  calibration: v.optional(NodeTrafficCalibration),
+});
+export type NodeTraffic = v.InferOutput<typeof NodeTraffic>;
+
 export const DesiredState = v.pipe(
   v.object({
     xrayVersion: v.pipe(v.string(), v.regex(/^v\d+\.\d+\.\d+$/)),
@@ -173,6 +204,8 @@ export const DesiredState = v.pipe(
     acmeCertificate: v.optional(AcmeCertificate),
     /** 节点调优；M4 及之前的控制面不下发，Agent 视为全部关闭 */
     tuning: v.optional(NodeTuning),
+    /** 节点流量；M5 及之前的控制面不下发，Agent 不统计也不执行上限 */
+    nodeTraffic: v.optional(NodeTraffic),
   }),
   v.check(
     (s) =>
@@ -305,6 +338,27 @@ export const HelperStatus = v.object({
 });
 export type HelperStatus = v.InferOutput<typeof HelperStatus>;
 
+/** Agent 统计的节点流量（ADR-0007） */
+export const NodeTrafficReport = v.object({
+  /** 节点流量账本的纪元：账本新建时随机生成；totalRx/totalTx 只在同一纪元内单调递增 */
+  epoch: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
+  /** 账本当前所在的周期 */
+  periodStart: Timestamp,
+  /** 本周期网卡入站、出站字节数 */
+  rx: Bytes,
+  tx: Bytes,
+  /** 校准偏移：节点流量 = max(0, offset + 按计费方向折算的 rx/tx) */
+  offset: v.pipe(v.number(), v.integer()),
+  /** 本纪元内网卡入站、出站的累计字节数（跨周期，用于按天统计） */
+  totalRx: Bytes,
+  totalTx: Bytes,
+  /** 统计的网卡 */
+  interface: v.pipe(v.string(), v.maxLength(64)),
+  /** Agent 是否因节点超限停止了 Xray */
+  overCap: v.boolean(),
+});
+export type NodeTrafficReport = v.InferOutput<typeof NodeTrafficReport>;
+
 /** A→C：每 60 秒一次的节点状态；DO 只保留最新一份 */
 export const StatusMessage = v.object({
   type: v.literal("status"),
@@ -324,10 +378,12 @@ export const StatusMessage = v.object({
   onlineIps: v.optional(v.record(Id, v.pipe(v.number(), v.integer(), v.minValue(0)))),
   /** helper 最近一次执行的结果；helper 从未运行或 M4 及之前的 Agent 不上报 */
   helper: v.optional(HelperStatus),
+  /** 节点流量；控制面未下发 nodeTraffic、无法识别公网网卡或 M5 及之前的 Agent 不上报 */
+  nodeTraffic: v.optional(NodeTrafficReport),
+  /** 无法统计节点流量的原因（此时不执行节点流量上限） */
+  nodeTrafficError: v.optional(v.pipe(v.string(), v.maxLength(1024))),
 });
 export type StatusMessage = v.InferOutput<typeof StatusMessage>;
-
-const Bytes = v.pipe(v.number(), v.integer(), v.minValue(0));
 
 /** (用户, 周期) 在当前账本纪元下的累计流量 */
 export const UsageEntry = v.object({

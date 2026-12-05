@@ -31,6 +31,9 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "desired-state-tuning.json": ControlMessage,
   "status-helper.json": AgentMessage,
   "enroll-response.json": EnrollResponse,
+  "desired-state-node-traffic.json": ControlMessage,
+  "status-node-traffic.json": AgentMessage,
+  "status-node-traffic-error.json": AgentMessage,
 };
 
 describe("golden fixtures", () => {

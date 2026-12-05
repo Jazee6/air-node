@@ -1,0 +1,24 @@
+{
+  "type": "status",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T94",
+  "at": 1764806400000,
+  "cpu": 12.5,
+  "memory": {
+    "total": 2147483648,
+    "used": 536870912
+  },
+  "load": [0.12, 0.08, 0.05],
+  "net": {
+    "rxBps": 10240,
+    "txBps": 20480
+  },
+  "uptime": 86400,
+  "xray": {
+    "running": true,
+    "version": "v26.11.9"
+  },
+  "onlineIps": {
+    "01JDV7Q4ZB8M6N1K2P3R4S5T71": 2
+  },
+  "nodeTrafficError": "no default route interface found"
+}
