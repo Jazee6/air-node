@@ -278,6 +278,93 @@ describe("validateTemplate", () => {
     expect(validateTemplate("xray", BUILTIN_TEMPLATES.xray)).toBeNull();
   });
 
+  it("内置模板关键结构：私网直连、DNS 防环路、规则集同源直连下载与缓存", () => {
+    const mh = parse(BUILTIN_TEMPLATES.mihomo) as any;
+    expect(mh.profile).toEqual({ "store-selected": true, "store-fake-ip": true });
+    expect(mh.sniffer.enable).toBe(true);
+    expect(mh.dns["respect-rules"]).toBe(true);
+    expect(mh.dns["fake-ip-filter-mode"]).toBe("rule");
+    expect(mh.dns["proxy-server-nameserver"]).toEqual([
+      "https://dns.alidns.com/dns-query",
+      "https://doh.pub/dns-query",
+    ]);
+    expect(mh.dns["direct-nameserver-follow-policy"]).toBe(true);
+    expect(mh.dns.nameserver).toEqual(["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]);
+    expect(mh.dns["nameserver-policy"]["rule-set:private"]).toEqual(["system"]);
+    expect(mh["rule-providers"]["private-ip"]).toMatchObject({
+      behavior: "ipcidr",
+      format: "mrs",
+      proxy: "DIRECT",
+      interval: 86400,
+    });
+    for (const provider of Object.values(mh["rule-providers"]) as any[]) {
+      expect(provider.url).toMatch(/^https:\/\/fastly\.jsdelivr\.net\/gh\/MetaCubeX\/meta-rules-dat@meta\//);
+      expect(provider.proxy).toBe("DIRECT");
+      expect(provider.interval).toBe(86400);
+    }
+    expect(mh.rules).toEqual([
+      "RULE-SET,private,DIRECT",
+      "RULE-SET,private-ip,DIRECT,no-resolve",
+      "RULE-SET,cn,DIRECT",
+      "RULE-SET,geolocation-!cn,PROXY",
+      "RULE-SET,cn-ip,DIRECT",
+      "MATCH,PROXY",
+    ]);
+
+    const sb = JSON.parse(BUILTIN_TEMPLATES["sing-box"]);
+    expect(sb.dns.servers).toContainEqual({ type: "local", tag: "system" });
+    expect(sb.dns.rules).toEqual([
+      { rule_set: ["geosite-private"], server: "system" },
+      { rule_set: ["geosite-cn"], server: "local" },
+    ]);
+    expect(sb.outbounds.find((o: any) => o.tag === "auto")).toMatchObject({
+      type: "urltest",
+      url: "https://www.gstatic.com/generate_204",
+      interval: "5m",
+      tolerance: 50,
+    });
+    expect(sb.http_clients).toEqual([{ tag: "direct" }]);
+    expect(sb.route.default_http_client).toBe("direct");
+    expect(sb.route.rules).toEqual([
+      { action: "sniff" },
+      { type: "logical", mode: "or", rules: [{ protocol: "dns" }, { port: 53 }], action: "hijack-dns" },
+      { ip_is_private: true, outbound: "direct" },
+      { rule_set: ["geosite-private", "geosite-cn"], outbound: "direct" },
+      { rule_set: ["geosite-geolocation-!cn"], outbound: "proxy" },
+      { rule_set: ["geoip-cn"], outbound: "direct" },
+    ]);
+    for (const rs of sb.route.rule_set) {
+      expect(rs.url).toMatch(/^https:\/\/fastly\.jsdelivr\.net\/gh\/MetaCubeX\/meta-rules-dat@sing\//);
+      expect(rs.update_interval).toBe("1d");
+    }
+    expect(sb.experimental).toEqual({ cache_file: { enabled: true } });
+
+    const xr = JSON.parse(BUILTIN_TEMPLATES.xray);
+    expect(xr.dns.disableFallbackIfMatch).toBe(true);
+    expect(xr.dns.servers).toEqual([
+      "https://1.1.1.1/dns-query",
+      "https://8.8.8.8/dns-query",
+      {
+        address: "https+local://dns.alidns.com/dns-query",
+        domains: ["geosite:cn"],
+        expectIPs: ["geoip:cn"],
+        skipFallback: true,
+      },
+      {
+        address: "localhost",
+        domains: ["geosite:private"],
+        skipFallback: true,
+      },
+    ]);
+    expect(xr.outbounds).toEqual([{ tag: "direct", protocol: "freedom" }]);
+    expect(xr.routing.rules).toEqual([
+      { ip: ["geoip:private"], outboundTag: "direct" },
+      { domain: ["geosite:private", "geosite:cn"], outboundTag: "direct" },
+      { domain: ["geosite:geolocation-!cn"], outboundTag: "proxy" },
+      { ip: ["geoip:cn"], outboundTag: "direct" },
+    ]);
+  });
+
   it("拒绝非法模板", () => {
     expect(validateTemplate("mihomo", "a: [")).toBe("invalid_yaml");
     expect(validateTemplate("mihomo", "- a")).toBe("invalid_yaml");
