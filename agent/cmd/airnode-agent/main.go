@@ -20,6 +20,7 @@ import (
 	"github.com/Jazee6/air-node/agent/internal/agent"
 	"github.com/Jazee6/air-node/agent/internal/enroll"
 	"github.com/Jazee6/air-node/agent/internal/identity"
+	"github.com/Jazee6/air-node/agent/internal/ledger"
 	"github.com/Jazee6/air-node/agent/internal/version"
 	"github.com/Jazee6/air-node/agent/internal/xray"
 )
@@ -126,7 +127,13 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		Log:        log,
 	}
 	defer mgr.Stop()
-	a := &agent.Agent{ID: id, StateDir: *stateDir, Xray: mgr, Log: log}
+	book, err := ledger.Open(filepath.Join(*stateDir, "ledger.db"))
+	if err != nil {
+		return fmt.Errorf("open usage ledger: %w", err)
+	}
+	defer book.Close()
+	log.Info("usage ledger opened", "epoch", book.Epoch())
+	a := &agent.Agent{ID: id, StateDir: *stateDir, Xray: mgr, Log: log, Ledger: book, Traffic: mgr, Online: mgr}
 	return a.Run(ctx)
 }
 

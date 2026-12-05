@@ -69,6 +69,8 @@ func (cp *fakeControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// 关闭 send 即断开连接，用于测试重连
+		_ = ws.Close(websocket.StatusGoingAway, "bye")
 	}()
 	for {
 		_, data, err := ws.Read(ctx)
@@ -146,7 +148,7 @@ func TestAgentSyncsWithControlPlane(t *testing.T) {
 
 	// 连续的 patch 直接应用
 	cp.send <- protocol.Patch{Type: "patch", ID: "p1", BaseRevision: 1, Revision: 2, Ops: []protocol.PatchOp{
-		{Op: "upsert_user", User: &protocol.User{ID: "u1", Credential: "c1"}},
+		{Op: "upsert_user", User: &protocol.User{ID: "u1", Credential: "c1", PeriodStart: 1000}},
 	}}
 	ack = next(t, cp.recv, "ack")
 	if ack["revision"].(float64) != 2 {

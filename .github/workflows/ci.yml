@@ -74,7 +74,7 @@ jobs:
         working-directory: agent
         env:
           XRAY_BIN: ${{ runner.temp }}/bin/xray/xray
-        run: go test ./internal/xray -run 'TestAPIAgainstRealXray|TestRenderedConfigPassesXrayTest' -v
+        run: go test ./internal/xray -run 'TestAPIAgainstRealXray|TestRenderedConfigPassesXrayTest|TestUserTrafficAgainstRealXray' -v
       - name: Render subscription samples
         run: bun packages/domain/scripts/render-samples.ts "$RUNNER_TEMP/subs"
       - name: Check subscriptions

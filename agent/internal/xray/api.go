@@ -50,11 +50,12 @@ func DialAPI(addr string) (*API, error) {
 
 func (a *API) Close() error { return a.conn.Close() }
 
+// invoke 调用完整方法名，例如 /xray.app.proxyman.command.HandlerService/AlterInbound
 func (a *API) invoke(ctx context.Context, method string, req []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
 	defer cancel()
 	var resp []byte
-	if err := a.conn.Invoke(ctx, handlerService+method, req, &resp); err != nil {
+	if err := a.conn.Invoke(ctx, method, req, &resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -63,7 +64,7 @@ func (a *API) invoke(ctx context.Context, method string, req []byte) ([]byte, er
 // AddVlessUser 向入站 tag 添加一个 VLESS 用户（level 0）。
 func (a *API) AddVlessUser(ctx context.Context, tag, email, id, flow string) error {
 	op := typedMessage(typeAddUser, addUserOperation(user(email, typedMessage(typeVless, vlessAccount(id, flow)))))
-	if _, err := a.invoke(ctx, "AlterInbound", alterInboundRequest(tag, op)); err != nil {
+	if _, err := a.invoke(ctx, handlerService+"AlterInbound", alterInboundRequest(tag, op)); err != nil {
 		return fmt.Errorf("add user %s to %s: %w", email, tag, err)
 	}
 	return nil
@@ -72,7 +73,7 @@ func (a *API) AddVlessUser(ctx context.Context, tag, email, id, flow string) err
 // RemoveUser 从入站 tag 删除用户。已建立的连接不会被断开（docs/verification.md §2）。
 func (a *API) RemoveUser(ctx context.Context, tag, email string) error {
 	op := typedMessage(typeRemoveUser, removeUserOperation(email))
-	if _, err := a.invoke(ctx, "AlterInbound", alterInboundRequest(tag, op)); err != nil {
+	if _, err := a.invoke(ctx, handlerService+"AlterInbound", alterInboundRequest(tag, op)); err != nil {
 		return fmt.Errorf("remove user %s from %s: %w", email, tag, err)
 	}
 	return nil
@@ -80,7 +81,7 @@ func (a *API) RemoveUser(ctx context.Context, tag, email string) error {
 
 // InboundUserEmails 返回入站 tag 上的全部用户 email（GetInboundUsers）。
 func (a *API) InboundUserEmails(ctx context.Context, tag string) ([]string, error) {
-	resp, err := a.invoke(ctx, "GetInboundUsers", getInboundUserRequest(tag, ""))
+	resp, err := a.invoke(ctx, handlerService+"GetInboundUsers", getInboundUserRequest(tag, ""))
 	if err != nil {
 		return nil, err
 	}

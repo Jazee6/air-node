@@ -20,6 +20,9 @@ var privateCIDRs = []string{
 // UserEmail 是用户在 Xray 中的标识，按用户统计流量时用到。
 func UserEmail(userID string) string { return userID }
 
+// UserIDFromEmail 是 UserEmail 的逆运算。
+func UserIDFromEmail(email string) string { return email }
+
 type obj = map[string]any
 
 // Render 把期望状态渲染为完整的 Xray 配置（Agent 完全接管 Xray 配置）。

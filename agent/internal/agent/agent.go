@@ -20,9 +20,11 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Jazee6/air-node/agent/internal/identity"
+	"github.com/Jazee6/air-node/agent/internal/ledger"
 	"github.com/Jazee6/air-node/agent/internal/metrics"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 	"github.com/Jazee6/air-node/agent/internal/version"
+	"github.com/Jazee6/air-node/agent/internal/xray"
 )
 
 const (
@@ -53,6 +55,13 @@ type Agent struct {
 	Metrics  *metrics.Sampler
 	// HTTPClient 用于建立 WebSocket 连接，默认为 http.DefaultClient
 	HTTPClient *http.Client
+	// Ledger 与 Traffic 用于流量记账（ADR-0005）；任一为 nil 时不记账
+	Ledger  *ledger.Ledger
+	Traffic TrafficSource
+	// UsageInterval 是读取流量的间隔，默认 10 秒
+	UsageInterval time.Duration
+	// Online 提供每个用户的在线 IP 数，随状态上报；为 nil 时不上报
+	Online OnlineSource
 
 	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
 	RetryInterval time.Duration
@@ -65,6 +74,8 @@ type Agent struct {
 	work chan any
 	// current 是当前的连接，断连时为 nil
 	current atomic.Pointer[conn]
+	// usageEvents 把连接事件与落库回执转交给记账循环
+	usageEvents chan usageEvent
 }
 
 // applied 是本地已应用的期望状态；断连或重启后仍据此运行 Xray（ADR-0004）
@@ -114,7 +125,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.loadApplied()
 	a.work = make(chan any, 64)
+	a.usageEvents = make(chan usageEvent, 64)
 	go a.worker(ctx)
+	go a.usageLoop(ctx)
 
 	backoff := minBackoff
 	for {
@@ -203,6 +216,8 @@ func (a *Agent) session(parent context.Context) error {
 	if err := c.send(ctx, a.hello()); err != nil {
 		return err
 	}
+	// hello 之后补报未确认的落库
+	a.notifyUsage(ctx, usageEvent{connected: true})
 
 	var lastRecv atomic.Int64
 	lastRecv.Store(time.Now().UnixNano())
@@ -238,7 +253,7 @@ func (a *Agent) session(parent context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				if err := c.send(ctx, a.status()); err != nil {
+				if err := c.send(ctx, a.status(ctx)); err != nil {
 					cancel(err)
 					return
 				}
@@ -264,6 +279,14 @@ func (a *Agent) session(parent context.Context) error {
 			a.Log.Error("decode message", "err", err)
 			continue
 		}
+		switch m := msg.(type) {
+		case *protocol.UsageFlushAck:
+			a.notifyUsage(ctx, usageEvent{ack: m})
+			continue
+		case *protocol.RequestLiveUsage:
+			a.notifyUsage(ctx, usageEvent{live: m})
+			continue
+		}
 		// 应用可能很慢（例如首次下载 Xray），不能阻塞读循环，否则心跳超时会断开连接
 		select {
 		case a.work <- msg:
@@ -274,12 +297,29 @@ func (a *Agent) session(parent context.Context) error {
 
 // send 经当前连接发送；未连接时丢弃（重连后的 hello 会带上已应用的 revision）
 func (a *Agent) send(ctx context.Context, v any) {
+	a.trySend(ctx, v)
+}
+
+// trySend 经当前连接发送，报告是否成功
+func (a *Agent) trySend(ctx context.Context, v any) bool {
 	c := a.current.Load()
 	if c == nil {
-		return
+		return false
 	}
 	if err := c.send(ctx, v); err != nil {
 		a.Log.Warn("send failed", "err", err)
+		return false
+	}
+	return true
+}
+
+func (a *Agent) notifyUsage(ctx context.Context, ev usageEvent) {
+	if a.Ledger == nil || a.Traffic == nil {
+		return
+	}
+	select {
+	case a.usageEvents <- ev:
+	case <-ctx.Done():
 	}
 }
 
@@ -379,22 +419,43 @@ func (a *Agent) worker(ctx context.Context) {
 
 func (a *Agent) hello() protocol.Hello {
 	hostname, _ := os.Hostname()
+	revision := a.revision()
+	if a.needsFullSync() {
+		// 旧版本保存的已应用状态缺少周期字段：报告 revision 0，请求全量同步
+		revision = 0
+	}
 	return protocol.Hello{
 		Type:            "hello",
 		ID:              newID(),
 		ProtocolVersion: protocol.Version,
 		AgentVersion:    version.Version,
 		XrayVersion:     a.Xray.Version(),
-		Revision:        a.revision(),
+		Revision:        revision,
 		OS:              OSName(),
 		Arch:            runtime.GOARCH,
 		Hostname:        hostname,
 	}
 }
 
-func (a *Agent) status() protocol.Status {
+// needsFullSync 报告已应用的状态是否来自不认识 periodStart 的旧版 Agent（M2 及之前）：
+// 这样的状态里所有用户的周期都为 0，无法记账。
+func (a *Agent) needsFullSync() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.applied.State == nil {
+		return false
+	}
+	for _, u := range a.applied.State.Users {
+		if u.PeriodStart == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Agent) status(ctx context.Context) protocol.Status {
 	snap := a.Metrics.Sample(time.Now())
-	return protocol.Status{
+	st := protocol.Status{
 		Type:   "status",
 		ID:     newID(),
 		At:     time.Now().UnixMilli(),
@@ -405,6 +466,27 @@ func (a *Agent) status() protocol.Status {
 		Uptime: snap.Uptime,
 		Xray:   protocol.XrayStatus{Running: a.Xray.Running(), Version: a.Xray.Version()},
 	}
+	if a.Online != nil {
+		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ips, err := a.Online.OnlineIPs(qctx)
+		cancel()
+		if err != nil {
+			a.Log.Warn("query online ips", "err", err)
+		}
+		// 只上报期望状态中的用户：控制面按用户 ID 校验，一个异常的 key 会让整条状态被丢弃
+		users := a.appliedUsers()
+		for email, n := range ips {
+			id := xray.UserIDFromEmail(email)
+			if _, ok := users[id]; !ok {
+				continue
+			}
+			if st.OnlineIPs == nil {
+				st.OnlineIPs = map[string]int{}
+			}
+			st.OnlineIPs[id] += n
+		}
+	}
+	return st
 }
 
 func (a *Agent) applyRevision(ctx context.Context, revision int64, state protocol.DesiredState) protocol.Ack {

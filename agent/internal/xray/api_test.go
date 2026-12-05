@@ -129,4 +129,9 @@ func TestAPIAgainstRealXray(t *testing.T) {
 	if !slices.Equal(emails, []string{"01JDV7Q4ZB8M6N1K2P3R4S5T72"}) {
 		t.Fatalf("users after remove = %v", emails)
 	}
+
+	// StatsService：手工编码的 QueryStats 能被真实 Xray 接受（还没有流量时结果为空）
+	if _, err := api.QueryUserTraffic(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 }

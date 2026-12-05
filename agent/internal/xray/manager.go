@@ -32,6 +32,8 @@ type Manager struct {
 
 	// API 用于热增删用户；为 nil 时连接 APIListen
 	API UserAPI
+	// Stats 用于读取按用户统计的流量；为 nil 时连接 APIListen
+	Stats StatsAPI
 
 	mu      sync.Mutex
 	version string
@@ -147,6 +149,44 @@ func (m *Manager) api() (UserAPI, error) {
 		m.API = a
 	}
 	return m.API, nil
+}
+
+// UserTraffic 读取并清零自上次读取以来各用户的流量；Xray 未运行时返回空。
+func (m *Manager) UserTraffic(ctx context.Context) (map[string]Traffic, error) {
+	stats, err := m.statsAPI()
+	if stats == nil || err != nil {
+		return nil, err
+	}
+	return stats.QueryUserTraffic(ctx, true)
+}
+
+// OnlineIPs 返回各用户（按 email）的在线 IP 数；Xray 未运行时返回空。
+func (m *Manager) OnlineIPs(ctx context.Context) (map[string]int, error) {
+	stats, err := m.statsAPI()
+	if stats == nil || err != nil {
+		return nil, err
+	}
+	return stats.QueryOnlineIPs(ctx)
+}
+
+// statsAPI 返回统计接口；Xray 未运行时返回 nil。
+// 只在检查进程状态时短暂持有锁，不会被进行中的 Apply（例如下载 Xray）阻塞。
+func (m *Manager) statsAPI() (StatsAPI, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.aliveLocked() {
+		return nil, nil
+	}
+	if m.Stats == nil {
+		if a, ok := m.API.(*API); ok {
+			m.Stats = a
+		} else if a, err := DialAPI(APIListen); err == nil {
+			m.Stats = a
+		} else {
+			return nil, err
+		}
+	}
+	return m.Stats, nil
 }
 
 // alterUsersLocked 按用户 ID 对比当前与目标用户，在每个入站上先删后加（凭据变化也是先删后加）
