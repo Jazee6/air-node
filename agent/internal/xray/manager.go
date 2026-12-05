@@ -41,10 +41,13 @@ type Manager struct {
 	// Stats 用于读取按用户统计的流量；为 nil 时连接 APIListen
 	Stats StatsAPI
 
-	mu      sync.Mutex
-	version string
-	bin     string
-	config  []byte
+	mu sync.Mutex
+	// failedVersion 是切换失败的目标版本：目标不变时不再重试，继续用当前版本运行
+	failedVersion string
+	failedErr     error
+	version       string
+	bin           string
+	config        []byte
 	// base 是去掉用户后的配置：与新状态的 base 相同说明只有用户变化，可以热更新
 	base   []byte
 	users  []protocol.User
@@ -93,9 +96,76 @@ func (m *Manager) Running() bool {
 	}
 }
 
-// Apply 让 Xray 达到期望状态。配置与版本都未变化且进程在运行时不做任何事；
-// 只有用户变化时经 HandlerService.AlterInbound 热增删，不重启 Xray。
-func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) (err error) {
+// VersionError 表示期望状态中除 Xray 版本外的部分已在当前版本上生效，只有切换到目标版本失败。
+// Transient 为 true 时失败发生在下载或校验阶段（例如网络问题），稍后可以重试；否则目标版本本身无法运行。
+type VersionError struct {
+	Version   string
+	Current   string
+	Transient bool
+	Err       error
+}
+
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("switch xray to %s failed, still running %s: %v", e.Version, e.Current, e.Err)
+}
+
+func (e *VersionError) Unwrap() error { return e.Err }
+
+// fetchError 是下载或校验 Xray 失败：现有进程不受影响，可以稍后重试
+type fetchError struct{ err error }
+
+func (e *fetchError) Error() string { return e.err.Error() }
+func (e *fetchError) Unwrap() error { return e.err }
+
+// Apply 让 Xray 达到期望状态。切换到目标版本失败时，回到当前版本（Agent 刚启动时为上次成功运行的版本）
+// 应用其余部分并返回 *VersionError：
+//   - 下载或校验失败（Transient）：不影响现有连接，之后的 Apply 会再次尝试；
+//   - -test 或启动失败：同一个目标版本在本次运行期间不再重试，以免每次重试都中断现有连接。
+func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) error {
+	m.mu.Lock()
+	current, failed, failedErr := m.version, m.failedVersion, m.failedErr
+	m.mu.Unlock()
+	if current == "" {
+		// 刚启动：目标版本无法运行时，回到上次成功运行的版本，而不是让节点没有 Xray
+		current = m.Installer.LastGood()
+	}
+	if current == "" || state.XrayVersion == current {
+		return m.apply(ctx, state)
+	}
+	fallback := state
+	fallback.XrayVersion = current
+	if state.XrayVersion == failed {
+		if err := m.apply(ctx, fallback); err != nil {
+			return err
+		}
+		return &VersionError{Version: state.XrayVersion, Current: current, Err: failedErr}
+	}
+	err := m.apply(ctx, state)
+	if err == nil {
+		m.mu.Lock()
+		m.failedVersion, m.failedErr = "", nil
+		m.mu.Unlock()
+		// 保留上一个版本以便回滚，清理更早的版本
+		m.Installer.Prune(state.XrayVersion, current)
+		return nil
+	}
+	if ferr := m.apply(ctx, fallback); ferr != nil {
+		// 当前版本也无法应用：问题在配置本身，而不是版本
+		return err
+	}
+	var fetch *fetchError
+	transient := errors.As(err, &fetch)
+	m.Log.Error("xray version switch failed, keep running current version",
+		"target", state.XrayVersion, "current", current, "transient", transient, "err", err)
+	if !transient {
+		m.mu.Lock()
+		m.failedVersion, m.failedErr = state.XrayVersion, err
+		m.mu.Unlock()
+	}
+	return &VersionError{Version: state.XrayVersion, Current: current, Transient: transient, Err: err}
+}
+
+func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err error) {
 	opts := m.Options
 	if state.AcmeCertificate != nil {
 		if m.Certs == nil {
@@ -125,7 +195,7 @@ func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) (err e
 	}
 	bin, err := m.Installer.Ensure(ctx, state.XrayVersion)
 	if err != nil {
-		return err
+		return &fetchError{err}
 	}
 
 	m.mu.Lock()
@@ -167,6 +237,9 @@ func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) (err e
 		return err
 	}
 	m.bin, m.config, m.base, m.users, m.version = bin, cfg, base, state.Users, state.XrayVersion
+	if err := m.Installer.MarkGood(state.XrayVersion); err != nil {
+		m.Log.Warn("record xray version", "err", err)
+	}
 	m.Log.Info("xray applied", "version", state.XrayVersion, "inbounds", len(state.Inbounds))
 	return nil
 }

@@ -12,10 +12,15 @@ AIRNODE_USER="airnode"
 STATE_DIR="/var/lib/airnode"
 BIN="/usr/local/bin/airnode-agent"
 UNIT="/etc/systemd/system/airnode-agent.service"
+HELPER_SERVICE="/etc/systemd/system/airnode-helper.service"
+HELPER_PATH="/etc/systemd/system/airnode-helper.path"
+HELPER_TIMER="/etc/systemd/system/airnode-helper.timer"
+HELPER_DIR="/var/lib/airnode-helper"
 
 TOKEN=""
 BINARY_URL=""
 ACTION="install"
+TUNE=1
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -26,7 +31,8 @@ Usage: install.sh [--token TOKEN] [--binary-url URL] [--uninstall]
 
   --token TOKEN       enrollment token shown in the AirNode admin UI
   --binary-url URL    download airnode-agent from URL instead of GitHub Releases
-  --no-tune           reserved: skip node tuning
+  --no-tune           do not apply node tuning (network, swap and limits, time sync, firewall);
+                      only takes effect on first enrollment, change it later in the admin UI
   --uninstall         stop the agent and remove all AirNode files from this node
 EOF
 }
@@ -35,7 +41,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --token) TOKEN="${2:-}"; shift 2 ;;
     --binary-url) BINARY_URL="${2:-}"; shift 2 ;;
-    --no-tune) shift ;;
+    --no-tune) TUNE=0; shift ;;
     --uninstall) ACTION="uninstall"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -48,10 +54,16 @@ command -v systemctl >/dev/null 2>&1 || die "systemd is required"
 uninstall() {
   log "Stopping airnode-agent"
   systemctl disable --now airnode-agent.service >/dev/null 2>&1 || true
-  rm -f "$UNIT"
+  systemctl disable --now airnode-helper.timer airnode-helper.path airnode-helper.service >/dev/null 2>&1 || true
+  # 先还原节点调优、防火墙规则与端口跳跃转发，再删除二进制
+  if [ -x "$BIN" ]; then
+    log "Reverting node tuning and firewall rules"
+    "$BIN" helper --revert-all --state-dir "$STATE_DIR" || log "Some changes could not be reverted, see the messages above"
+  fi
+  rm -f "$UNIT" "$HELPER_SERVICE" "$HELPER_PATH" "$HELPER_TIMER"
   systemctl daemon-reload
-  rm -f "$BIN"
-  rm -rf "$STATE_DIR"
+  rm -f "$BIN" "$BIN.old"
+  rm -rf "$STATE_DIR" "$HELPER_DIR"
   if id "$AIRNODE_USER" >/dev/null 2>&1; then
     userdel "$AIRNODE_USER" >/dev/null 2>&1 || true
   fi
@@ -78,15 +90,33 @@ detect_arch() {
   esac
 }
 
-ensure_deps() {
-  if command -v curl >/dev/null 2>&1 && [ -d /etc/ssl/certs ]; then return; fi
-  log "Installing curl and CA certificates"
+pkg_install() {
   if [ "$PKG" = "apt" ]; then
     DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q "$@"
   else
-    if command -v dnf >/dev/null 2>&1; then dnf install -y -q curl ca-certificates; else yum install -y -q curl ca-certificates; fi
+    yum install -y -q "$@"
   fi
+}
+
+has_unit() { systemctl list-unit-files "$1" >/dev/null 2>&1 && systemctl list-unit-files "$1" | grep -q "^$1"; }
+
+ensure_deps() {
+  local pkgs=()
+  command -v curl >/dev/null 2>&1 && [ -d /etc/ssl/certs ] || pkgs+=(curl ca-certificates)
+  # Hysteria2 端口跳跃的 UDP 转发与原生 nftables 防火墙联动都需要 nft
+  command -v nft >/dev/null 2>&1 || pkgs+=(nftables)
+  if [ "$TUNE" = 1 ] && [ -n "$TOKEN" ] && ! has_unit chronyd.service && ! has_unit chrony.service &&
+    ! has_unit systemd-timesyncd.service; then
+    # 时间同步：没有任何 NTP 服务时安装一个（Debian 精简镜像可能没有 systemd-timesyncd）
+    if [ "$PKG" = "apt" ]; then pkgs+=(systemd-timesyncd); else pkgs+=(chrony); fi
+  fi
+  [ ${#pkgs[@]} -eq 0 ] && return
+  log "Installing ${pkgs[*]}"
+  pkg_install "${pkgs[@]}" || log "Could not install ${pkgs[*]}; continuing"
+  if [[ " ${pkgs[*]} " == *" chrony "* ]]; then systemctl enable --now chronyd >/dev/null 2>&1 || true; fi
 }
 
 ensure_user() {
@@ -97,6 +127,9 @@ ensure_user() {
     useradd --system --home-dir "$STATE_DIR" --no-create-home --shell "$nologin" "$AIRNODE_USER"
   fi
   install -d -o "$AIRNODE_USER" -g "$AIRNODE_USER" -m 0750 "$STATE_DIR"
+  # Agent 在这里写入 helper 的期望状态；helper 自己的目录归 root 所有，airnode 只能读取（ADR-0006）
+  install -d -o "$AIRNODE_USER" -g "$AIRNODE_USER" -m 0755 "$STATE_DIR/helper"
+  install -d -o root -g root -m 0755 "$HELPER_DIR"
 }
 
 install_binary() {
@@ -119,7 +152,58 @@ enroll() {
   fi
   log "Enrolling this node"
   # 以 airnode 身份运行，私钥文件归 airnode 所有且权限为 0600
-  runuser -u "$AIRNODE_USER" -- "$BIN" enroll --server "$SERVER" --token "$TOKEN" --state-dir "$STATE_DIR" --os "$OS_NAME"
+  local tune=()
+  [ "$TUNE" = 1 ] && tune=(--tune)
+  runuser -u "$AIRNODE_USER" -- "$BIN" enroll --server "$SERVER" --token "$TOKEN" --state-dir "$STATE_DIR" --os "$OS_NAME" "${tune[@]}"
+}
+
+install_helper_units() {
+  log "Installing helper units"
+  # root oneshot：desired.json 或 upgrade.json 变化时由 .path 单元触发；开机时也执行一次，恢复不会持久化的 nftables 规则
+  cat >"$HELPER_SERVICE" <<EOF
+[Unit]
+Description=AirNode helper (node tuning, firewall and port hopping)
+Documentation=$SERVER
+After=network-online.target nftables.service firewalld.service ufw.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$BIN helper --state-dir $STATE_DIR
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat >"$HELPER_PATH" <<EOF
+[Unit]
+Description=Watch the AirNode helper desired state and upgrade requests
+
+[Path]
+PathChanged=$STATE_DIR/helper/desired.json
+PathChanged=$STATE_DIR/helper/upgrade.json
+Unit=airnode-helper.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  # 定期重新执行（各项动作都是幂等的）：管理员重新加载防火墙规则后，AirNode 的规则与端口跳跃转发会被清空
+  cat >"$HELPER_TIMER" <<EOF
+[Unit]
+Description=Periodically re-apply the AirNode helper
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=airnode-helper.service
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable airnode-helper.service >/dev/null 2>&1
+  systemctl enable --now airnode-helper.path airnode-helper.timer >/dev/null 2>&1
 }
 
 install_unit() {
@@ -166,5 +250,6 @@ ensure_deps
 ensure_user
 install_binary
 enroll
+install_helper_units
 install_unit
 log "Done. Check the node in the AirNode admin UI; logs: journalctl -u airnode-agent -f"

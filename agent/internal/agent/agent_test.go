@@ -27,6 +27,8 @@ type fakeXray struct {
 	mu      sync.Mutex
 	applied []protocol.DesiredState
 	fail    bool
+	// err 在记录之后返回（例如 *xray.VersionError：其余部分已生效）
+	err error
 }
 
 func (f *fakeXray) Apply(_ context.Context, s protocol.DesiredState) error {
@@ -36,7 +38,7 @@ func (f *fakeXray) Apply(_ context.Context, s protocol.DesiredState) error {
 		return errors.New("boom")
 	}
 	f.applied = append(f.applied, s)
-	return nil
+	return f.err
 }
 func (f *fakeXray) Version() *string { v := "v26.11.9"; return &v }
 func (f *fakeXray) Running() bool    { return true }

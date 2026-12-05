@@ -21,7 +21,7 @@ func TestRun(t *testing.T) {
 		{"version", []string{"version"}, 0, "airnode-agent", ""},
 		{"agent without identity", []string{"agent", "--state-dir", "/nonexistent-airnode"}, 1, "", "not enrolled"},
 		{"enroll requires flags", []string{"enroll"}, 1, "", "--server and --token are required"},
-		{"helper not implemented", []string{"helper"}, 1, "", "not implemented"},
+		{"helper requires root", []string{"helper"}, 1, "", "must run as root"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

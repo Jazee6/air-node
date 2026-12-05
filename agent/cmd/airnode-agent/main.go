@@ -16,12 +16,15 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/Jazee6/air-node/agent/internal/agent"
 	"github.com/Jazee6/air-node/agent/internal/enroll"
+	"github.com/Jazee6/air-node/agent/internal/helper"
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/ledger"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
+	"github.com/Jazee6/air-node/agent/internal/release"
 	"github.com/Jazee6/air-node/agent/internal/tlscert"
 	"github.com/Jazee6/air-node/agent/internal/version"
 	"github.com/Jazee6/air-node/agent/internal/xray"
@@ -35,8 +38,6 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-var errNotImplemented = errors.New("not implemented yet")
-
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		usage(stderr)
@@ -49,7 +50,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "enroll":
 		err = runEnroll(ctx, args[1:], stdout, stderr)
 	case "helper":
-		err = runHelper(ctx, args[1:])
+		err = runHelper(ctx, args[1:], stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, version.String())
 		return 0
@@ -77,7 +78,7 @@ func usage(w io.Writer) {
 Commands:
   enroll    enroll this node with a one-time enrollment token
   agent     run the node agent (unprivileged, long-running)
-  helper    apply privileged node changes (root, oneshot)
+  helper    apply node tuning, firewall and port hopping (root, oneshot)
   version   print version
 `)
 }
@@ -89,6 +90,7 @@ func runEnroll(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	token := fs.String("token", "", "one-time enrollment token")
 	stateDir := fs.String("state-dir", defaultStateDir, "state directory")
 	osName := fs.String("os", "", "OS name reported to the control plane (default: /etc/os-release)")
+	tune := fs.Bool("tune", false, "apply node tuning after enrollment (set by the install script unless --no-tune)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -98,7 +100,7 @@ func runEnroll(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if *osName == "" {
 		*osName = agent.OSName()
 	}
-	id, err := enroll.Run(ctx, enroll.Options{Server: *server, Token: *token, StateDir: *stateDir, OS: *osName})
+	id, err := enroll.Run(ctx, enroll.Options{Server: *server, Token: *token, StateDir: *stateDir, OS: *osName, Tuning: *tune})
 	if err != nil {
 		return err
 	}
@@ -147,9 +149,62 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		ID: id, StateDir: *stateDir, Xray: mgr, Log: log, Ledger: book, Traffic: mgr, Online: mgr,
 		SelfSigned: &protocol.SelfSignedCertificate{PEM: cert.PEM, ServerName: cert.ServerName},
 		CSR:        certs,
+
+		HelperDesired: filepath.Join(*stateDir, helper.DesiredDir, helper.DesiredFile),
+		HelperUpgrade: filepath.Join(*stateDir, helper.DesiredDir, helper.UpgradeFile),
+		HelperStatus:  filepath.Join(helper.StatusDir, helper.StatusFile),
 	}
 	return a.Run(ctx)
 }
 
-// runHelper 在 M5 中实现：校验 desired.json 并执行预定义动作。
-func runHelper(_ context.Context, _ []string) error { return errNotImplemented }
+// runHelper 是 root oneshot（ADR-0006）：由 airnode-helper.path 在 desired.json 变化时触发，开机时也执行一次
+// （nftables 规则与端口跳跃转发不会持久化）。--revert-all 在卸载时还原所有改动。
+func runHelper(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("helper", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", defaultStateDir, "agent state directory (desired.json is read from <state-dir>/helper)")
+	revertAll := fs.Bool("revert-all", false, "revert all changes made by the helper (used by uninstall)")
+	upgradeTo := fs.String("upgrade", "", "upgrade this binary to the given release now (manual run; normally requested from the admin UI)")
+	releaseBase := fs.String("release-base", release.DefaultBase, "base URL of agent releases (https; <base>/<version>/manifest.json)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("must run as root (it is started by airnode-helper.service)")
+	}
+	if !filepath.IsAbs(*stateDir) {
+		return errors.New("--state-dir must be an absolute path")
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if bin, err = filepath.EvalSymlinks(bin); err != nil {
+		return err
+	}
+	h := &helper.Helper{
+		Root:        "/",
+		DesiredPath: filepath.Join(*stateDir, helper.DesiredDir, helper.DesiredFile),
+		UpgradePath: filepath.Join(*stateDir, helper.DesiredDir, helper.UpgradeFile),
+		Upgrader: &helper.Upgrader{
+			Binary:         bin,
+			CurrentVersion: version.Version,
+			ReleaseBase:    *releaseBase,
+			HealthDelay:    15 * time.Second,
+		},
+		Run: helper.ExecRunner{},
+		Log: slog.New(slog.NewTextHandler(stderr, nil)),
+	}
+	if *revertAll {
+		return h.RevertAll(ctx)
+	}
+	if *upgradeTo != "" {
+		res := h.Upgrader.Install(ctx, h.Run, *upgradeTo)
+		if res.State != protocol.UpgradeSucceeded {
+			return fmt.Errorf("upgrade %s: %s", res.State, res.Message)
+		}
+		fmt.Fprintln(stderr, "upgraded to", *upgradeTo)
+		return nil
+	}
+	return h.Apply(ctx)
+}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/Jazee6/air-node/agent/internal/helper"
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/ledger"
 	"github.com/Jazee6/air-node/agent/internal/metrics"
@@ -71,9 +72,17 @@ type Agent struct {
 	SelfSigned *protocol.SelfSignedCertificate
 	// CSR 响应控制面的 csr_request；为 nil 时忽略该请求
 	CSR CSRGenerator
+	// HelperDesired 是写给 helper 的期望状态文件（ADR-0006）；为空时不写
+	HelperDesired string
+	// HelperStatus 是 helper 写回的执行结果，随 status 上报；为空时不上报
+	HelperStatus string
+	// HelperUpgrade 是写给 helper 的升级请求（upgrade_agent）；为空时忽略升级请求
+	HelperUpgrade string
 
 	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
 	RetryInterval time.Duration
+	// VersionRetryInterval 是下载 Xray 目标版本失败（例如网络问题）后的重试间隔，默认 10 分钟
+	VersionRetryInterval time.Duration
 	// Now 返回当前时刻，便于测试；默认 time.Now
 	Now func() time.Time
 
@@ -125,6 +134,9 @@ func (a *Agent) saveApplied(st applied) error {
 func (a *Agent) Run(ctx context.Context) error {
 	if a.Metrics == nil {
 		a.Metrics = &metrics.Sampler{}
+	}
+	if a.VersionRetryInterval == 0 {
+		a.VersionRetryInterval = 10 * time.Minute
 	}
 	if a.RetryInterval == 0 {
 		a.RetryInterval = 30 * time.Second
@@ -299,6 +311,9 @@ func (a *Agent) session(parent context.Context) error {
 			// 不进入 worker 队列：应用期望状态可能很慢，控制面只等待有限的时间
 			a.replyCSR(ctx, m)
 			continue
+		case *protocol.UpgradeAgent:
+			a.requestUpgrade(m)
+			continue
 		}
 		// 应用可能很慢（例如首次下载 Xray），不能阻塞读循环，否则心跳超时会断开连接
 		select {
@@ -365,6 +380,7 @@ func (a *Agent) worker(ctx context.Context) {
 		if err := a.Xray.Apply(ctx, Effective(*local.State, a.Now())); err != nil {
 			a.Log.Error("apply local state", "err", err)
 		}
+		a.syncHelper(*local.State)
 		armExpiry()
 	}
 
@@ -417,15 +433,15 @@ func (a *Agent) worker(ctx context.Context) {
 			next = &pending{m.Revision, state}
 		}
 
-		ack := a.applyRevision(ctx, next.revision, next.state)
+		ack, retryAfter := a.applyRevision(ctx, next.revision, next.state)
 		armExpiry()
 		a.send(ctx, ack)
 		timer.Stop()
 		retry = nil
-		if !ack.OK && ctx.Err() == nil {
-			// 失败后定时重试，直到成功或收到更新的期望状态
+		if retryAfter > 0 && ctx.Err() == nil {
+			// 定时重试，直到成功或收到更新的期望状态
 			retry = next
-			timer.Reset(a.RetryInterval)
+			timer.Reset(retryAfter)
 		}
 	}
 }
@@ -494,6 +510,13 @@ func (a *Agent) status(ctx context.Context) protocol.Status {
 		Uptime: snap.Uptime,
 		Xray:   protocol.XrayStatus{Running: a.Xray.Running(), Version: a.Xray.Version()},
 	}
+	if a.HelperStatus != "" {
+		if hs, err := helper.ReadStatus(a.HelperStatus); err == nil {
+			st.Helper = hs
+		} else if !errors.Is(err, os.ErrNotExist) {
+			a.Log.Warn("read helper status", "err", err)
+		}
+	}
 	if a.Online != nil {
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		ips, err := a.Online.OnlineIPs(qctx)
@@ -517,21 +540,38 @@ func (a *Agent) status(ctx context.Context) protocol.Status {
 	return st
 }
 
-func (a *Agent) applyRevision(ctx context.Context, revision int64, state protocol.DesiredState) protocol.Ack {
+// applyRevision 应用期望状态，返回 ack 与重试间隔（0 表示不重试）：未能应用时按 RetryInterval 重试；
+// 只有 Xray 目标版本下载失败时按 VersionRetryInterval 重试；目标版本无法运行时不重试（见 xray.Manager.Apply）。
+func (a *Agent) applyRevision(ctx context.Context, revision int64, state protocol.DesiredState) (protocol.Ack, time.Duration) {
 	current := a.revision()
-	if err := a.Xray.Apply(ctx, Effective(state, a.Now())); err != nil {
+	err := a.Xray.Apply(ctx, Effective(state, a.Now()))
+	var versionErr *xray.VersionError
+	if errors.As(err, &versionErr) {
+		// 其余部分已在当前版本上生效：照常记为已应用，只报告版本切换失败
+		err = nil
+	}
+	if err != nil {
 		a.Log.Error("apply desired state", "revision", revision, "err", err)
-		return failedAck(current, "xray", err)
+		return failedAck(current, "xray", err), a.RetryInterval
 	}
 	st := applied{Revision: revision, State: &state}
 	if err := a.saveApplied(st); err != nil {
-		return failedAck(current, "state", err)
+		return failedAck(current, "state", err), a.RetryInterval
 	}
 	a.mu.Lock()
 	a.applied = st
 	a.mu.Unlock()
+	a.syncHelper(state)
+	if versionErr != nil {
+		a.Log.Warn("applied desired state except xray version", "revision", revision, "err", versionErr)
+		var retry time.Duration
+		if versionErr.Transient {
+			retry = a.VersionRetryInterval
+		}
+		return failedAck(revision, "xray_version", versionErr), retry
+	}
 	a.Log.Info("applied desired state", "revision", revision)
-	return protocol.Ack{Type: "ack", ID: newID(), Revision: revision, OK: true, Errors: []protocol.AckError{}}
+	return protocol.Ack{Type: "ack", ID: newID(), Revision: revision, OK: true, Errors: []protocol.AckError{}}, 0
 }
 
 func failedAck(revision int64, item string, err error) protocol.Ack {

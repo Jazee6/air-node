@@ -1,0 +1,197 @@
+// Package helper 实现 root oneshot 助手（ADR-0006）：读取 Agent 写下的声明式期望状态文件，
+// 把它当作不可信输入严格校验，然后执行预定义动作（节点调优、防火墙联动、端口跳跃转发）。
+// 助手不提供任何执行任意命令的通道：所有命令的参数都由校验过的整数与常量拼成。
+package helper
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"syscall"
+
+	"github.com/Jazee6/air-node/agent/internal/protocol"
+)
+
+const (
+	// SpecVersion 是 desired.json 的格式版本
+	SpecVersion = 1
+
+	// DesiredDir 是 Agent 写入 desired.json 的目录（位于 Agent 的状态目录下，归 airnode 所有）
+	DesiredDir  = "helper"
+	DesiredFile = "desired.json"
+	// StatusDir 是 helper 自己的目录：root 所有，airnode 只能读取 status.json
+	StatusDir  = "/var/lib/airnode-helper"
+	StatusFile = "status.json"
+
+	maxDesiredSize = 64 << 10
+	maxPorts       = 256
+	maxHops        = 16
+)
+
+// Desired 是 Agent 写给 helper 的期望状态。
+type Desired struct {
+	Version int             `json:"version"`
+	Tuning  protocol.Tuning `json:"tuning"`
+	// TCPPorts 与 UDPPorts 是当前入站监听的端口（升序、不重复）
+	TCPPorts []int `json:"tcpPorts"`
+	UDPPorts []int `json:"udpPorts"`
+	// Hops 是 Hysteria2 的端口跳跃：UDP Start–End 转发到 Port
+	Hops []protocol.HopRule `json:"hops"`
+}
+
+// FromState 由期望状态计算 helper 的期望状态：端口来自入站，端口跳跃来自 Hysteria2 入站。
+func FromState(state protocol.DesiredState) Desired {
+	d := Desired{Version: SpecVersion, TCPPorts: []int{}, UDPPorts: []int{}, Hops: []protocol.HopRule{}}
+	if state.Tuning != nil {
+		d.Tuning = *state.Tuning
+	}
+	for _, in := range state.Inbounds {
+		if in.Protocol == protocol.ProtocolHysteria2 {
+			d.UDPPorts = append(d.UDPPorts, in.Port)
+			if r := in.Transport.HopPorts; r != nil {
+				d.Hops = append(d.Hops, protocol.HopRule{Start: r.Start, End: r.End, Port: in.Port})
+			}
+			continue
+		}
+		d.TCPPorts = append(d.TCPPorts, in.Port)
+	}
+	d.TCPPorts = sortedUnique(d.TCPPorts)
+	d.UDPPorts = sortedUnique(d.UDPPorts)
+	slices.SortFunc(d.Hops, func(a, b protocol.HopRule) int { return a.Start - b.Start })
+	return d
+}
+
+func sortedUnique(ports []int) []int {
+	out := slices.Clone(ports)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func validPort(p int) bool { return p >= 1 && p <= 65535 }
+
+// Validate 严格校验期望状态；任何不符合都整体拒绝。
+func (d *Desired) Validate() error {
+	if d.Version != SpecVersion {
+		return fmt.Errorf("unsupported version %d", d.Version)
+	}
+	if d.Tuning.Generation < 0 || d.Tuning.Generation > 1<<53 {
+		return fmt.Errorf("invalid generation %d", d.Tuning.Generation)
+	}
+	for name, ports := range map[string][]int{"tcpPorts": d.TCPPorts, "udpPorts": d.UDPPorts} {
+		if len(ports) > maxPorts {
+			return fmt.Errorf("%s: too many ports (%d)", name, len(ports))
+		}
+		for i, p := range ports {
+			if !validPort(p) {
+				return fmt.Errorf("%s: invalid port %d", name, p)
+			}
+			if i > 0 && ports[i-1] >= p {
+				return fmt.Errorf("%s: ports must be sorted and unique", name)
+			}
+		}
+	}
+	if len(d.Hops) > maxHops {
+		return fmt.Errorf("hops: too many rules (%d)", len(d.Hops))
+	}
+	for i, h := range d.Hops {
+		if !validPort(h.Start) || !validPort(h.End) || h.Start >= h.End {
+			return fmt.Errorf("hops: invalid range %d-%d", h.Start, h.End)
+		}
+		if !slices.Contains(d.UDPPorts, h.Port) {
+			return fmt.Errorf("hops: target port %d is not a udp inbound", h.Port)
+		}
+		// 范围内不得包含其他 UDP 入站的端口：否则会劫持它们的流量
+		for _, p := range d.UDPPorts {
+			if p != h.Port && p >= h.Start && p <= h.End {
+				return fmt.Errorf("hops: range %d-%d contains udp inbound port %d", h.Start, h.End, p)
+			}
+		}
+		for _, o := range d.Hops[:i] {
+			if h.Start <= o.End && o.Start <= h.End {
+				return fmt.Errorf("hops: ranges %d-%d and %d-%d overlap", o.Start, o.End, h.Start, h.End)
+			}
+		}
+	}
+	return nil
+}
+
+// Encode 返回稳定的 JSON 编码（Agent 据此判断是否需要重写文件）。
+func (d Desired) Encode() []byte {
+	raw, _ := json.MarshalIndent(d, "", "  ")
+	return append(raw, '\n')
+}
+
+// ReadDesired 读取并校验 desired.json，返回内容与其 SHA-256。
+// 文件所在目录归 airnode 所有：不跟随符号链接，只接受普通文件，限制大小。
+func ReadDesired(path string) (*Desired, string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", errors.New("desired.json is not a regular file")
+	}
+	if info.Size() > maxDesiredSize {
+		return nil, "", errors.New("desired.json is too large")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxDesiredSize+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(raw) > maxDesiredSize {
+		return nil, "", errors.New("desired.json is too large")
+	}
+	d, err := ParseDesired(raw)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(raw)
+	return d, hex.EncodeToString(sum[:]), nil
+}
+
+// ParseDesired 解析并校验：拒绝未知字段与尾随内容。
+func ParseDesired(raw []byte) (*Desired, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var d Desired
+	if err := dec.Decode(&d); err != nil {
+		return nil, fmt.Errorf("invalid desired.json: %w", err)
+	}
+	if dec.More() {
+		return nil, errors.New("invalid desired.json: trailing data")
+	}
+	if d.TCPPorts == nil || d.UDPPorts == nil || d.Hops == nil {
+		return nil, errors.New("invalid desired.json: missing fields")
+	}
+	if err := d.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid desired.json: %w", err)
+	}
+	return &d, nil
+}
+
+// ReadStatus 读取 helper 写回的执行结果（Agent 调用）。
+func ReadStatus(path string) (*protocol.HelperStatus, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var st protocol.HelperStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return nil, err
+	}
+	if st.Hops == nil {
+		st.Hops = []protocol.HopRule{}
+	}
+	return &st, nil
+}

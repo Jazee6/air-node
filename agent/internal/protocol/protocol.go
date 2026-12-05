@@ -63,6 +63,14 @@ type Transport struct {
 	Type string `json:"type"`
 	// Path 是 xhttp / ws 的 HTTP 路径
 	Path string `json:"path,omitempty"`
+	// HopPorts 是 hysteria 的 UDP 端口跳跃范围，由 helper 转发到入站端口
+	HopPorts *PortRange `json:"hopPorts,omitempty"`
+}
+
+// PortRange 是闭区间端口范围。
+type PortRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 type CertificateRef struct {
@@ -113,6 +121,17 @@ type DesiredState struct {
 	Users       []User        `json:"users"`
 	// AcmeCertificate 在有入站引用 acme 证书时提供
 	AcmeCertificate *AcmeCertificate `json:"acmeCertificate,omitempty"`
+	// Tuning 是节点调优；旧版控制面不下发，视为全部关闭
+	Tuning *Tuning `json:"tuning,omitempty"`
+}
+
+// Tuning 是节点调优的四项开关（ADR-0006）；Generation 在“重新应用”时递增。
+type Tuning struct {
+	Network    bool  `json:"network"`
+	Resources  bool  `json:"resources"`
+	TimeSync   bool  `json:"timeSync"`
+	Firewall   bool  `json:"firewall"`
+	Generation int64 `json:"generation"`
 }
 
 // AcmeCertificate 是控制面签发的证书链（PEM，叶子证书在前）。
@@ -202,6 +221,80 @@ type Status struct {
 	Xray   XrayStatus `json:"xray"`
 	// OnlineIPs 是每个用户的在线 IP 数（只含有在线 IP 的用户）
 	OnlineIPs map[string]int `json:"onlineIps,omitempty"`
+	// Helper 是 helper 最近一次执行的结果；helper 从未运行时为 nil
+	Helper *HelperStatus `json:"helper,omitempty"`
+}
+
+// helper 每一项的执行结果
+const (
+	ItemOn          = "on"
+	ItemOff         = "off"
+	ItemUnsupported = "unsupported"
+	ItemFailed      = "failed"
+)
+
+// 防火墙后端
+const (
+	FirewallUFW       = "ufw"
+	FirewallFirewalld = "firewalld"
+	FirewallNftables  = "nftables"
+	FirewallIptables  = "iptables"
+	FirewallNone      = "none"
+)
+
+type HelperItem struct {
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+}
+
+type HelperItems struct {
+	Network   HelperItem `json:"network"`
+	Resources HelperItem `json:"resources"`
+	TimeSync  HelperItem `json:"timeSync"`
+	Firewall  HelperItem `json:"firewall"`
+}
+
+// HopRule 是一条已生效的端口跳跃转发：UDP Start–End → Port。
+type HopRule struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+	Port  int `json:"port"`
+}
+
+// HelperStatus 是 helper（root）写回的执行结果，Agent 原样随 status 上报。
+type HelperStatus struct {
+	At              int64       `json:"at"`
+	Generation      int64       `json:"generation"`
+	Items           HelperItems `json:"items"`
+	FirewallBackend string      `json:"firewallBackend"`
+	Hops            []HopRule   `json:"hops"`
+	HopError        string      `json:"hopError,omitempty"`
+	// Upgrade 是最近一次 Agent 自升级的结果
+	Upgrade *AgentUpgrade `json:"upgrade,omitempty"`
+}
+
+// Agent 自升级的结果
+const (
+	UpgradeSucceeded   = "succeeded"
+	UpgradeFailed      = "failed"
+	UpgradeUnsupported = "unsupported"
+)
+
+// AgentUpgrade 是 helper 处理一次升级请求的结果。
+type AgentUpgrade struct {
+	// ID 是触发升级的 upgrade_agent 消息的 id
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+	At      int64  `json:"at"`
+}
+
+// UpgradeAgent（C→A）请 Agent 升级到 Version：Agent 写入 helper 的升级请求，由 helper 验签后替换二进制。
+type UpgradeAgent struct {
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	Version string `json:"version"`
 }
 
 // UsageEntry 是 (用户, 周期) 在当前账本纪元下的累计流量。
@@ -273,6 +366,8 @@ type EnrollRequest struct {
 	Hostname  string `json:"hostname"`
 	OS        string `json:"os"`
 	Arch      string `json:"arch"`
+	// Tuning 表示安装时是否执行节点调优（安装脚本的 --no-tune 为 false）
+	Tuning *bool `json:"tuning,omitempty"`
 }
 
 type EnrollResponse struct {
@@ -314,6 +409,12 @@ func DecodeControl(data []byte) (any, error) {
 		return &m, nil
 	case "csr_request":
 		var m CsrRequest
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return &m, nil
+	case "upgrade_agent":
+		var m UpgradeAgent
 		if err := json.Unmarshal(data, &m); err != nil {
 			return nil, err
 		}

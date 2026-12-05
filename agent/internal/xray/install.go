@@ -100,6 +100,52 @@ func (in *Installer) Ensure(ctx context.Context, version string) (string, error)
 	return bin, nil
 }
 
+const lastGoodFile = "last-good"
+
+// LastGood 返回上次成功启动的版本；没有记录或该版本已不存在时为空。
+func (in *Installer) LastGood() string {
+	raw, err := os.ReadFile(filepath.Join(in.Dir, lastGoodFile))
+	if err != nil {
+		return ""
+	}
+	v := strings.TrimSpace(string(raw))
+	if _, err := parseVersion(v); err != nil {
+		return ""
+	}
+	if _, err := os.Stat(in.Binary(v)); err != nil {
+		return ""
+	}
+	return v
+}
+
+// MarkGood 记录成功启动的版本：Agent 重启后目标版本无法运行时据此回退。
+func (in *Installer) MarkGood(version string) error {
+	if in.LastGood() == version {
+		return nil
+	}
+	if err := os.MkdirAll(in.Dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(in.Dir, lastGoodFile), []byte(version+"\n"), 0o644)
+}
+
+// Prune 删除 keep 以外的已安装版本。
+func (in *Installer) Prune(keep ...string) {
+	entries, err := os.ReadDir(in.Dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || contains(keep, e.Name()) {
+			continue
+		}
+		if _, err := parseVersion(e.Name()); err != nil {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(in.Dir, e.Name()))
+	}
+}
+
 func (in *Installer) fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()

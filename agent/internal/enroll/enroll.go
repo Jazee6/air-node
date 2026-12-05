@@ -22,7 +22,9 @@ type Options struct {
 	Token    string
 	StateDir string
 	OS       string
-	Client   *http.Client
+	// Tuning 表示安装时是否执行节点调优，作为该节点调优开关的初始值上报
+	Tuning bool
+	Client *http.Client
 }
 
 // Run 生成新的 Ed25519 密钥对，登记后写入 identity.json。
@@ -42,6 +44,7 @@ func Run(ctx context.Context, opts Options) (*identity.Identity, error) {
 		Hostname:  hostname,
 		OS:        opts.OS,
 		Arch:      runtime.GOARCH,
+		Tuning:    &opts.Tuning,
 	})
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
