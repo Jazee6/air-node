@@ -8,7 +8,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { adminRewrite } from "./lib/admin-path.ts";
 import { ApiError, authStateQuery } from "./lib/api.ts";
 import { loadInstanceLocale } from "./lib/i18n.ts";
-import { setupRefresh } from "./lib/refresh.ts";
 import { getLocale } from "./paraglide/runtime.js";
 import { routeTree } from "./routeTree.gen.ts";
 
@@ -24,7 +23,7 @@ function onApiError(error: unknown) {
 }
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false } },
+  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   queryCache: new QueryCache({ onError: onApiError }),
   mutationCache: new MutationCache({ onError: onApiError }),
 });
@@ -36,8 +35,6 @@ const router = createRouter({
   defaultPreloadStaleTime: 0,
   rewrite: adminRewrite,
 });
-
-setupRefresh(queryClient);
 
 declare module "@tanstack/react-router" {
   interface Register {

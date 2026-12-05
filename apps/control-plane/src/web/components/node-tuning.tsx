@@ -13,7 +13,6 @@ import { toast } from "@/components/ui/toast";
 import { api, unwrap } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type { NodeDetail } from "@/lib/nodes";
-import { pollEvery } from "@/lib/refresh";
 import { m } from "@/paraglide/messages.js";
 import { TUNING_ITEMS } from "../../shared/tuning.ts";
 
@@ -130,7 +129,7 @@ const nodeEventsQuery = (id: string) =>
   queryOptions({
     queryKey: ["admin", "nodes", id, "events"],
     queryFn: () => unwrap(api.admin.nodes[":id"].events.$get({ param: { id } })),
-    refetchInterval: pollEvery(15_000, 60_000),
+    refetchInterval: 60_000,
   });
 
 type NodeEvent = { id: string; type: string; createdAt: string };

@@ -4,12 +4,11 @@ import { formatBytes } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
 import type { InboundKind } from "../../shared/inbounds.ts";
 import { api, unwrap } from "./api.ts";
-import { pollEvery } from "./refresh.ts";
 
 export const nodesQuery = queryOptions({
   queryKey: ["admin", "nodes"],
   queryFn: () => unwrap(api.admin.nodes.$get()),
-  refetchInterval: pollEvery(5_000, 15_000),
+  refetchInterval: 15_000,
 });
 
 export const nodeTrafficDailyQuery = (id: string) =>
@@ -23,7 +22,7 @@ export const nodeQuery = (id: string) =>
   queryOptions({
     queryKey: ["admin", "nodes", id],
     queryFn: () => unwrap(api.admin.nodes[":id"].$get({ param: { id } })),
-    refetchInterval: pollEvery(5_000, 10_000),
+    refetchInterval: 10_000,
   });
 
 export const routingPolicyQuery = queryOptions({
