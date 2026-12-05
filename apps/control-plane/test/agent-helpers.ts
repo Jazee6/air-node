@@ -68,7 +68,7 @@ export function inbox(ws: WebSocket) {
   };
 }
 
-export const hello = (revision: number) =>
+export const hello = (revision: number, extra: Record<string, unknown> = {}) =>
   JSON.stringify({
     type: "hello",
     id: crypto.randomUUID(),
@@ -79,10 +79,16 @@ export const hello = (revision: number) =>
     os: "debian 12",
     arch: "amd64",
     hostname: "vps-1",
+    ...extra,
   });
 
 /** 创建节点、接入并建立 WebSocket，返回已收到首个全量期望状态的连接 */
-export async function connectedNode(cookie: string, name = "Node", ip = "203.0.113.10") {
+export async function connectedNode(
+  cookie: string,
+  name = "Node",
+  ip = "203.0.113.10",
+  helloExtra: Record<string, unknown> = {},
+) {
   const res = (await (await call("/api/admin/nodes", { method: "POST", cookie, body: { name } })).json()) as any;
   const agent = await new TestAgent().init();
   agent.nodeId = res.id;
@@ -91,7 +97,7 @@ export async function connectedNode(cookie: string, name = "Node", ip = "203.0.1
   const ws = conn.webSocket!;
   ws.accept();
   const box = inbox(ws);
-  ws.send(hello(0));
+  ws.send(hello(0, helloExtra));
   const first = await box.next();
   return { agent, ws, box, first };
 }

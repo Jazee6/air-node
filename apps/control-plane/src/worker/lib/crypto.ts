@@ -58,6 +58,23 @@ export async function generateX25519KeyPair(): Promise<{ privateKey: string; pub
   return { privateKey: jwk.d.replace(/=+$/, ""), publicKey: toBase64Url(raw) };
 }
 
+/** PEM 证书（第一张）的 DER 字节；格式不对时返回 null */
+export function pemToDer(pem: string): Uint8Array<ArrayBuffer> | null {
+  const match = pem.match(/-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----/);
+  if (!match) return null;
+  try {
+    return Uint8Array.from(atob(match[1]!.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+/** 证书指纹：叶子证书 DER 的 SHA-256（小写 hex），与 Xray pinnedPeerCertSha256、mihomo fingerprint 一致 */
+export async function certificateFingerprint(pem: string): Promise<string | null> {
+  const der = pemToDer(pem);
+  return der ? toHex(await crypto.subtle.digest("SHA-256", der)) : null;
+}
+
 /** 常量时间比较：先各自取 SHA-256，长度恒定，再用 timingSafeEqual 比较 */
 export async function safeEqual(a: string, b: string): Promise<boolean> {
   const [da, db] = await Promise.all([

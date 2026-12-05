@@ -9,9 +9,12 @@ import {
   placeholderProxy,
   userStatus,
 } from "@airnode/domain";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import type { Locale } from "../shared/settings.ts";
 import { getDb, schema } from "./db/index.ts";
+import { isStagingDirectory, readCertificateSettings } from "./certificate-settings.ts";
+import { nodeHostnames } from "./certificates.ts";
+import { leafPem } from "./lib/x509.ts";
 import { readSettings } from "./settings.ts";
 import { usageOf } from "./usage.ts";
 
@@ -35,36 +38,129 @@ export async function userView(d1: D1Database, user: UserRow, now = Date.now()) 
   return { status, usageBytes, expiresAt, period, settings };
 }
 
-/** 用户经节点组可用的全部入站，按节点与入站顺序排列；节点尚无公网 IP 时跳过 */
-export async function userProxies(d1: D1Database, user: UserRow): Promise<SubscriptionProxy[]> {
-  const rows = await getDb(d1)
-    .selectDistinct({
-      inbound: schema.inbound,
-      node: { name: schema.node.name, publicIp: schema.node.publicIp, createdAt: schema.node.createdAt },
-    })
-    .from(schema.userNodeGroup)
-    .innerJoin(schema.nodeGroupMember, eq(schema.nodeGroupMember.groupId, schema.userNodeGroup.groupId))
-    .innerJoin(schema.node, eq(schema.node.id, schema.nodeGroupMember.nodeId))
-    .innerJoin(schema.inbound, eq(schema.inbound.nodeId, schema.node.id))
-    .where(eq(schema.userNodeGroup.userId, user.id))
-    .orderBy(asc(schema.node.createdAt), asc(schema.inbound.sortOrder), asc(schema.inbound.createdAt));
-  return rows
-    .filter((r) => r.node.publicIp)
-    .map(({ inbound, node }) => ({
-      name: `${node.name} ${inbound.name}`,
-      host: node.publicIp!,
-      port: inbound.port,
-      protocol: "vless" as const,
-      credential: user.proxyCredential,
+type InboundRow = typeof schema.inbound.$inferSelect;
+type CertRow = Pick<
+  typeof schema.certificate.$inferSelect,
+  "hostname" | "certPem" | "fingerprintSha256" | "dnsNames" | "acmeDirectory" | "deployedAt"
+>;
+
+export type NodeCertificates = { selfSigned: CertRow | null; acme: CertRow | null };
+
+type TlsEndpoint = { host: string; serverName: string; pin: { sha256: string; pem: string } | null };
+
+/**
+ * TLS 入站在订阅中的地址与证书校验方式（ADR-0002），绝不降级为 insecure：
+ * - 经 CDN：CDN 主机名，由 Cloudflare 边缘证书校验；回源要求节点证书由公共 CA 签发且已生效（staging 证书会被拒绝）。
+ * - 控制面签发的证书已在节点生效：直连主机名；正式环境按公共 CA 校验，staging 环境按叶子证书指纹固定。
+ * - 否则使用自签证书并按指纹固定；节点还没有任何证书时为 null。
+ */
+function tlsEndpoint(
+  inbound: InboundRow,
+  nodeIp: string,
+  certs: NodeCertificates,
+  cdnHost: string | null,
+): TlsEndpoint | null {
+  const acme = certs.acme?.deployedAt ? certs.acme : null;
+  if (inbound.cdn) {
+    if (!acme || !cdnHost || isStagingDirectory(acme.acmeDirectory) || !acme.dnsNames?.includes(cdnHost)) return null;
+    return { host: cdnHost, serverName: cdnHost, pin: null };
+  }
+  if (acme) {
+    const pem = leafPem(acme.certPem);
+    const pin = isStagingDirectory(acme.acmeDirectory) && pem ? { sha256: acme.fingerprintSha256, pem } : null;
+    return { host: acme.hostname, serverName: acme.hostname, pin };
+  }
+  const self = certs.selfSigned;
+  if (!self) return null;
+  return { host: nodeIp, serverName: self.hostname, pin: { sha256: self.fingerprintSha256, pem: self.certPem } };
+}
+
+/** 入站 → 订阅中的代理；无法安全连接时返回 null */
+export function toProxy(
+  inbound: InboundRow,
+  node: { name: string; publicIp: string; cdnHost?: string | null },
+  certs: NodeCertificates,
+  credential: string,
+): SubscriptionProxy | null {
+  const base = { name: `${node.name} ${inbound.name}`, host: node.publicIp, port: inbound.port, credential };
+  if (inbound.security.type === "reality") {
+    return {
+      ...base,
+      protocol: "vless",
       flow: inbound.flow,
+      transport: { type: "raw" },
       security: {
-        type: "reality" as const,
+        type: "reality",
         serverName: inbound.security.serverNames[0] ?? "",
         publicKey: inbound.security.publicKey,
         shortId: inbound.security.shortIds[0] ?? "",
       },
-      requires: ["vless-reality" as const],
-    }));
+    };
+  }
+  const endpoint = tlsEndpoint(inbound, node.publicIp, certs, node.cdnHost ?? null);
+  if (!endpoint) return null;
+  const security = { type: "tls" as const, serverName: endpoint.serverName, pin: endpoint.pin };
+  switch (inbound.transport.type) {
+    case "hysteria":
+      return { ...base, host: endpoint.host, protocol: "hysteria2", security };
+    case "xhttp":
+    case "ws":
+      return {
+        ...base,
+        host: endpoint.host,
+        protocol: "vless",
+        flow: "",
+        transport: { type: inbound.transport.type, path: inbound.transport.path },
+        security,
+      };
+    default:
+      return null;
+  }
+}
+
+/** 用户经节点组可用的全部入站，按节点与入站顺序排列；节点尚无公网 IP 时跳过 */
+export async function userProxies(d1: D1Database, user: UserRow): Promise<SubscriptionProxy[]> {
+  const db = getDb(d1);
+  const [rows, { zone }] = await Promise.all([
+    db
+      .selectDistinct({
+        inbound: schema.inbound,
+        node: {
+          id: schema.node.id,
+          name: schema.node.name,
+          publicIp: schema.node.publicIp,
+          dnsLabel: schema.node.dnsLabel,
+          createdAt: schema.node.createdAt,
+        },
+      })
+      .from(schema.userNodeGroup)
+      .innerJoin(schema.nodeGroupMember, eq(schema.nodeGroupMember.groupId, schema.userNodeGroup.groupId))
+      .innerJoin(schema.node, eq(schema.node.id, schema.nodeGroupMember.nodeId))
+      .innerJoin(schema.inbound, eq(schema.inbound.nodeId, schema.node.id))
+      .where(eq(schema.userNodeGroup.userId, user.id))
+      .orderBy(asc(schema.node.createdAt), asc(schema.inbound.sortOrder), asc(schema.inbound.createdAt)),
+    readCertificateSettings(d1),
+  ]);
+  const nodeIds = [...new Set(rows.map((r) => r.node.id))];
+  const certRows =
+    nodeIds.length === 0
+      ? []
+      : await db.select().from(schema.certificate).where(inArray(schema.certificate.nodeId, nodeIds));
+  const certsOf = (nodeId: string): NodeCertificates => ({
+    selfSigned: certRows.find((c) => c.nodeId === nodeId && c.source === "self-signed") ?? null,
+    acme: certRows.find((c) => c.nodeId === nodeId && c.source === "acme") ?? null,
+  });
+  return rows.flatMap(({ inbound, node }) => {
+    if (!node.publicIp) return [];
+    const cdnHost = zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, zone.name).cdn : null;
+    const proxy = toProxy(
+      inbound,
+      { name: node.name, publicIp: node.publicIp, cdnHost },
+      certsOf(node.id),
+      user.proxyCredential,
+    );
+    return proxy ? [proxy] : [];
+  });
 }
 
 const REASONS: Record<Locale, Record<Exclude<UserStatus, "active"> | "no_nodes", string>> = {

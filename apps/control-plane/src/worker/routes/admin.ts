@@ -10,6 +10,7 @@ import { RP_NAME, consumeChallenge, relyingParty, saveChallenge } from "../auth/
 import { getDb, schema } from "../db/index.ts";
 import { vValidator } from "../lib/validator.ts";
 import { readSettings, writeSettings } from "../settings.ts";
+import { certificateRoutes } from "./certificates.ts";
 import { nodeRoutes } from "./nodes.ts";
 import { templateRoutes } from "./templates.ts";
 import { usageRoutes } from "./usage.ts";
@@ -142,6 +143,7 @@ export const adminRoutes = new Hono<AppEnv>()
     await writeSettings(c.env.DB, settings);
     return c.json(settings);
   })
+  .route("/", certificateRoutes)
   .route("/", nodeRoutes)
   .route("/", userRoutes)
   .route("/", templateRoutes)

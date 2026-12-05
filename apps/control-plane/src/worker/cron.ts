@@ -1,6 +1,7 @@
 import { currentPeriod, startOfDayAt, userStatus } from "@airnode/domain";
 import { lt } from "drizzle-orm";
 import { getDb, schema } from "./db/index.ts";
+import { reconcileCertificates } from "./certificates.ts";
 import { enrolledNodeIds, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
 import { availabilityEvent, type DomainEvent, writeEvents } from "./events.ts";
 import { readSettings } from "./settings.ts";
@@ -20,14 +21,18 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     case CRON_EVERY_5_MIN:
       await checkTransitions(env, controller.scheduledTime);
       return;
-    case CRON_DAILY:
+    case CRON_DAILY: {
+      const nodes = await enrolledNodeIds(env.DB);
       await Promise.all([
         // 兜底收敛：任何遗漏的变化都会在这里下发（DO 只在内容变化时推送）
-        pushDesiredState(env, await enrolledNodeIds(env.DB)),
+        pushDesiredState(env, nodes),
+        // DNS 记录与证书续期（剩余不足 30 天）
+        reconcileCertificates(env, nodes),
         rollupDaily(env.DB, Date.now()),
         pruneHourly(env.DB, Date.now()),
       ]);
       return;
+    }
     default:
       console.warn("unknown cron", controller.cron);
   }

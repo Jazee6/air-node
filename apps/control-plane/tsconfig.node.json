@@ -5,5 +5,5 @@
     "tsBuildInfoFile": "./node_modules/.tmp/node.tsbuildinfo",
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "vitest.config.ts", "drizzle.config.ts"]
+  "include": ["vite.config.ts", "vitest.config.ts", "vitest.upstreams.ts", "drizzle.config.ts"]
 }

@@ -102,7 +102,13 @@ describe("节点接入", () => {
     const created = await call(`/api/admin/nodes/${agent.nodeId}/inbounds`, {
       method: "POST",
       cookie,
-      body: { name: "Reality", port: 443, target: "www.example.com:443", serverNames: ["www.example.com"] },
+      body: {
+        kind: "vless-reality",
+        name: "Reality",
+        port: 443,
+        target: "www.example.com:443",
+        serverNames: ["www.example.com"],
+      },
     });
     expect(created.status).toBe(201);
     const second = await box.next();
@@ -117,13 +123,25 @@ describe("节点接入", () => {
     const conflict = await call(`/api/admin/nodes/${agent.nodeId}/inbounds`, {
       method: "POST",
       cookie,
-      body: { name: "Dup", port: 443, target: "www.example.com:443", serverNames: ["www.example.com"] },
+      body: {
+        kind: "vless-reality",
+        name: "Dup",
+        port: 443,
+        target: "www.example.com:443",
+        serverNames: ["www.example.com"],
+      },
     });
     expect(conflict.status).toBe(409);
     const reserved = await call(`/api/admin/nodes/${agent.nodeId}/inbounds`, {
       method: "POST",
       cookie,
-      body: { name: "Api", port: 10085, target: "www.example.com:443", serverNames: ["www.example.com"] },
+      body: {
+        kind: "vless-reality",
+        name: "Api",
+        port: 10085,
+        target: "www.example.com:443",
+        serverNames: ["www.example.com"],
+      },
     });
     expect(reserved.status).toBe(409);
     expect(await reserved.json()).toEqual({ error: "port_reserved" });

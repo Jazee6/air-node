@@ -1,6 +1,7 @@
 import {
   type AckMessage,
   AgentMessage,
+  type CsrRequestMessage,
   type DesiredState,
   type DesiredStateMessage,
   HEADER_NODE,
@@ -16,12 +17,14 @@ import {
 } from "@airnode/protocol";
 import { ulid } from "@airnode/domain";
 import { DurableObject } from "cloudflare:workers";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
+import { reconcileCertificates } from "./certificates.ts";
 import * as v from "valibot";
-import { LIVE_USAGE_TIMEOUT_MS, ONLINE_GRACE_MS } from "./constants.ts";
+import { CSR_TIMEOUT_MS, LIVE_USAGE_TIMEOUT_MS, ONLINE_GRACE_MS } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
 import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
 import { buildDesiredState, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
+import { certificateFingerprint } from "./lib/crypto.ts";
 import { recordUsageFlush } from "./usage.ts";
 
 /** Worker 验签通过后转发给 DO 时附带的来源 IP */
@@ -44,8 +47,8 @@ export type NodeLiveInfo = {
 /**
  * 每个节点一个的 NodeConnection DO（ADR-0001）。
  * 只使用可休眠 WebSocket API；任何延迟任务都不得使用 setTimeout/setInterval（verification.md §4）。
- * 唯一例外是 liveUsage：计时器只存在于一次进行中的 RPC 内，结束时总会清除，不跨越空闲期。
- * 存储：desired（期望状态与 revision）、appliedRevision、lastAck、status、disconnectedAt——全部覆盖写入。
+ * 唯一例外是 liveUsage 与 requestCsr：计时器只存在于一次进行中的 RPC 内，结束时总会清除，不跨越空闲期。
+ * 存储：desired（期望状态与 revision）、appliedRevision、lastAck、status、deployedCertificate、disconnectedAt——全部覆盖写入。
  */
 export class NodeConnection extends DurableObject<Env> {
   /** 落库串行执行：D1 I/O 期间 DO 仍会处理其他消息，读改写必须排队（不跨越空闲期，不影响休眠） */
@@ -57,6 +60,8 @@ export class NodeConnection extends DurableObject<Env> {
   private syncing: Promise<unknown> = Promise.resolve();
   /** 等待 live_usage 回复的 liveUsage 调用（只在内存中，RPC 进行期间 DO 不会休眠） */
   private liveWaiters = new Map<string, (entries: UsageEntry[]) => void>();
+  /** 等待 csr 回复的 requestCsr 调用（同上，只在一次 RPC 期间存在） */
+  private csrWaiters = new Map<string, (csr: string) => void>();
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.syncing.then(fn);
@@ -117,6 +122,10 @@ export class NodeConnection extends DurableObject<Env> {
           appliedRevision: msg.revision,
           lastAck: { revision: msg.revision, ok: msg.ok, errors: msg.errors, at: Date.now() },
         });
+        if (msg.ok) await this.markCertificateDeployed(nodeId, msg.revision);
+        return;
+      case "csr":
+        this.csrWaiters.get(msg.requestId)?.(msg.csr);
         return;
       case "status": {
         const { type: _t, id: _i, ...status } = msg;
@@ -149,6 +158,7 @@ export class NodeConnection extends DurableObject<Env> {
 
   private async onHello(ws: WebSocket, nodeId: string, msg: HelloMessage) {
     await Promise.all([
+      msg.selfSignedCertificate ? this.saveSelfSigned(nodeId, msg.selfSignedCertificate) : null,
       this.ctx.storage.put("appliedRevision", msg.revision),
       getDb(this.env.DB)
         .update(schema.node)
@@ -166,6 +176,60 @@ export class NodeConnection extends DurableObject<Env> {
       const desired = await this.ensureDesired(nodeId);
       if (msg.revision !== desired.revision) this.send(ws, desired);
     });
+    // 公网 IP 可能已变化、节点可能刚重新接入：同步 DNS 记录并按需签发证书（没有 Zone 时立即返回）
+    this.ctx.waitUntil(reconcileCertificates(this.env, [nodeId]));
+  }
+
+  /**
+   * 节点确认应用了带 acme 证书的期望状态后，记录证书已生效：订阅从此按这张证书生成（ADR-0002）。
+   * 只比较当前期望状态；较早 revision 的 ack 由之后的 ack 补上。
+   */
+  private async markCertificateDeployed(nodeId: string, revision: number) {
+    const desired = await this.ctx.storage.get<Desired>("desired");
+    const pem = desired?.revision === revision ? desired.state.acmeCertificate?.pem : undefined;
+    if (!pem || (await this.ctx.storage.get<string>("deployedCertificate")) === pem) return;
+    await getDb(this.env.DB)
+      .update(schema.certificate)
+      .set({ deployedAt: new Date() })
+      .where(
+        and(
+          eq(schema.certificate.nodeId, nodeId),
+          eq(schema.certificate.source, "acme"),
+          eq(schema.certificate.certPem, pem),
+          isNull(schema.certificate.deployedAt),
+        ),
+      );
+    await this.ctx.storage.put("deployedCertificate", pem);
+  }
+
+  /**
+   * 保存 Agent 上报的自签证书（ADR-0002）；内容未变时不写入。
+   * 订阅按它生成证书固定，所以证书变化（例如节点重装）后用户需要重新拉取订阅。
+   */
+  private async saveSelfSigned(nodeId: string, cert: NonNullable<HelloMessage["selfSignedCertificate"]>) {
+    const fingerprint = await certificateFingerprint(cert.pem);
+    if (!fingerprint) {
+      console.warn("ignore malformed self-signed certificate", nodeId);
+      return;
+    }
+    const db = getDb(this.env.DB);
+    const where = and(eq(schema.certificate.nodeId, nodeId), eq(schema.certificate.source, "self-signed"));
+    const existing = await db
+      .select({ fingerprint: schema.certificate.fingerprintSha256, hostname: schema.certificate.hostname })
+      .from(schema.certificate)
+      .where(where)
+      .get();
+    if (existing?.fingerprint === fingerprint && existing.hostname === cert.serverName) return;
+    const values = {
+      hostname: cert.serverName,
+      certPem: cert.pem,
+      fingerprintSha256: fingerprint,
+      updatedAt: new Date(),
+    };
+    await db
+      .insert(schema.certificate)
+      .values({ id: ulid(), nodeId, source: "self-signed", ...values })
+      .onConflictDoUpdate({ target: [schema.certificate.nodeId, schema.certificate.source], set: values });
   }
 
   /**
@@ -262,6 +326,29 @@ export class NodeConnection extends DurableObject<Env> {
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       this.liveWaiters.delete(msg.id);
+    }
+  }
+
+  /**
+   * 请在线的 Agent 生成新私钥与包含 hostnames 的 CSR（PEM）；离线、超时或旧版 Agent 时返回 null。
+   */
+  async requestCsr(hostnames: string[]): Promise<string | null> {
+    const now = Date.now();
+    const ws = this.ctx.getWebSockets().find((s) => this.isAlive(s, now));
+    if (!ws) return null;
+    const msg: CsrRequestMessage = { type: "csr_request", id: ulid(), hostnames };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<string | null>((resolve) => {
+        timer = setTimeout(() => resolve(null), CSR_TIMEOUT_MS);
+        this.csrWaiters.set(msg.id, resolve);
+        ws.send(JSON.stringify(msg));
+      });
+    } catch {
+      return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.csrWaiters.delete(msg.id);
     }
   }
 

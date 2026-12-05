@@ -18,6 +18,8 @@ export const ONLINE_GRACE_MS = 90 * 1000;
 
 /** 管理员拉取实时增量时等待 Agent 回复的上限 */
 export const LIVE_USAGE_TIMEOUT_MS = 3000;
+/** DO 等待 Agent 生成 CSR 的时长（生成 P-256 私钥只需毫秒级，余量留给网络） */
+export const CSR_TIMEOUT_MS = 15_000;
 
 /** 总览中“即将超额”：已用流量达到配额的这个比例 */
 export const NEAR_QUOTA_RATIO = 0.8;

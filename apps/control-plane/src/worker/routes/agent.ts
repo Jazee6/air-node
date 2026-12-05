@@ -57,7 +57,10 @@ export const agentRoutes = new Hono<AppEnv>()
         arch: body.arch,
       })
       .where(eq(schema.node.id, consumed.nodeId));
-    // 重新接入：断开用旧密钥建立的连接
+    // 重新接入（例如节点重装）：节点上的证书私钥已不存在，删除旧证书；新的 Agent 会上报自签证书，
+    // 控制面随后重新签发
+    await db.delete(schema.certificate).where(eq(schema.certificate.nodeId, consumed.nodeId));
+    // 断开用旧密钥建立的连接
     await nodeConnection(c.env, consumed.nodeId).disconnect();
     return c.json({ nodeId: consumed.nodeId });
   })

@@ -1,6 +1,6 @@
 import { currentPeriod, flushThreshold, isAvailable } from "@airnode/domain";
-import type { DesiredState, DesiredUser } from "@airnode/protocol";
-import { asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import type { CertificateRef, DesiredInbound, DesiredState, DesiredUser } from "@airnode/protocol";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { XRAY_VERSION } from "./constants.ts";
 import { type Db, getDb, schema } from "./db/index.ts";
 import { readRoutingPolicy } from "./routing-policy.ts";
@@ -46,7 +46,7 @@ async function reachableNodeCounts(db: Db, nodeId: string): Promise<Map<string, 
 /** 由 D1 构建某个节点的完整期望状态 */
 export async function buildDesiredState(d1: D1Database, nodeId: string, now = Date.now()): Promise<DesiredState> {
   const db = getDb(d1);
-  const [inbounds, routing, granted, settings, node, counts] = await Promise.all([
+  const [inbounds, routing, granted, settings, node, counts, certs] = await Promise.all([
     db
       .select()
       .from(schema.inbound)
@@ -57,7 +57,13 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
     readSettings(d1),
     db.select({ multiplier: schema.node.trafficMultiplier }).from(schema.node).where(eq(schema.node.id, nodeId)).get(),
     reachableNodeCounts(db, nodeId),
+    db
+      .select({ source: schema.certificate.source, certPem: schema.certificate.certPem })
+      .from(schema.certificate)
+      .where(eq(schema.certificate.nodeId, nodeId)),
   ]);
+  const selfSigned = certs.some((c) => c.source === "self-signed");
+  const acme = certs.find((c) => c.source === "acme");
   const usage = await usageOf(d1, granted, settings.timezone, now);
   const multiplier = node?.multiplier ?? 1;
   const users: DesiredUser[] = granted
@@ -81,24 +87,58 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
     }))
     // 稳定顺序：DO 据此判断内容是否变化并计算增量
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // TLS 入站的证书：有控制面签发的证书（Agent 回复过 CSR，持有私钥）时用它，否则用自签证书。
+  // 两者都没有（M3 及之前的 Agent）时不下发 TLS 入站：旧版 Agent 无法渲染，整份期望状态都会应用失败，
+  // 之后的用户增删也就无法生效。升级后的 Agent 在 hello 中上报自签证书，随即得到新的 revision。
+  // 订阅同样只在有证书时输出这些入站。
+  const certificate: CertificateRef | null = acme ? { source: "acme" } : selfSigned ? { source: "self-signed" } : null;
+  const tlsInbounds = inbounds.filter((i) => i.security.type === "tls");
   return {
     xrayVersion: XRAY_VERSION,
     routing,
-    inbounds: inbounds.map((i) => ({
-      tag: i.id,
-      protocol: i.protocol,
-      port: i.port,
-      transport: i.transport,
+    inbounds: inbounds
+      .filter((i) => certificate || i.security.type !== "tls")
+      .map((i) => desiredInbound(i, certificate)),
+    users,
+    ...(acme && tlsInbounds.length > 0 ? { acmeCertificate: { pem: acme.certPem } } : {}),
+  };
+}
+
+/**
+ * 入站 → 下发给 Agent 的形式：去掉只属于控制面的字段（Reality 公钥、端口跳跃范围、CDN）；
+ * TLS 入站的证书来源由节点当前可用的证书决定。
+ */
+function desiredInbound(i: typeof schema.inbound.$inferSelect, certificate: CertificateRef | null): DesiredInbound {
+  const base = { tag: i.id, port: i.port };
+  const tls = { type: "tls" as const, certificate: certificate ?? { source: "self-signed" as const } };
+  if (i.protocol === "hysteria2") {
+    if (i.security.type !== "tls") throw new Error(`inbound ${i.id}: hysteria2 requires tls`);
+    return { ...base, protocol: "hysteria2", transport: { type: "hysteria" }, security: tls, flow: "" };
+  }
+  if (i.security.type === "reality") {
+    return {
+      ...base,
+      protocol: "vless",
+      transport: { type: "raw" },
       security: {
-        type: "reality" as const,
+        type: "reality",
         target: i.security.target,
         serverNames: i.security.serverNames,
         privateKey: i.security.privateKey,
         shortIds: i.security.shortIds,
       },
       flow: i.flow,
-    })),
-    users,
+    };
+  }
+  if (i.transport.type !== "xhttp" && i.transport.type !== "ws") {
+    throw new Error(`inbound ${i.id}: unsupported vless transport ${i.transport.type} with tls`);
+  }
+  return {
+    ...base,
+    protocol: "vless",
+    transport: { type: i.transport.type, path: i.transport.path },
+    security: tls,
+    flow: "",
   };
 }
 

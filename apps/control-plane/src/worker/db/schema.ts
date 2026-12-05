@@ -1,7 +1,8 @@
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { ResetCycle } from "@airnode/domain";
-import type { RealitySecurity } from "@airnode/protocol";
+import type { RealitySecurity, TlsSecurity } from "@airnode/protocol";
+import type { HopPorts, InboundNetwork } from "../../shared/inbounds.ts";
 
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
@@ -85,6 +86,14 @@ export const node = sqliteTable("node", {
   hostname: text("hostname"),
   /** Agent 最近一次连接时的来源 IP */
   publicIp: text("public_ip"),
+  /**
+   * 节点在 DNS Zone 中的随机标识：主机名为 <dnsLabel>.<zone>，经 CDN 的为 <dnsLabel>-cdn.<zone>。
+   * 随机生成而不用节点名称：证书透明度日志会公开所有签发的域名。
+   */
+  dnsLabel: text("dns_label").unique(),
+  /** 最近一次证书签发 Workflow 实例（ADR-0002） */
+  certificateJobId: text("certificate_job_id"),
+  certificateJobAt: integer("certificate_job_at", { mode: "timestamp_ms" }),
   trafficMultiplier: real("traffic_multiplier").notNull().default(1),
   /** Ed25519 公钥（原始 32 字节，base64url）；未接入时为空 */
   agentPublicKey: text("agent_public_key"),
@@ -114,8 +123,14 @@ export const enrollmentToken = sqliteTable(
 );
 
 /** Reality 入站的 security：在期望状态之外，额外保存公钥以生成分享链接 */
-export type InboundSecurity = RealitySecurity & { publicKey: string };
-export type InboundTransport = { type: "raw" };
+export type InboundRealitySecurity = RealitySecurity & { publicKey: string };
+export type InboundSecurity = InboundRealitySecurity | TlsSecurity;
+/** hysteria 的 hopPorts 只保存在控制面（M5 防火墙联动后再下发） */
+export type InboundTransport =
+  | { type: "raw" }
+  | { type: "xhttp"; path: string }
+  | { type: "ws"; path: string }
+  | { type: "hysteria"; hopPorts: HopPorts | null };
 
 export const inbound = sqliteTable(
   "inbound",
@@ -125,15 +140,55 @@ export const inbound = sqliteTable(
       .notNull()
       .references(() => node.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    protocol: text("protocol", { enum: ["vless"] }).notNull(),
+    protocol: text("protocol", { enum: ["vless", "hysteria2"] }).notNull(),
+    /** 监听的传输层协议：同一端口上 TCP 与 UDP 入站可以共存（例如 Reality 与 Hysteria2 都用 443） */
+    network: text("network", { enum: ["tcp", "udp"] })
+      .$type<InboundNetwork>()
+      .notNull()
+      .default("tcp"),
     port: integer("port").notNull(),
     transport: text("transport", { mode: "json" }).$type<InboundTransport>().notNull(),
     security: text("security", { mode: "json" }).$type<InboundSecurity>().notNull(),
     flow: text("flow").notNull(),
+    /** 经 Cloudflare CDN（只用于 VLESS + WS）：订阅中的地址为节点经代理的 CDN 主机名 */
+    cdn: integer("cdn", { mode: "boolean" }).notNull().default(false),
     sortOrder: integer("sort_order").notNull().default(0),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("inbound_node_port_unique").on(t.nodeId, t.port)],
+  (t) => [uniqueIndex("inbound_node_network_port_unique").on(t.nodeId, t.network, t.port)],
+);
+
+/**
+ * 节点的 TLS 证书（ADR-0002），私钥从不离开节点。
+ * self-signed：Agent 生成并在 hello 中上报；订阅按指纹固定。
+ * acme：控制面经 ACME DNS-01 按 Agent 的 CSR 签发；certPem 为完整证书链，指纹只针对叶子证书。
+ */
+export const certificate = sqliteTable(
+  "certificate",
+  {
+    id: text("id").primaryKey(),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => node.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["acme", "self-signed"] }).notNull(),
+    /** 证书 SAN 中的域名，客户端以此作为 SNI */
+    hostname: text("hostname").notNull(),
+    certPem: text("cert_pem").notNull(),
+    /** 叶子证书 DER 的 SHA-256（小写 hex） */
+    fingerprintSha256: text("fingerprint_sha256").notNull(),
+    notAfter: integer("not_after", { mode: "timestamp_ms" }),
+    /** acme：证书包含的全部域名（第一个为直连主机名） */
+    dnsNames: text("dns_names", { mode: "json" }).$type<string[]>(),
+    /** acme：签发所用的 ACME 目录 URL（区分正式与 staging） */
+    acmeDirectory: text("acme_directory"),
+    /**
+     * acme：节点确认已应用这张证书的时刻。之前订阅仍按自签证书生成（节点还在使用它）；
+     * 续期时域名与目录不变则保留，新旧证书都由同一 CA 签发。
+     */
+    deployedAt: integer("deployed_at", { mode: "timestamp_ms" }),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [uniqueIndex("certificate_node_source_unique").on(t.nodeId, t.source)],
 );
 
 // ---------------- 用户与节点组 ----------------

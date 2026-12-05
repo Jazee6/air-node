@@ -24,6 +24,9 @@
     "bindings": {
       "SETUP_TOKEN": {
         "description": "Initialization token required on first visit to `/setup`. Generate one with `openssl rand -hex 32` and keep it private."
+      },
+      "DNS_API_TOKEN": {
+        "description": "Optional. Cloudflare API token limited to DNS Edit (and Zone Read) on one zone. Enables node hostnames, Let's Encrypt certificates and CDN inbounds; without it TLS inbounds use self-signed certificates."
       }
     }
   },

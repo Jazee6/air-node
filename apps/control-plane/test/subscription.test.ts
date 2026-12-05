@@ -32,7 +32,13 @@ describe("订阅与用户门户", () => {
     await call(`/api/admin/nodes/${agent.nodeId}/inbounds`, {
       method: "POST",
       cookie,
-      body: { name: "Reality", port: 443, target: "www.example.com:443", serverNames: ["www.example.com"] },
+      body: {
+        kind: "vless-reality",
+        name: "Reality",
+        port: 443,
+        target: "www.example.com:443",
+        serverNames: ["www.example.com"],
+      },
     });
     groupId = (
       (await (
