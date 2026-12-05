@@ -101,6 +101,8 @@ const singBox = {
     },
     { type: "mixed", tag: "mixed-in", listen: "127.0.0.1", listen_port: 2080 },
   ],
+  // 规则集直接下载，不经代理（sing-box 1.14+）
+  http_clients: [{ tag: "direct" }],
   outbounds: [
     { type: "selector", tag: "proxy", outbounds: ["auto", "{all}"] },
     { type: "urltest", tag: "auto", outbounds: ["{all}"] },
@@ -119,19 +121,18 @@ const singBox = {
         tag: "geosite-cn",
         format: "binary",
         url: JSDELIVR + "/SagerNet/sing-geosite@rule-set/geosite-cn.srs",
-        download_detour: "direct",
       },
       {
         type: "remote",
         tag: "geoip-cn",
         format: "binary",
         url: JSDELIVR + "/SagerNet/sing-geoip@rule-set/geoip-cn.srs",
-        download_detour: "direct",
       },
     ],
     final: "proxy",
     auto_detect_interface: true,
     default_domain_resolver: "local",
+    default_http_client: "direct",
   },
 };
 
