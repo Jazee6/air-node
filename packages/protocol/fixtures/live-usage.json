@@ -1,0 +1,13 @@
+{
+  "type": "live_usage",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T83",
+  "requestId": "01JDV7Q4ZB8M6N1K2P3R4S5T82",
+  "entries": [
+    {
+      "userId": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+      "periodStart": 1796054400000,
+      "rawUp": 1048576,
+      "rawDown": 20971520
+    }
+  ]
+}

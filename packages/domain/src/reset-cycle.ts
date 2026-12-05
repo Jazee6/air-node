@@ -57,6 +57,11 @@ export function startOfZonedDay({ y, m, d }: YMD, timeZone: string): number {
   return ts;
 }
 
+/** ts 所在自然日（某时区）的 00:00 */
+export function startOfDayAt(ts: number, timeZone: string): number {
+  return startOfZonedDay(zonedDate(ts, timeZone), timeZone);
+}
+
 function zonedDate(ts: number, timeZone: string): YMD {
   const p = zonedParts(ts, timeZone);
   return { y: p.year, m: p.month, d: p.day };

@@ -16,5 +16,8 @@
   "xray": {
     "running": true,
     "version": "v26.11.9"
+  },
+  "onlineIps": {
+    "01JDV7Q4ZB8M6N1K2P3R4S5T71": 2
   }
 }

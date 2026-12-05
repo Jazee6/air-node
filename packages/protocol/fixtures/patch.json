@@ -9,7 +9,9 @@
       "user": {
         "id": "01JDV7Q4ZB8M6N1K2P3R4S5T74",
         "credential": "c1b2d3e4-0000-4000-8000-000000000003",
-        "expiresAt": null
+        "expiresAt": null,
+        "periodStart": 1796054400000,
+        "flushThreshold": 16777216
       }
     },
     {

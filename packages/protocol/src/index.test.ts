@@ -16,6 +16,10 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "status.json": AgentMessage,
   "desired-state.json": ControlMessage,
   "patch.json": ControlMessage,
+  "usage-flush.json": AgentMessage,
+  "usage-flush-ack.json": ControlMessage,
+  "request-live-usage.json": ControlMessage,
+  "live-usage.json": AgentMessage,
   "enroll-request.json": EnrollRequest,
   "enroll-response.json": EnrollResponse,
 };

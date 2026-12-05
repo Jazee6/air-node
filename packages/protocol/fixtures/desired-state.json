@@ -30,12 +30,16 @@
       {
         "id": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
         "credential": "c1b2d3e4-0000-4000-8000-000000000001",
-        "expiresAt": 1798761600000
+        "expiresAt": 1798761600000,
+        "periodStart": 1796054400000,
+        "flushThreshold": 268435456
       },
       {
         "id": "01JDV7Q4ZB8M6N1K2P3R4S5T72",
         "credential": "c1b2d3e4-0000-4000-8000-000000000002",
-        "expiresAt": null
+        "expiresAt": null,
+        "periodStart": 1796054400000,
+        "flushThreshold": null
       }
     ]
   }

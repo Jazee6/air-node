@@ -1,0 +1,20 @@
+{
+  "type": "usage_flush",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T80",
+  "ledgerEpoch": "5f3a9c0e8b7d4a21",
+  "reason": "threshold",
+  "entries": [
+    {
+      "userId": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+      "periodStart": 1796054400000,
+      "rawUp": 10485760,
+      "rawDown": 524288000
+    },
+    {
+      "userId": "01JDV7Q4ZB8M6N1K2P3R4S5T72",
+      "periodStart": 1793462400000,
+      "rawUp": 0,
+      "rawDown": 4096
+    }
+  ]
+}

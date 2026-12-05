@@ -58,6 +58,10 @@ type User struct {
 	Credential string `json:"credential"`
 	// ExpiresAt 为毫秒时间戳；nil 表示不过期。
 	ExpiresAt *int64 `json:"expiresAt"`
+	// PeriodStart 是当前重置周期的起点（毫秒时间戳），也是周期标识。
+	PeriodStart int64 `json:"periodStart"`
+	// FlushThreshold 是落库阈值（实际流量字节）；nil 表示只按小时落库。
+	FlushThreshold *int64 `json:"flushThreshold"`
 }
 
 type RoutingPolicy struct {
@@ -145,6 +149,56 @@ type Status struct {
 	Net    Net        `json:"net"`
 	Uptime float64    `json:"uptime"`
 	Xray   XrayStatus `json:"xray"`
+	// OnlineIPs 是每个用户的在线 IP 数（只含有在线 IP 的用户）
+	OnlineIPs map[string]int `json:"onlineIps,omitempty"`
+}
+
+// UsageEntry 是 (用户, 周期) 在当前账本纪元下的累计流量。
+type UsageEntry struct {
+	UserID      string `json:"userId"`
+	PeriodStart int64  `json:"periodStart"`
+	RawUp       int64  `json:"rawUp"`
+	RawDown     int64  `json:"rawDown"`
+}
+
+// 落库原因
+const (
+	FlushHourly    = "hourly"
+	FlushThreshold = "threshold"
+	FlushPeriodEnd = "period_end"
+	FlushReconnect = "reconnect"
+)
+
+// UsageFlush（A→C）携带累计值，重发是幂等的（ADR-0005）。
+type UsageFlush struct {
+	Type        string       `json:"type"`
+	ID          string       `json:"id"`
+	LedgerEpoch string       `json:"ledgerEpoch"`
+	Reason      string       `json:"reason"`
+	Entries     []UsageEntry `json:"entries"`
+}
+
+// UsageFlushAck（C→A）是已落库的累计值。
+type UsageFlushAck struct {
+	Type        string       `json:"type"`
+	ID          string       `json:"id"`
+	LedgerEpoch string       `json:"ledgerEpoch"`
+	Entries     []UsageEntry `json:"entries"`
+}
+
+// RequestLiveUsage 请求这些用户未落库的实时增量。
+type RequestLiveUsage struct {
+	Type    string   `json:"type"`
+	ID      string   `json:"id"`
+	UserIDs []string `json:"userIds"`
+}
+
+// LiveUsage 回复 RequestLiveUsage；RawUp/RawDown 是尚未被确认的原始增量。
+type LiveUsage struct {
+	Type      string       `json:"type"`
+	ID        string       `json:"id"`
+	RequestID string       `json:"requestId"`
+	Entries   []UsageEntry `json:"entries"`
 }
 
 type EnrollRequest struct {
@@ -159,7 +213,7 @@ type EnrollResponse struct {
 	NodeID string `json:"nodeId"`
 }
 
-// DecodeControl 解析控制面发来的消息，返回 *DesiredStateMessage 或 *Patch。
+// DecodeControl 解析控制面发来的消息，返回 *DesiredStateMessage、*Patch 或 *UsageFlushAck。
 func DecodeControl(data []byte) (any, error) {
 	var env struct {
 		Type string `json:"type"`
@@ -176,6 +230,18 @@ func DecodeControl(data []byte) (any, error) {
 		return &m, nil
 	case "patch":
 		var m Patch
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return &m, nil
+	case "usage_flush_ack":
+		var m UsageFlushAck
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return &m, nil
+	case "request_live_usage":
+		var m RequestLiveUsage
 		if err := json.Unmarshal(data, &m); err != nil {
 			return nil, err
 		}
