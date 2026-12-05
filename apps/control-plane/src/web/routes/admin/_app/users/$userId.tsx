@@ -19,6 +19,7 @@ import { type UserLive, userLiveQuery, userQuery } from "@/lib/usage";
 import { type UserItem, portalUrl } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
 import { pageTitle } from "@/lib/title";
+import { PageHeader } from "@/components/page-header";
 
 export const Route = createFileRoute("/admin/_app/users/$userId")({
   head: () => ({ meta: [{ title: pageTitle(m.nav_users()) }] }),
@@ -47,7 +48,9 @@ function UserDetailPage() {
   if (!data) {
     return (
       <div className="flex flex-col gap-4">
-        <Skeleton className="h-8 w-48" />
+        <PageHeader>
+          <Skeleton className="h-5 w-40" />
+        </PageHeader>
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-64 w-full" />
       </div>
@@ -63,35 +66,33 @@ function UserView({ user }: { user: UserItem }) {
   const quota = user.quotaBytes === null ? m.user_quota_unlimited() : formatBytes(user.quotaBytes);
 
   return (
-    <div className="flex w-full max-w-5xl min-w-0 flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={m.back()}
-            nativeButton={false}
-            render={<Link to="/admin/users" />}
-          >
-            <ArrowLeftIcon />
-          </Button>
-          <h1 className="truncate font-heading text-xl font-semibold">{user.name}</h1>
-          <UserStatusBadge status={user.status} />
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            nativeButton={false}
-            render={<a href={portalUrl(user.subscriptionToken)} target="_blank" rel="noreferrer" />}
-          >
-            <ExternalLinkIcon />
-            {m.user_open_portal()}
-          </Button>
-          <Button variant="outline" onClick={() => setEditing(true)}>
-            <PencilIcon />
-            {m.user_edit()}
-          </Button>
-        </div>
+    <div className="flex min-w-0 flex-col gap-6">
+      <PageHeader>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={m.back()}
+          nativeButton={false}
+          render={<Link to="/admin/users" />}
+        >
+          <ArrowLeftIcon />
+        </Button>
+        <h1 className="truncate font-heading text-base font-semibold">{user.name}</h1>
+        <UserStatusBadge status={user.status} />
+      </PageHeader>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          variant="outline"
+          nativeButton={false}
+          render={<a href={portalUrl(user.subscriptionToken)} target="_blank" rel="noreferrer" />}
+        >
+          <ExternalLinkIcon />
+          {m.user_open_portal()}
+        </Button>
+        <Button variant="outline" onClick={() => setEditing(true)}>
+          <PencilIcon />
+          {m.user_edit()}
+        </Button>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

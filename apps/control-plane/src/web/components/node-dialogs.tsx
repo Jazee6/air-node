@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import * as v from "valibot";
 import { CopyField } from "@/components/copy-field";
-import { ResponsiveDialog } from "@/components/responsive-dialog";
+import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -52,6 +52,7 @@ function NameForm({
   });
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -77,15 +78,18 @@ function NameForm({
             );
           }}
         </form.Field>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {submitLabel}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }
@@ -186,6 +190,7 @@ function EditNodeForm({
   });
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -230,15 +235,18 @@ function EditNodeForm({
             );
           }}
         </form.Field>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {m.save()}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }

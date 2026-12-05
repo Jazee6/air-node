@@ -35,6 +35,7 @@ import { formatBitrate, formatBytes, formatDateTime, formatDuration, formatPerce
 import { type InboundItem, type NodeDetail, inboundDetails, inboundKindLabel, nodeQuery, nodeState } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
 import { pageTitle } from "@/lib/title";
+import { PageHeader } from "@/components/page-header";
 
 export const Route = createFileRoute("/admin/_app/nodes/$nodeId")({
   head: () => ({ meta: [{ title: pageTitle(m.nav_nodes()) }] }),
@@ -63,7 +64,9 @@ function NodeDetailPage() {
   if (isPending || !data) {
     return (
       <div className="flex flex-col gap-4">
-        <Skeleton className="h-8 w-48" />
+        <PageHeader>
+          <Skeleton className="h-5 w-40" />
+        </PageHeader>
         <Skeleton className="h-28 w-full" />
         <Skeleton className="h-40 w-full" />
       </div>
@@ -108,49 +111,47 @@ function NodeView({ node }: { node: NodeDetail }) {
   const issuing = job !== null && ["queued", "running", "waiting", "paused"].includes(job.status);
 
   return (
-    <div className="flex w-full max-w-5xl min-w-0 flex-col gap-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={m.back()}
-            nativeButton={false}
-            render={<Link to="/admin/nodes" />}
-          >
-            <ArrowLeftIcon />
+    <div className="flex min-w-0 flex-col gap-8">
+      <PageHeader>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={m.back()}
+          nativeButton={false}
+          render={<Link to="/admin/nodes" />}
+        >
+          <ArrowLeftIcon />
+        </Button>
+        <h1 className="truncate font-heading text-base font-semibold">{node.name}</h1>
+        <NodeStatusBadge state={state} />
+      </PageHeader>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" onClick={() => setEditing(true)}>
+          <PencilIcon />
+          {m.node_edit()}
+        </Button>
+        <Button variant="outline" onClick={() => setReinstalling(true)}>
+          <TerminalIcon />
+          {m.node_install_title()}
+        </Button>
+        {node.dns && (
+          <Button variant="outline" disabled={reissue.isPending || issuing} onClick={() => reissue.mutate()}>
+            {reissue.isPending || issuing ? <Spinner /> : <RefreshCwIcon />}
+            {issuing ? m.node_certificate_issuing() : m.node_certificate_reissue()}
           </Button>
-          <h1 className="truncate font-heading text-xl font-semibold">{node.name}</h1>
-          <NodeStatusBadge state={state} />
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setEditing(true)}>
-            <PencilIcon />
-            {m.node_edit()}
-          </Button>
-          <Button variant="outline" onClick={() => setReinstalling(true)}>
-            <TerminalIcon />
-            {m.node_install_title()}
-          </Button>
-          {node.dns && (
-            <Button variant="outline" disabled={reissue.isPending || issuing} onClick={() => reissue.mutate()}>
-              {reissue.isPending || issuing ? <Spinner /> : <RefreshCwIcon />}
-              {issuing ? m.node_certificate_issuing() : m.node_certificate_reissue()}
+        )}
+        <ConfirmAction
+          trigger={
+            <Button variant="destructive">
+              <Trash2Icon />
+              {m.delete()}
             </Button>
-          )}
-          <ConfirmAction
-            trigger={
-              <Button variant="destructive">
-                <Trash2Icon />
-                {m.delete()}
-              </Button>
-            }
-            title={m.node_delete_title()}
-            description={m.node_delete_description({ name: node.name })}
-            confirmLabel={m.delete()}
-            onConfirm={() => remove.mutateAsync()}
-          />
-        </div>
+          }
+          title={m.node_delete_title()}
+          description={m.node_delete_description({ name: node.name })}
+          confirmLabel={m.delete()}
+          onConfirm={() => remove.mutateAsync()}
+        />
       </div>
 
       {state === "pending" && (

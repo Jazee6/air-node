@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { UsageChart } from "@/components/usage-chart";
-import { Button } from "@/components/ui/button";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type TrendRange, type TrendScope, trendQuery } from "@/lib/usage";
 import { m } from "@/paraglide/messages.js";
 
@@ -29,19 +28,15 @@ export function UsageTrendCard({
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardAction>
-          <ButtonGroup>
-            {ranges.map(([value, label]) => (
-              <Button
-                key={value}
-                size="sm"
-                variant={range === value ? "secondary" : "outline"}
-                aria-pressed={range === value}
-                onClick={() => setRange(value)}
-              >
-                {label}
-              </Button>
-            ))}
-          </ButtonGroup>
+          <Tabs value={range} onValueChange={(value) => setRange(value as TrendRange)}>
+            <TabsList>
+              {ranges.map(([value, label]) => (
+                <TabsTrigger key={value} value={value}>
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
         </CardAction>
       </CardHeader>
       <CardContent>

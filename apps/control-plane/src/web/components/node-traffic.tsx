@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GaugeIcon, PencilIcon, ServerCrashIcon } from "lucide-react";
 import { useState } from "react";
 import * as v from "valibot";
-import { ResponsiveDialog } from "@/components/responsive-dialog";
+import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { UsageChart } from "@/components/usage-chart";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -205,6 +205,7 @@ function NodeTrafficForm({ node, onDone }: { node: NodeDetail; onDone: () => voi
 
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -313,15 +314,18 @@ function NodeTrafficForm({ node, onDone }: { node: NodeDetail; onDone: () => voi
             }
           </form.Subscribe>
         </div>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {m.save()}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }
@@ -375,6 +379,7 @@ function CalibrateForm({ node, onDone }: { node: NodeDetail; onDone: () => void 
   });
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -407,15 +412,18 @@ function CalibrateForm({ node, onDone }: { node: NodeDetail; onDone: () => void 
             );
           }}
         </form.Field>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {m.save()}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }

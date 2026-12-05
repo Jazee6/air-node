@@ -18,6 +18,7 @@ import { formatBytes, formatDateTime } from "@/lib/format";
 import { type UserItem, nodeGroupsQuery, subscriptionUrl, usersQuery } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
 import { pageTitle } from "@/lib/title";
+import { PageTitle } from "@/components/page-header";
 
 export const Route = createFileRoute("/admin/_app/users/")({
   head: () => ({ meta: [{ title: pageTitle(m.nav_users()) }] }),
@@ -115,15 +116,15 @@ function UsersPage() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
-        <h1 className="font-heading text-xl font-semibold">{m.nav_users()}</h1>
-        {data && data.length > 0 && (
+      <PageTitle>{m.nav_users()}</PageTitle>
+      {data && data.length > 0 && (
+        <div className="flex justify-end">
           <Button onClick={() => setCreating(true)}>
             <PlusIcon />
             {m.user_add()}
           </Button>
-        )}
-      </div>
+        </div>
+      )}
       {isPending || !data ? (
         <Skeleton className="h-40 w-full" />
       ) : data.length === 0 ? (

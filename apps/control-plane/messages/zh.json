@@ -358,5 +358,12 @@
   "recover_reset": "重置为 {path}",
   "recover_submit": "找回",
   "recover_found": "管理路径",
-  "recover_open": "打开管理界面"
+  "recover_open": "打开管理界面",
+  "settings_general": "通用",
+  "settings_security": "安全",
+  "settings_language": "界面语言",
+  "settings_language_description": "仅对当前浏览器生效",
+  "github_repo": "GitHub 仓库",
+  "user_expires_pick": "选择日期",
+  "clear": "清除"
 }

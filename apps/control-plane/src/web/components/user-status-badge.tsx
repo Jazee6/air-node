@@ -16,6 +16,6 @@ export function userStatusLabel(status: UserStatus): string {
 }
 
 export function UserStatusBadge({ status }: { status: UserStatus }) {
-  const variant = status === "active" ? "default" : status === "disabled" ? "outline" : "destructive";
+  const variant = status === "active" ? "success" : status === "disabled" ? "outline" : "destructive";
   return <Badge variant={variant}>{userStatusLabel(status)}</Badge>;
 }

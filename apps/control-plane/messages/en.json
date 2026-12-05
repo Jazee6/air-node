@@ -358,5 +358,12 @@
   "recover_reset": "Reset to {path}",
   "recover_submit": "Recover",
   "recover_found": "Admin path",
-  "recover_open": "Open admin interface"
+  "recover_open": "Open admin interface",
+  "settings_general": "General",
+  "settings_security": "Security",
+  "settings_language": "Interface language",
+  "settings_language_description": "Applies to this browser only",
+  "github_repo": "GitHub repository",
+  "user_expires_pick": "Pick a date",
+  "clear": "Clear"
 }

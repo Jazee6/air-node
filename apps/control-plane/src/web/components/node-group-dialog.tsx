@@ -2,7 +2,7 @@ import { useForm } from "@tanstack/react-form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as v from "valibot";
 import { MultiSelect } from "@/components/multi-select";
-import { ResponsiveDialog } from "@/components/responsive-dialog";
+import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -56,6 +56,7 @@ function NodeGroupForm({ group, onDone }: { group?: NodeGroupItem; onDone: () =>
 
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -95,15 +96,18 @@ function NodeGroupForm({ group, onDone }: { group?: NodeGroupItem; onDone: () =>
             </Field>
           )}
         </form.Field>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {group ? m.save() : m.create()}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }

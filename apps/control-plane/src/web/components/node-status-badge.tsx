@@ -5,11 +5,11 @@ import { m } from "@/paraglide/messages.js";
 export function NodeStatusBadge({ state }: { state: NodeState }) {
   switch (state) {
     case "online":
-      return <Badge>{m.node_online()}</Badge>;
+      return <Badge variant="success">{m.node_online()}</Badge>;
     case "offline":
       return <Badge variant="destructive">{m.node_offline()}</Badge>;
     case "pending":
-      return <Badge variant="outline">{m.node_pending()}</Badge>;
+      return <Badge variant="warning">{m.node_pending()}</Badge>;
     case "over_cap":
       return <Badge variant="destructive">{m.node_over_cap()}</Badge>;
   }

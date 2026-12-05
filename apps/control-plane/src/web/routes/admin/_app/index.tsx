@@ -13,6 +13,7 @@ import { formatBytes, formatDateTime } from "@/lib/format";
 import { type Overview, overviewQuery } from "@/lib/usage";
 import { m } from "@/paraglide/messages.js";
 import { pageTitle } from "@/lib/title";
+import { PageTitle } from "@/components/page-header";
 
 export const Route = createFileRoute("/admin/_app/")({
   head: () => ({ meta: [{ title: pageTitle(m.nav_overview()) }] }),
@@ -20,12 +21,20 @@ export const Route = createFileRoute("/admin/_app/")({
 });
 
 function OverviewPage() {
+  return (
+    <>
+      <PageTitle>{m.nav_overview()}</PageTitle>
+      <OverviewContent />
+    </>
+  );
+}
+
+function OverviewContent() {
   const { data } = useQuery(overviewQuery);
 
   if (!data) {
     return (
       <div className="flex flex-col gap-4">
-        <Skeleton className="h-8 w-48" />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Skeleton className="h-20" />
           <Skeleton className="h-20" />
@@ -51,8 +60,7 @@ function OverviewPage() {
     );
   }
   return (
-    <div className="flex w-full max-w-5xl min-w-0 flex-col gap-6">
-      <h1 className="font-heading text-xl font-semibold">{m.nav_overview()}</h1>
+    <div className="flex min-w-0 flex-col gap-6">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatCard title={m.overview_nodes_online()} value={`${data.nodes.online} / ${data.nodes.enrolled}`} />
         <StatCard

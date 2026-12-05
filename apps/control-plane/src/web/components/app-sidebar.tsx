@@ -14,7 +14,6 @@ import {
 } from "@/components/ui/sidebar";
 import { api, unwrap } from "@/lib/api";
 import { m } from "@/paraglide/messages.js";
-import { LanguageSwitcher } from "./language-switcher.tsx";
 import { Logo } from "./logo.tsx";
 
 export function AppSidebar() {
@@ -69,9 +68,6 @@ export function AppSidebar() {
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
-          <SidebarMenuItem>
-            <LanguageSwitcher />
-          </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton disabled={logout.isPending} onClick={() => logout.mutate()}>
               <LogOutIcon />

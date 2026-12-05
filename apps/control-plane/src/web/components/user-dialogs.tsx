@@ -2,7 +2,8 @@ import { useForm } from "@tanstack/react-form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as v from "valibot";
 import { MultiSelect } from "@/components/multi-select";
-import { ResponsiveDialog } from "@/components/responsive-dialog";
+import { DateTimePicker } from "@/components/date-time-picker";
+import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -138,6 +139,7 @@ function UserForm({ user, onDone }: { user?: UserItem; onDone: () => void }) {
 
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -260,11 +262,11 @@ function UserForm({ user, onDone }: { user?: UserItem; onDone: () => void }) {
           {(field) => (
             <Field>
               <FieldLabel htmlFor="user-expires">{m.user_expires_at()}</FieldLabel>
-              <Input
+              <DateTimePicker
                 id="user-expires"
-                type="datetime-local"
                 value={field.state.value}
-                onChange={(e) => field.handleChange(e.target.value)}
+                onChange={field.handleChange}
+                placeholder={m.user_expires_pick()}
               />
               <FieldDescription>{m.user_expires_hint()}</FieldDescription>
             </Field>
@@ -298,15 +300,18 @@ function UserForm({ user, onDone }: { user?: UserItem; onDone: () => void }) {
             </Field>
           )}
         </form.Field>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {user ? m.save() : m.create()}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }

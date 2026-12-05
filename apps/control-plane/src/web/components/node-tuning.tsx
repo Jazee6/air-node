@@ -1,7 +1,8 @@
 import type { HelperItem, HelperItemState, TuningItem } from "@airnode/protocol";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCwIcon, WaypointsIcon } from "lucide-react";
+import { CircleCheckIcon, CircleSlashIcon, CircleXIcon, RefreshCwIcon, WaypointsIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { DataTable } from "@/components/data-table";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -10,6 +11,7 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, unwrap } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type { NodeDetail } from "@/lib/nodes";
@@ -33,13 +35,26 @@ const STATE_LABELS: Record<ShownState, () => string> = {
   pending: m.node_tuning_state_pending,
 };
 
-function StateBadge({ state }: { state: ShownState }) {
-  const variant = state === "failed" ? "destructive" : state === "on" ? "default" : "outline";
+const STATE_ICONS: Record<Exclude<ShownState, "off">, ReactNode> = {
+  on: <CircleCheckIcon />,
+  unsupported: <CircleSlashIcon />,
+  failed: <CircleXIcon />,
+  pending: <Spinner />,
+};
+
+/** 调优项状态只用图标表示，文字放在 Tooltip 中；未启用时不显示 */
+function StateIcon({ state }: { state: ShownState }) {
+  if (state === "off") return null;
   return (
-    <Badge variant={variant}>
-      {state === "pending" && <Spinner />}
-      {STATE_LABELS[state]()}
-    </Badge>
+    <Tooltip>
+      <TooltipTrigger
+        render={<span role="img" tabIndex={0} aria-label={STATE_LABELS[state]()} />}
+        className="inline-flex text-muted-foreground [&_svg]:size-4"
+      >
+        {STATE_ICONS[state]}
+      </TooltipTrigger>
+      <TooltipContent>{STATE_LABELS[state]()}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -106,7 +121,7 @@ export function TuningSection({ node }: { node: NodeDetail }) {
               <FieldContent>
                 <div className="flex flex-wrap items-center gap-2">
                   <FieldLabel htmlFor={`tuning-${item}`}>{ITEMS[item].label()}</FieldLabel>
-                  {state && <StateBadge state={state} />}
+                  {state && <StateIcon state={state} />}
                 </div>
                 <FieldDescription>{ITEMS[item].description()}</FieldDescription>
                 {detail && <FieldDescription className="font-mono text-xs break-all">{detail}</FieldDescription>}
@@ -141,13 +156,13 @@ function NodeEventBadge({ type }: { type: string }) {
     case "node.over_cap":
       return <Badge variant="destructive">{m.node_event_over_cap()}</Badge>;
     case "node.traffic_warning":
-      return <Badge variant="outline">{m.node_event_traffic_warning()}</Badge>;
+      return <Badge variant="warning">{m.node_event_traffic_warning()}</Badge>;
     case "node.cap_restored":
-      return <Badge>{m.node_event_cap_restored()}</Badge>;
+      return <Badge variant="success">{m.node_event_cap_restored()}</Badge>;
     case "certificate.failed":
       return <Badge variant="destructive">{m.node_event_certificate_failed()}</Badge>;
     default:
-      return <Badge>{m.node_event_online()}</Badge>;
+      return <Badge variant="success">{m.node_event_online()}</Badge>;
   }
 }
 

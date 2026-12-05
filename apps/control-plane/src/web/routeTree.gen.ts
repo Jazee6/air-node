@@ -19,6 +19,13 @@ import { Route as AdminAppNodeGroupsRouteImport } from './routes/admin/_app/node
 import { Route as AdminAppSettingsRouteImport } from './routes/admin/_app/settings'
 import { Route as AdminAppNodesIndexRouteImport } from './routes/admin/_app/nodes/index'
 import { Route as AdminAppNodesNodeIdRouteImport } from './routes/admin/_app/nodes/$nodeId'
+import { Route as AdminAppSettingsIndexRouteImport } from './routes/admin/_app/settings/index'
+import { Route as AdminAppSettingsCertificatesRouteImport } from './routes/admin/_app/settings/certificates'
+import { Route as AdminAppSettingsGeneralRouteImport } from './routes/admin/_app/settings/general'
+import { Route as AdminAppSettingsNotificationsRouteImport } from './routes/admin/_app/settings/notifications'
+import { Route as AdminAppSettingsRoutingRouteImport } from './routes/admin/_app/settings/routing'
+import { Route as AdminAppSettingsSecurityRouteImport } from './routes/admin/_app/settings/security'
+import { Route as AdminAppSettingsTemplatesRouteImport } from './routes/admin/_app/settings/templates'
 import { Route as AdminAppUsersIndexRouteImport } from './routes/admin/_app/users/index'
 import { Route as AdminAppUsersUserIdRouteImport } from './routes/admin/_app/users/$userId'
 
@@ -72,6 +79,45 @@ const AdminAppNodesNodeIdRoute = AdminAppNodesNodeIdRouteImport.update({
   path: '/nodes/$nodeId',
   getParentRoute: () => AdminAppRoute,
 } as any)
+const AdminAppSettingsIndexRoute = AdminAppSettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AdminAppSettingsRoute,
+} as any)
+const AdminAppSettingsCertificatesRoute =
+  AdminAppSettingsCertificatesRouteImport.update({
+    id: '/certificates',
+    path: '/certificates',
+    getParentRoute: () => AdminAppSettingsRoute,
+  } as any)
+const AdminAppSettingsGeneralRoute = AdminAppSettingsGeneralRouteImport.update({
+  id: '/general',
+  path: '/general',
+  getParentRoute: () => AdminAppSettingsRoute,
+} as any)
+const AdminAppSettingsNotificationsRoute =
+  AdminAppSettingsNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => AdminAppSettingsRoute,
+  } as any)
+const AdminAppSettingsRoutingRoute = AdminAppSettingsRoutingRouteImport.update({
+  id: '/routing',
+  path: '/routing',
+  getParentRoute: () => AdminAppSettingsRoute,
+} as any)
+const AdminAppSettingsSecurityRoute =
+  AdminAppSettingsSecurityRouteImport.update({
+    id: '/security',
+    path: '/security',
+    getParentRoute: () => AdminAppSettingsRoute,
+  } as any)
+const AdminAppSettingsTemplatesRoute =
+  AdminAppSettingsTemplatesRouteImport.update({
+    id: '/templates',
+    path: '/templates',
+    getParentRoute: () => AdminAppSettingsRoute,
+  } as any)
 const AdminAppUsersIndexRoute = AdminAppUsersIndexRouteImport.update({
   id: '/users/',
   path: '/users/',
@@ -90,11 +136,18 @@ export interface FileRoutesByFullPath {
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
   '/admin/node-groups': typeof AdminAppNodeGroupsRoute
-  '/admin/settings': typeof AdminAppSettingsRoute
+  '/admin/settings': typeof AdminAppSettingsRouteWithChildren
   '/admin/': typeof AdminAppIndexRoute
   '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
+  '/admin/settings/certificates': typeof AdminAppSettingsCertificatesRoute
+  '/admin/settings/general': typeof AdminAppSettingsGeneralRoute
+  '/admin/settings/notifications': typeof AdminAppSettingsNotificationsRoute
+  '/admin/settings/routing': typeof AdminAppSettingsRoutingRoute
+  '/admin/settings/security': typeof AdminAppSettingsSecurityRoute
+  '/admin/settings/templates': typeof AdminAppSettingsTemplatesRoute
   '/admin/users/$userId': typeof AdminAppUsersUserIdRoute
   '/admin/nodes/': typeof AdminAppNodesIndexRoute
+  '/admin/settings/': typeof AdminAppSettingsIndexRoute
   '/admin/users/': typeof AdminAppUsersIndexRoute
 }
 export interface FileRoutesByTo {
@@ -103,11 +156,17 @@ export interface FileRoutesByTo {
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
   '/admin/node-groups': typeof AdminAppNodeGroupsRoute
-  '/admin/settings': typeof AdminAppSettingsRoute
   '/admin': typeof AdminAppIndexRoute
   '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
+  '/admin/settings/certificates': typeof AdminAppSettingsCertificatesRoute
+  '/admin/settings/general': typeof AdminAppSettingsGeneralRoute
+  '/admin/settings/notifications': typeof AdminAppSettingsNotificationsRoute
+  '/admin/settings/routing': typeof AdminAppSettingsRoutingRoute
+  '/admin/settings/security': typeof AdminAppSettingsSecurityRoute
+  '/admin/settings/templates': typeof AdminAppSettingsTemplatesRoute
   '/admin/users/$userId': typeof AdminAppUsersUserIdRoute
   '/admin/nodes': typeof AdminAppNodesIndexRoute
+  '/admin/settings': typeof AdminAppSettingsIndexRoute
   '/admin/users': typeof AdminAppUsersIndexRoute
 }
 export interface FileRoutesById {
@@ -118,11 +177,18 @@ export interface FileRoutesById {
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
   '/admin/_app/node-groups': typeof AdminAppNodeGroupsRoute
-  '/admin/_app/settings': typeof AdminAppSettingsRoute
+  '/admin/_app/settings': typeof AdminAppSettingsRouteWithChildren
   '/admin/_app/': typeof AdminAppIndexRoute
   '/admin/_app/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
+  '/admin/_app/settings/certificates': typeof AdminAppSettingsCertificatesRoute
+  '/admin/_app/settings/general': typeof AdminAppSettingsGeneralRoute
+  '/admin/_app/settings/notifications': typeof AdminAppSettingsNotificationsRoute
+  '/admin/_app/settings/routing': typeof AdminAppSettingsRoutingRoute
+  '/admin/_app/settings/security': typeof AdminAppSettingsSecurityRoute
+  '/admin/_app/settings/templates': typeof AdminAppSettingsTemplatesRoute
   '/admin/_app/users/$userId': typeof AdminAppUsersUserIdRoute
   '/admin/_app/nodes/': typeof AdminAppNodesIndexRoute
+  '/admin/_app/settings/': typeof AdminAppSettingsIndexRoute
   '/admin/_app/users/': typeof AdminAppUsersIndexRoute
 }
 export interface FileRouteTypes {
@@ -137,8 +203,15 @@ export interface FileRouteTypes {
     | '/admin/settings'
     | '/admin/'
     | '/admin/nodes/$nodeId'
+    | '/admin/settings/certificates'
+    | '/admin/settings/general'
+    | '/admin/settings/notifications'
+    | '/admin/settings/routing'
+    | '/admin/settings/security'
+    | '/admin/settings/templates'
     | '/admin/users/$userId'
     | '/admin/nodes/'
+    | '/admin/settings/'
     | '/admin/users/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -147,11 +220,17 @@ export interface FileRouteTypes {
     | '/admin/login'
     | '/u/$token'
     | '/admin/node-groups'
-    | '/admin/settings'
     | '/admin'
     | '/admin/nodes/$nodeId'
+    | '/admin/settings/certificates'
+    | '/admin/settings/general'
+    | '/admin/settings/notifications'
+    | '/admin/settings/routing'
+    | '/admin/settings/security'
+    | '/admin/settings/templates'
     | '/admin/users/$userId'
     | '/admin/nodes'
+    | '/admin/settings'
     | '/admin/users'
   id:
     | '__root__'
@@ -164,8 +243,15 @@ export interface FileRouteTypes {
     | '/admin/_app/settings'
     | '/admin/_app/'
     | '/admin/_app/nodes/$nodeId'
+    | '/admin/_app/settings/certificates'
+    | '/admin/_app/settings/general'
+    | '/admin/_app/settings/notifications'
+    | '/admin/_app/settings/routing'
+    | '/admin/_app/settings/security'
+    | '/admin/_app/settings/templates'
     | '/admin/_app/users/$userId'
     | '/admin/_app/nodes/'
+    | '/admin/_app/settings/'
     | '/admin/_app/users/'
   fileRoutesById: FileRoutesById
 }
@@ -249,6 +335,55 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminAppNodesNodeIdRouteImport
       parentRoute: typeof AdminAppRoute
     }
+    '/admin/_app/settings/': {
+      id: '/admin/_app/settings/'
+      path: '/'
+      fullPath: '/admin/settings/'
+      preLoaderRoute: typeof AdminAppSettingsIndexRouteImport
+      parentRoute: typeof AdminAppSettingsRoute
+    }
+    '/admin/_app/settings/certificates': {
+      id: '/admin/_app/settings/certificates'
+      path: '/certificates'
+      fullPath: '/admin/settings/certificates'
+      preLoaderRoute: typeof AdminAppSettingsCertificatesRouteImport
+      parentRoute: typeof AdminAppSettingsRoute
+    }
+    '/admin/_app/settings/general': {
+      id: '/admin/_app/settings/general'
+      path: '/general'
+      fullPath: '/admin/settings/general'
+      preLoaderRoute: typeof AdminAppSettingsGeneralRouteImport
+      parentRoute: typeof AdminAppSettingsRoute
+    }
+    '/admin/_app/settings/notifications': {
+      id: '/admin/_app/settings/notifications'
+      path: '/notifications'
+      fullPath: '/admin/settings/notifications'
+      preLoaderRoute: typeof AdminAppSettingsNotificationsRouteImport
+      parentRoute: typeof AdminAppSettingsRoute
+    }
+    '/admin/_app/settings/routing': {
+      id: '/admin/_app/settings/routing'
+      path: '/routing'
+      fullPath: '/admin/settings/routing'
+      preLoaderRoute: typeof AdminAppSettingsRoutingRouteImport
+      parentRoute: typeof AdminAppSettingsRoute
+    }
+    '/admin/_app/settings/security': {
+      id: '/admin/_app/settings/security'
+      path: '/security'
+      fullPath: '/admin/settings/security'
+      preLoaderRoute: typeof AdminAppSettingsSecurityRouteImport
+      parentRoute: typeof AdminAppSettingsRoute
+    }
+    '/admin/_app/settings/templates': {
+      id: '/admin/_app/settings/templates'
+      path: '/templates'
+      fullPath: '/admin/settings/templates'
+      preLoaderRoute: typeof AdminAppSettingsTemplatesRouteImport
+      parentRoute: typeof AdminAppSettingsRoute
+    }
     '/admin/_app/users/': {
       id: '/admin/_app/users/'
       path: '/users'
@@ -266,9 +401,32 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AdminAppSettingsRouteChildren {
+  AdminAppSettingsCertificatesRoute: typeof AdminAppSettingsCertificatesRoute
+  AdminAppSettingsGeneralRoute: typeof AdminAppSettingsGeneralRoute
+  AdminAppSettingsNotificationsRoute: typeof AdminAppSettingsNotificationsRoute
+  AdminAppSettingsRoutingRoute: typeof AdminAppSettingsRoutingRoute
+  AdminAppSettingsSecurityRoute: typeof AdminAppSettingsSecurityRoute
+  AdminAppSettingsTemplatesRoute: typeof AdminAppSettingsTemplatesRoute
+  AdminAppSettingsIndexRoute: typeof AdminAppSettingsIndexRoute
+}
+
+const AdminAppSettingsRouteChildren: AdminAppSettingsRouteChildren = {
+  AdminAppSettingsCertificatesRoute: AdminAppSettingsCertificatesRoute,
+  AdminAppSettingsGeneralRoute: AdminAppSettingsGeneralRoute,
+  AdminAppSettingsNotificationsRoute: AdminAppSettingsNotificationsRoute,
+  AdminAppSettingsRoutingRoute: AdminAppSettingsRoutingRoute,
+  AdminAppSettingsSecurityRoute: AdminAppSettingsSecurityRoute,
+  AdminAppSettingsTemplatesRoute: AdminAppSettingsTemplatesRoute,
+  AdminAppSettingsIndexRoute: AdminAppSettingsIndexRoute,
+}
+
+const AdminAppSettingsRouteWithChildren =
+  AdminAppSettingsRoute._addFileChildren(AdminAppSettingsRouteChildren)
+
 interface AdminAppRouteChildren {
   AdminAppNodeGroupsRoute: typeof AdminAppNodeGroupsRoute
-  AdminAppSettingsRoute: typeof AdminAppSettingsRoute
+  AdminAppSettingsRoute: typeof AdminAppSettingsRouteWithChildren
   AdminAppIndexRoute: typeof AdminAppIndexRoute
   AdminAppNodesNodeIdRoute: typeof AdminAppNodesNodeIdRoute
   AdminAppUsersUserIdRoute: typeof AdminAppUsersUserIdRoute
@@ -278,7 +436,7 @@ interface AdminAppRouteChildren {
 
 const AdminAppRouteChildren: AdminAppRouteChildren = {
   AdminAppNodeGroupsRoute: AdminAppNodeGroupsRoute,
-  AdminAppSettingsRoute: AdminAppSettingsRoute,
+  AdminAppSettingsRoute: AdminAppSettingsRouteWithChildren,
   AdminAppIndexRoute: AdminAppIndexRoute,
   AdminAppNodesNodeIdRoute: AdminAppNodesNodeIdRoute,
   AdminAppUsersUserIdRoute: AdminAppUsersUserIdRoute,

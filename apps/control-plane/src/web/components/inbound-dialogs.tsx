@@ -1,7 +1,7 @@
 import { useForm } from "@tanstack/react-form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as v from "valibot";
-import { ResponsiveDialog } from "@/components/responsive-dialog";
+import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -248,6 +248,7 @@ function InboundForm({ nodeId, inbound, onDone }: { nodeId: string; inbound?: In
 
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -326,15 +327,18 @@ function InboundForm({ nodeId, inbound, onDone }: { nodeId: string; inbound?: In
             )
           }
         </form.Subscribe>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {m.save()}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }
@@ -401,6 +405,7 @@ function CloneInboundForm({ inbound, onDone }: { inbound: InboundItem; onDone: (
 
   return (
     <form
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
@@ -449,15 +454,18 @@ function CloneInboundForm({ inbound, onDone }: { inbound: InboundItem; onDone: (
             );
           }}
         </form.Field>
+      </FieldGroup>
+      <ResponsiveDialogFooter>
+        <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
+            <Button type="submit" disabled={submitting}>
               {submitting && <Spinner />}
               {m.inbound_clone()}
             </Button>
           )}
         </form.Subscribe>
-      </FieldGroup>
+      </ResponsiveDialogFooter>
     </form>
   );
 }
