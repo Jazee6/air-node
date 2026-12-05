@@ -3,6 +3,7 @@ package xray
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -30,6 +31,11 @@ type Manager struct {
 	// StartupGrace 是启动后观察进程是否立即退出的时长，默认 1.5 秒
 	StartupGrace time.Duration
 
+	// Options 是渲染配置时用到的本节点资源（自签证书）；acme 证书的路径由 Certs 按期望状态填入
+	Options Options
+	// Certs 安装控制面签发的证书；为 nil 时不支持 acme 证书
+	Certs CertStore
+
 	// API 用于热增删用户；为 nil 时连接 APIListen
 	API UserAPI
 	// Stats 用于读取按用户统计的流量；为 nil 时连接 APIListen
@@ -44,6 +50,14 @@ type Manager struct {
 	users  []protocol.User
 	proc   *process
 	output ringBuffer
+}
+
+// CertStore 安装控制面签发的证书（tlscert.ACME）。
+type CertStore interface {
+	// Install 保存证书链并与本节点上的私钥配对，返回证书与私钥的文件路径
+	Install(chainPEM string) (certFile, keyFile string, err error)
+	// Prune 删除 keepCert 以外的已安装证书
+	Prune(keepCert string)
 }
 
 type process struct {
@@ -81,14 +95,31 @@ func (m *Manager) Running() bool {
 
 // Apply 让 Xray 达到期望状态。配置与版本都未变化且进程在运行时不做任何事；
 // 只有用户变化时经 HandlerService.AlterInbound 热增删，不重启 Xray。
-func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) error {
-	cfg, err := Render(state)
+func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) (err error) {
+	opts := m.Options
+	if state.AcmeCertificate != nil {
+		if m.Certs == nil {
+			return errors.New("acme certificates are not supported")
+		}
+		cert, key, err := m.Certs.Install(state.AcmeCertificate.PEM)
+		if err != nil {
+			return fmt.Errorf("install certificate: %w", err)
+		}
+		opts.AcmeCert, opts.AcmeKey = cert, key
+		// 新证书生效（或无需变化）后再清理旧证书：失败回滚时旧配置仍要用到它们
+		defer func() {
+			if err == nil {
+				m.Certs.Prune(cert)
+			}
+		}()
+	}
+	cfg, err := Render(state, opts)
 	if err != nil {
 		return err
 	}
 	baseState := state
 	baseState.Users = nil
-	base, err := Render(baseState)
+	base, err := Render(baseState, opts)
 	if err != nil {
 		return err
 	}
@@ -203,7 +234,14 @@ func (m *Manager) alterUsersLocked(ctx context.Context, state protocol.DesiredSt
 			}
 		}
 		for _, u := range add {
-			if err := api.AddVlessUser(ctx, in.Tag, UserEmail(u.ID), u.Credential, in.Flow); err != nil {
+			var err error
+			switch in.Protocol {
+			case protocol.ProtocolHysteria2:
+				err = api.AddHysteriaUser(ctx, in.Tag, UserEmail(u.ID), u.Credential)
+			default:
+				err = api.AddVlessUser(ctx, in.Tag, UserEmail(u.ID), u.Credential, in.Flow)
+			}
+			if err != nil {
 				return err
 			}
 		}

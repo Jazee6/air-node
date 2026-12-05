@@ -32,25 +32,62 @@ func SigningPayload(nodeID string, timestamp int64, path string) string {
 
 // ---------------- 期望状态 ----------------
 
+// 入站协议
+const (
+	ProtocolVless     = "vless"
+	ProtocolHysteria2 = "hysteria2"
+)
+
+// 传输层：raw（Reality）、xhttp、ws（TLS），以及 hysteria（Hysteria2 固有）
+const (
+	TransportRaw      = "raw"
+	TransportXHTTP    = "xhttp"
+	TransportWS       = "ws"
+	TransportHysteria = "hysteria"
+)
+
+// 安全层
+const (
+	SecurityReality = "reality"
+	SecurityTLS     = "tls"
+)
+
+// 证书来源：CertSelfSigned 是 Agent 在本节点生成的自签证书；CertACME 是控制面按本节点 CSR
+// 签发的证书（DesiredState.AcmeCertificate），私钥是此前响应 CsrRequest 时生成的。
+const (
+	CertSelfSigned = "self-signed"
+	CertACME       = "acme"
+)
+
 type Transport struct {
 	Type string `json:"type"`
+	// Path 是 xhttp / ws 的 HTTP 路径
+	Path string `json:"path,omitempty"`
 }
 
-type RealitySecurity struct {
-	Type        string   `json:"type"`
-	Target      string   `json:"target"`
-	ServerNames []string `json:"serverNames"`
-	PrivateKey  string   `json:"privateKey"`
-	ShortIDs    []string `json:"shortIds"`
+type CertificateRef struct {
+	Source string `json:"source"`
+}
+
+// Security 是 Reality 或 TLS：按 Type 区分，只有对应类型的字段有值。
+type Security struct {
+	Type string `json:"type"`
+	// Reality
+	Target      string   `json:"target,omitempty"`
+	ServerNames []string `json:"serverNames,omitempty"`
+	PrivateKey  string   `json:"privateKey,omitempty"`
+	ShortIDs    []string `json:"shortIds,omitempty"`
+	// TLS
+	Certificate *CertificateRef `json:"certificate,omitempty"`
 }
 
 type Inbound struct {
-	Tag       string          `json:"tag"`
-	Protocol  string          `json:"protocol"`
-	Port      int             `json:"port"`
-	Transport Transport       `json:"transport"`
-	Security  RealitySecurity `json:"security"`
-	Flow      string          `json:"flow"`
+	Tag       string    `json:"tag"`
+	Protocol  string    `json:"protocol"`
+	Port      int       `json:"port"`
+	Transport Transport `json:"transport"`
+	Security  Security  `json:"security"`
+	Flow      string    `json:"flow"`
 }
 
 type User struct {
@@ -74,6 +111,13 @@ type DesiredState struct {
 	Routing     RoutingPolicy `json:"routing"`
 	Inbounds    []Inbound     `json:"inbounds"`
 	Users       []User        `json:"users"`
+	// AcmeCertificate 在有入站引用 acme 证书时提供
+	AcmeCertificate *AcmeCertificate `json:"acmeCertificate,omitempty"`
+}
+
+// AcmeCertificate 是控制面签发的证书链（PEM，叶子证书在前）。
+type AcmeCertificate struct {
+	PEM string `json:"pem"`
 }
 
 // ---------------- 消息 ----------------
@@ -88,6 +132,13 @@ type Hello struct {
 	OS              string  `json:"os"`
 	Arch            string  `json:"arch"`
 	Hostname        string  `json:"hostname"`
+	// SelfSignedCertificate 是本节点自签证书的公开部分，控制面据此生成订阅中的证书固定
+	SelfSignedCertificate *SelfSignedCertificate `json:"selfSignedCertificate,omitempty"`
+}
+
+type SelfSignedCertificate struct {
+	PEM        string `json:"pem"`
+	ServerName string `json:"serverName"`
 }
 
 type DesiredStateMessage struct {
@@ -201,6 +252,21 @@ type LiveUsage struct {
 	Entries   []UsageEntry `json:"entries"`
 }
 
+// CsrRequest（C→A）请 Agent 生成新私钥与包含 Hostnames 的 CSR。
+type CsrRequest struct {
+	Type      string   `json:"type"`
+	ID        string   `json:"id"`
+	Hostnames []string `json:"hostnames"`
+}
+
+// Csr（A→C）回复 CsrRequest。
+type Csr struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	RequestID string `json:"requestId"`
+	CSR       string `json:"csr"`
+}
+
 type EnrollRequest struct {
 	Token     string `json:"token"`
 	PublicKey string `json:"publicKey"`
@@ -242,6 +308,12 @@ func DecodeControl(data []byte) (any, error) {
 		return &m, nil
 	case "request_live_usage":
 		var m RequestLiveUsage
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return &m, nil
+	case "csr_request":
+		var m CsrRequest
 		if err := json.Unmarshal(data, &m); err != nil {
 			return nil, err
 		}

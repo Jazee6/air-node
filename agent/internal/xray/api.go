@@ -15,6 +15,7 @@ import (
 // UserAPI 是对 Xray HandlerService 的最小依赖：在不重启 Xray 的前提下热增删入站用户。
 type UserAPI interface {
 	AddVlessUser(ctx context.Context, tag, email, id, flow string) error
+	AddHysteriaUser(ctx context.Context, tag, email, auth string) error
 	RemoveUser(ctx context.Context, tag, email string) error
 }
 
@@ -32,6 +33,7 @@ const (
 	typeAddUser    = "xray.app.proxyman.command.AddUserOperation"
 	typeRemoveUser = "xray.app.proxyman.command.RemoveUserOperation"
 	typeVless      = "xray.proxy.vless.Account"
+	typeHysteria   = "xray.proxy.hysteria.account.Account"
 
 	apiTimeout = 5 * time.Second
 )
@@ -64,6 +66,15 @@ func (a *API) invoke(ctx context.Context, method string, req []byte) ([]byte, er
 // AddVlessUser 向入站 tag 添加一个 VLESS 用户（level 0）。
 func (a *API) AddVlessUser(ctx context.Context, tag, email, id, flow string) error {
 	op := typedMessage(typeAddUser, addUserOperation(user(email, typedMessage(typeVless, vlessAccount(id, flow)))))
+	if _, err := a.invoke(ctx, handlerService+"AlterInbound", alterInboundRequest(tag, op)); err != nil {
+		return fmt.Errorf("add user %s to %s: %w", email, tag, err)
+	}
+	return nil
+}
+
+// AddHysteriaUser 向 Hysteria2 入站 tag 添加一个用户（level 0），auth 为其认证密码。
+func (a *API) AddHysteriaUser(ctx context.Context, tag, email, auth string) error {
+	op := typedMessage(typeAddUser, addUserOperation(user(email, typedMessage(typeHysteria, hysteriaAccount(auth)))))
 	if _, err := a.invoke(ctx, handlerService+"AlterInbound", alterInboundRequest(tag, op)); err != nil {
 		return fmt.Errorf("add user %s to %s: %w", email, tag, err)
 	}
@@ -115,6 +126,9 @@ func vlessAccount(id, flow string) []byte {
 	b := appendString(nil, 1, id)
 	return appendString(b, 2, flow)
 }
+
+// hysteriaAccount: xray.proxy.hysteria.account.Account { string auth = 1; }
+func hysteriaAccount(auth string) []byte { return appendString(nil, 1, auth) }
 
 // user: xray.common.protocol.User { uint32 level = 1; string email = 2; TypedMessage account = 3; }
 // level 为 0，按 proto3 规则省略。

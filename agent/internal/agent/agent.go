@@ -40,6 +40,11 @@ const (
 	maxBackoff = time.Minute
 )
 
+// CSRGenerator 生成新私钥（只保存在本节点）与 CSR（tlscert.ACME）。
+type CSRGenerator interface {
+	NewCSR(hostnames []string) (string, error)
+}
+
 // Xray 是 Agent 对 Xray 管理器的依赖，便于测试替换。
 type Xray interface {
 	Apply(ctx context.Context, state protocol.DesiredState) error
@@ -62,6 +67,10 @@ type Agent struct {
 	UsageInterval time.Duration
 	// Online 提供每个用户的在线 IP 数，随状态上报；为 nil 时不上报
 	Online OnlineSource
+	// SelfSigned 是本节点自签证书的公开部分，随 hello 上报（ADR-0002）；为 nil 时不上报
+	SelfSigned *protocol.SelfSignedCertificate
+	// CSR 响应控制面的 csr_request；为 nil 时忽略该请求
+	CSR CSRGenerator
 
 	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
 	RetryInterval time.Duration
@@ -286,6 +295,10 @@ func (a *Agent) session(parent context.Context) error {
 		case *protocol.RequestLiveUsage:
 			a.notifyUsage(ctx, usageEvent{live: m})
 			continue
+		case *protocol.CsrRequest:
+			// 不进入 worker 队列：应用期望状态可能很慢，控制面只等待有限的时间
+			a.replyCSR(ctx, m)
+			continue
 		}
 		// 应用可能很慢（例如首次下载 Xray），不能阻塞读循环，否则心跳超时会断开连接
 		select {
@@ -417,6 +430,19 @@ func (a *Agent) worker(ctx context.Context) {
 	}
 }
 
+func (a *Agent) replyCSR(ctx context.Context, req *protocol.CsrRequest) {
+	if a.CSR == nil {
+		return
+	}
+	csr, err := a.CSR.NewCSR(req.Hostnames)
+	if err != nil {
+		a.Log.Error("generate csr", "err", err)
+		return
+	}
+	a.Log.Info("certificate requested", "hostnames", req.Hostnames)
+	a.send(ctx, protocol.Csr{Type: "csr", ID: newID(), RequestID: req.ID, CSR: csr})
+}
+
 func (a *Agent) hello() protocol.Hello {
 	hostname, _ := os.Hostname()
 	revision := a.revision()
@@ -434,6 +460,8 @@ func (a *Agent) hello() protocol.Hello {
 		OS:              OSName(),
 		Arch:            runtime.GOARCH,
 		Hostname:        hostname,
+
+		SelfSignedCertificate: a.SelfSigned,
 	}
 }
 

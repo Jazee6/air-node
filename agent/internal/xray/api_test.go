@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
-
-	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
 func TestAlterInboundEncoding(t *testing.T) {
@@ -60,13 +58,13 @@ func TestAPIAgainstRealXray(t *testing.T) {
 	if bin == "" {
 		t.Skip("XRAY_BIN not set")
 	}
-	raw, _ := os.ReadFile("../../../packages/protocol/fixtures/desired-state.json")
-	var msg protocol.DesiredStateMessage
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		t.Fatal(err)
-	}
+	msg := loadDesired(t, "desired-state.json")
 	msg.State.Inbounds[0].Port = freePort(t)
-	cfg, err := Render(msg.State)
+	// 加上 Hysteria2 入站，校验其账号类型的手工编码
+	hy := loadDesired(t, "desired-state-tls.json").State.Inbounds[1]
+	hy.Port = freePort(t)
+	msg.State.Inbounds = append(msg.State.Inbounds, hy)
+	cfg, err := Render(msg.State, testOptions(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +126,22 @@ func TestAPIAgainstRealXray(t *testing.T) {
 	emails, _ = api.InboundUserEmails(ctx, tag)
 	if !slices.Equal(emails, []string{"01JDV7Q4ZB8M6N1K2P3R4S5T72"}) {
 		t.Fatalf("users after remove = %v", emails)
+	}
+
+	// Hysteria2：热增删用户
+	if err := api.AddHysteriaUser(ctx, hy.Tag, "hy-user", "c1b2d3e4-0000-4000-8000-0000000000aa"); err != nil {
+		t.Fatal(err)
+	}
+	emails, _ = api.InboundUserEmails(ctx, hy.Tag)
+	if !slices.Contains(emails, "hy-user") || len(emails) != 3 {
+		t.Fatalf("hysteria users = %v", emails)
+	}
+	if err := api.RemoveUser(ctx, hy.Tag, "hy-user"); err != nil {
+		t.Fatal(err)
+	}
+	emails, _ = api.InboundUserEmails(ctx, hy.Tag)
+	if slices.Contains(emails, "hy-user") {
+		t.Fatalf("hysteria user not removed: %v", emails)
 	}
 
 	// StatsService：手工编码的 QueryStats 能被真实 Xray 接受（还没有流量时结果为空）

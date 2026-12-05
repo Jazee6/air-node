@@ -25,39 +25,25 @@ func UserIDFromEmail(email string) string { return email }
 
 type obj = map[string]any
 
+// Options 是渲染配置时用到的本节点资源。
+type Options struct {
+	// SelfSignedCert 与 SelfSignedKey 是自签证书的文件路径；有 TLS 入站时必须提供
+	SelfSignedCert string
+	SelfSignedKey  string
+	// AcmeCert 与 AcmeKey 是控制面签发的证书（链）与对应私钥；有入站引用 acme 证书时必须提供
+	AcmeCert string
+	AcmeKey  string
+}
+
 // Render 把期望状态渲染为完整的 Xray 配置（Agent 完全接管 Xray 配置）。
-func Render(state protocol.DesiredState) ([]byte, error) {
+func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 	inbounds := make([]any, 0, len(state.Inbounds))
 	for _, in := range state.Inbounds {
-		if in.Protocol != "vless" || in.Security.Type != "reality" || in.Transport.Type != "raw" {
-			return nil, fmt.Errorf("inbound %s: unsupported %s/%s/%s", in.Tag, in.Protocol, in.Transport.Type, in.Security.Type)
+		inbound, err := renderInbound(in, state.Users, opts)
+		if err != nil {
+			return nil, fmt.Errorf("inbound %s: %w", in.Tag, err)
 		}
-		clients := make([]any, 0, len(state.Users))
-		for _, u := range state.Users {
-			clients = append(clients, obj{"id": u.Credential, "email": UserEmail(u.ID), "flow": in.Flow})
-		}
-		shortIDs := in.Security.ShortIDs
-		if shortIDs == nil {
-			shortIDs = []string{}
-		}
-		inbounds = append(inbounds, obj{
-			"tag":      in.Tag,
-			"port":     in.Port,
-			"protocol": "vless",
-			"settings": obj{"clients": clients, "decryption": "none"},
-			"streamSettings": obj{
-				"network":  "raw",
-				"security": "reality",
-				"realitySettings": obj{
-					"target":      in.Security.Target,
-					"serverNames": in.Security.ServerNames,
-					"privateKey":  in.Security.PrivateKey,
-					"shortIds":    shortIDs,
-				},
-			},
-			// 嗅探只用于路由（屏蔽 BT），不改写目的地址
-			"sniffing": obj{"enabled": true, "destOverride": []string{"http", "tls", "quic"}, "routeOnly": true},
-		})
+		inbounds = append(inbounds, inbound)
 	}
 
 	// freedom 默认对 vless 等入站屏蔽私网地址；关闭“屏蔽内网”时需显式放行
@@ -91,4 +77,120 @@ func Render(state protocol.DesiredState) ([]byte, error) {
 		"routing": obj{"domainStrategy": "AsIs", "rules": rules},
 	}
 	return json.MarshalIndent(cfg, "", "  ")
+}
+
+func renderInbound(in protocol.Inbound, users []protocol.User, opts Options) (obj, error) {
+	stream, err := renderStream(in, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := obj{
+		"tag":            in.Tag,
+		"port":           in.Port,
+		"streamSettings": stream,
+		// 嗅探只用于路由（屏蔽 BT），不改写目的地址
+		"sniffing": obj{"enabled": true, "destOverride": []string{"http", "tls", "quic"}, "routeOnly": true},
+	}
+	clients := make([]any, 0, len(users))
+	switch in.Protocol {
+	case protocol.ProtocolVless:
+		for _, u := range users {
+			c := obj{"id": u.Credential, "email": UserEmail(u.ID)}
+			// flow 只用于 raw 传输（Vision）；XHTTP 与 WS 上必须为空
+			if in.Flow != "" {
+				c["flow"] = in.Flow
+			}
+			clients = append(clients, c)
+		}
+		out["protocol"] = "vless"
+		out["settings"] = obj{"clients": clients, "decryption": "none"}
+	case protocol.ProtocolHysteria2:
+		// 代理凭据即 Hysteria2 的认证密码（GLOSSARY：代理凭据）
+		for _, u := range users {
+			clients = append(clients, obj{"auth": u.Credential, "email": UserEmail(u.ID)})
+		}
+		out["protocol"] = "hysteria"
+		out["settings"] = obj{"version": 2, "clients": clients}
+	default:
+		return nil, fmt.Errorf("unsupported protocol %q", in.Protocol)
+	}
+	return out, nil
+}
+
+// renderStream 渲染传输层与安全层；只接受控制面会下发的组合
+func renderStream(in protocol.Inbound, opts Options) (obj, error) {
+	combo := in.Protocol + "/" + in.Transport.Type + "/" + in.Security.Type
+	switch combo {
+	case "vless/raw/reality":
+		shortIDs := in.Security.ShortIDs
+		if shortIDs == nil {
+			shortIDs = []string{}
+		}
+		return obj{
+			"network":  "raw",
+			"security": "reality",
+			"realitySettings": obj{
+				"target":      in.Security.Target,
+				"serverNames": in.Security.ServerNames,
+				"privateKey":  in.Security.PrivateKey,
+				"shortIds":    shortIDs,
+			},
+		}, nil
+	case "vless/xhttp/tls":
+		tls, err := tlsSettings(in.Security, opts, []string{"h2", "http/1.1"})
+		if err != nil {
+			return nil, err
+		}
+		return obj{
+			"network":       "xhttp",
+			"security":      "tls",
+			"tlsSettings":   tls,
+			"xhttpSettings": obj{"path": in.Transport.Path, "mode": "auto"},
+		}, nil
+	case "vless/ws/tls":
+		tls, err := tlsSettings(in.Security, opts, []string{"http/1.1"})
+		if err != nil {
+			return nil, err
+		}
+		return obj{
+			"network":     "ws",
+			"security":    "tls",
+			"tlsSettings": tls,
+			"wsSettings":  obj{"path": in.Transport.Path},
+		}, nil
+	case "hysteria2/hysteria/tls":
+		tls, err := tlsSettings(in.Security, opts, []string{"h3"})
+		if err != nil {
+			return nil, err
+		}
+		return obj{
+			"network":          "hysteria",
+			"security":         "tls",
+			"tlsSettings":      tls,
+			"hysteriaSettings": obj{"version": 2},
+		}, nil
+	}
+	return nil, fmt.Errorf("unsupported %s", combo)
+}
+
+func tlsSettings(sec protocol.Security, opts Options, alpn []string) (obj, error) {
+	if sec.Certificate == nil {
+		return nil, fmt.Errorf("tls without certificate")
+	}
+	var cert, key string
+	switch sec.Certificate.Source {
+	case protocol.CertSelfSigned:
+		cert, key = opts.SelfSignedCert, opts.SelfSignedKey
+	case protocol.CertACME:
+		cert, key = opts.AcmeCert, opts.AcmeKey
+	default:
+		return nil, fmt.Errorf("unsupported certificate source %q", sec.Certificate.Source)
+	}
+	if cert == "" || key == "" {
+		return nil, fmt.Errorf("%s certificate is not available", sec.Certificate.Source)
+	}
+	return obj{
+		"alpn":         alpn,
+		"certificates": []any{obj{"certificateFile": cert, "keyFile": key}},
+	}, nil
 }

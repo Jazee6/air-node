@@ -56,7 +56,7 @@ func stateWithPort(port int) protocol.DesiredState {
 		Routing:     protocol.RoutingPolicy{BlockPrivate: true},
 		Inbounds: []protocol.Inbound{{
 			Tag: "in1", Protocol: "vless", Port: port, Transport: protocol.Transport{Type: "raw"},
-			Security: protocol.RealitySecurity{Type: "reality", Target: "a.com:443", ServerNames: []string{"a.com"}, PrivateKey: "k"},
+			Security: protocol.Security{Type: "reality", Target: "a.com:443", ServerNames: []string{"a.com"}, PrivateKey: "k"},
 			Flow:     "xtls-rprx-vision",
 		}},
 		Users: []protocol.User{},
@@ -106,6 +106,14 @@ func (f *fakeAPI) AddVlessUser(_ context.Context, tag, email, id, flow string) e
 	return nil
 }
 
+func (f *fakeAPI) AddHysteriaUser(_ context.Context, tag, email, auth string) error {
+	if f.fail {
+		return errors.New("api down")
+	}
+	f.calls = append(f.calls, "add-hy2 "+tag+" "+email+" "+auth)
+	return nil
+}
+
 func (f *fakeAPI) RemoveUser(_ context.Context, tag, email string) error {
 	if f.fail {
 		return errors.New("api down")
@@ -118,6 +126,36 @@ func (m *Manager) pid() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.proc.cmd.Process.Pid
+}
+
+func TestManagerHotUpdatesHysteriaUsers(t *testing.T) {
+	m := newTestManager(t)
+	m.Options = Options{SelfSignedCert: "/c.pem", SelfSignedKey: "/k.pem"}
+	api := &fakeAPI{}
+	m.API = api
+	ctx := context.Background()
+	s := stateWithPort(443)
+	s.Inbounds = append(s.Inbounds, protocol.Inbound{
+		Tag: "hy", Protocol: protocol.ProtocolHysteria2, Port: 443,
+		Transport: protocol.Transport{Type: protocol.TransportHysteria},
+		Security:  protocol.Security{Type: protocol.SecurityTLS, Certificate: &protocol.CertificateRef{Source: protocol.CertSelfSigned}},
+	})
+	s.Users = []protocol.User{{ID: "u1", Credential: "c1"}}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	pid := m.pid()
+	s.Users = []protocol.User{{ID: "u1", Credential: "c1"}, {ID: "u2", Credential: "c2"}}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() != pid {
+		t.Fatal("xray was restarted")
+	}
+	want := []string{"add in1 u2 c2 xtls-rprx-vision", "add-hy2 hy u2 c2"}
+	if strings.Join(api.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %v", api.calls)
+	}
 }
 
 func TestManagerHotUpdatesUsers(t *testing.T) {
@@ -196,5 +234,56 @@ func TestManagerFirstStartFailure(t *testing.T) {
 	}
 	if m.Running() || m.Version() != nil {
 		t.Fatal("nothing should be running")
+	}
+}
+
+type fakeCerts struct {
+	installed []string
+	pruned    []string
+}
+
+func (f *fakeCerts) Install(chain string) (string, string, error) {
+	f.installed = append(f.installed, chain)
+	name := "/tls/acme-" + strings.TrimSpace(chain)
+	return name + ".crt", name + ".key", nil
+}
+
+func (f *fakeCerts) Prune(keep string) { f.pruned = append(f.pruned, keep) }
+
+// 续期后证书内容变化：文件名随之变化，配置变化使 Xray 重启加载新证书；生效后清理旧证书
+func TestManagerRestartsOnRenewedCertificate(t *testing.T) {
+	m := newTestManager(t)
+	certs := &fakeCerts{}
+	m.Certs = certs
+	ctx := context.Background()
+	s := stateWithPort(443)
+	s.Inbounds = append(s.Inbounds, protocol.Inbound{
+		Tag: "hy", Protocol: protocol.ProtocolHysteria2, Port: 443,
+		Transport: protocol.Transport{Type: protocol.TransportHysteria},
+		Security:  protocol.Security{Type: protocol.SecurityTLS, Certificate: &protocol.CertificateRef{Source: protocol.CertACME}},
+	})
+	s.AcmeCertificate = &protocol.AcmeCertificate{PEM: "one"}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(m.config), "/tls/acme-one.crt") {
+		t.Fatalf("config = %s", m.config)
+	}
+	pid := m.pid()
+	s.AcmeCertificate = &protocol.AcmeCertificate{PEM: "two"}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() == pid {
+		t.Fatal("xray was not restarted for the new certificate")
+	}
+	if strings.Join(certs.pruned, "|") != "/tls/acme-one.crt|/tls/acme-two.crt" {
+		t.Fatalf("pruned = %v", certs.pruned)
+	}
+
+	// 不支持 acme 证书的 Manager 拒绝应用
+	m.Certs = nil
+	if err := m.Apply(ctx, s); err == nil {
+		t.Fatal("expected error without cert store")
 	}
 }

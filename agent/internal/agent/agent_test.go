@@ -398,3 +398,46 @@ func TestLocalExpiryWhileDisconnected(t *testing.T) {
 		t.Fatalf("revision = %d, want 7", a.revision())
 	}
 }
+
+type fakeCSR struct{ hostnames []string }
+
+func (f *fakeCSR) NewCSR(hostnames []string) (string, error) {
+	f.hostnames = hostnames
+	return "-----BEGIN CERTIFICATE REQUEST-----\nZmFrZQ==\n-----END CERTIFICATE REQUEST-----\n", nil
+}
+
+// 正在应用（例如下载 Xray）时也要立即回复 csr_request：控制面只等待有限的时间
+func TestCSRRequestAnsweredDuringSlowApply(t *testing.T) {
+	key, _ := identity.NewKey()
+	cp := &fakeControlPlane{pub: key.Public().(ed25519.PublicKey), recv: make(chan map[string]any, 16), send: make(chan any, 16)}
+	srv := httptest.NewServer(cp)
+	defer srv.Close()
+	defer close(cp.send)
+
+	xr := &blockingXray{started: make(chan context.Context, 1), release: make(chan struct{})}
+	defer close(xr.release)
+	csr := &fakeCSR{}
+	a := &Agent{
+		ID:       &identity.Identity{Server: srv.URL, NodeID: "node1", PrivateKey: key},
+		StateDir: t.TempDir(),
+		Xray:     xr,
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		CSR:      csr,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = a.Run(ctx) }()
+
+	next(t, cp.recv, "hello")
+	cp.send <- protocol.DesiredStateMessage{Type: "desired_state", ID: "d1", Revision: 1, State: state(443)}
+	select {
+	case <-xr.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("apply not started")
+	}
+	cp.send <- protocol.CsrRequest{Type: "csr_request", ID: "r1", Hostnames: []string{"a.example.com"}}
+	reply := next(t, cp.recv, "csr")
+	if reply["requestId"] != "r1" || csr.hostnames[0] != "a.example.com" {
+		t.Fatalf("csr = %v", reply)
+	}
+}

@@ -21,6 +21,8 @@ import (
 	"github.com/Jazee6/air-node/agent/internal/enroll"
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/ledger"
+	"github.com/Jazee6/air-node/agent/internal/protocol"
+	"github.com/Jazee6/air-node/agent/internal/tlscert"
 	"github.com/Jazee6/air-node/agent/internal/version"
 	"github.com/Jazee6/air-node/agent/internal/xray"
 )
@@ -121,10 +123,18 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	log.Info("starting", "version", version.Version, "node", id.NodeID)
+	// 启动时就准备好自签证书：首个 hello 即可上报，控制面据此生成订阅中的证书固定
+	cert, err := tlscert.Ensure(filepath.Join(*stateDir, "tls"))
+	if err != nil {
+		return fmt.Errorf("self-signed certificate: %w", err)
+	}
+	certs := &tlscert.ACME{Dir: filepath.Join(*stateDir, "tls")}
 	mgr := &xray.Manager{
 		Installer:  &xray.Installer{Dir: filepath.Join(*stateDir, "xray"), ReleaseBase: *xrayRelease},
 		ConfigPath: filepath.Join(*stateDir, "xray-config.json"),
 		Log:        log,
+		Options:    xray.Options{SelfSignedCert: cert.CertFile, SelfSignedKey: cert.KeyFile},
+		Certs:      certs,
 	}
 	defer mgr.Stop()
 	book, err := ledger.Open(filepath.Join(*stateDir, "ledger.db"))
@@ -133,7 +143,11 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	defer book.Close()
 	log.Info("usage ledger opened", "epoch", book.Epoch())
-	a := &agent.Agent{ID: id, StateDir: *stateDir, Xray: mgr, Log: log, Ledger: book, Traffic: mgr, Online: mgr}
+	a := &agent.Agent{
+		ID: id, StateDir: *stateDir, Xray: mgr, Log: log, Ledger: book, Traffic: mgr, Online: mgr,
+		SelfSigned: &protocol.SelfSignedCertificate{PEM: cert.PEM, ServerName: cert.ServerName},
+		CSR:        certs,
+	}
 	return a.Run(ctx)
 }
 
