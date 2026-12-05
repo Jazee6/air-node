@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { ResetCycle } from "@airnode/domain";
-import type { HopRule, RealitySecurity, TlsSecurity } from "@airnode/protocol";
+import type { NodeTrafficDirection, ResetCycle } from "@airnode/domain";
+import type { HopRule, NodeTrafficCalibration, RealitySecurity, TlsSecurity } from "@airnode/protocol";
 import type { HopPorts, InboundNetwork } from "../../shared/inbounds.ts";
 import type { TuningSwitches } from "../../shared/tuning.ts";
 
@@ -120,8 +120,58 @@ export const node = sqliteTable("node", {
     .$type<HopRule[]>()
     .notNull()
     .default(sql`'[]'`),
+  /** 节点流量上限（字节，ADR-0007），空表示不限（只统计） */
+  trafficCapBytes: integer("traffic_cap_bytes"),
+  /** 计费方向 */
+  trafficDirection: text("traffic_direction", { enum: ["out", "both", "max"] })
+    .$type<NodeTrafficDirection>()
+    .notNull()
+    .default("out"),
+  /** 节点的重置周期，与用户的重置周期互不相关 */
+  trafficResetCycle: text("traffic_reset_cycle", { mode: "json" })
+    .$type<ResetCycle>()
+    .notNull()
+    .default(sql`'{"type":"monthly","day":1}'`),
+  /** every(nDays) 的起算时刻；空表示从节点创建时刻起算 */
+  trafficPeriodAnchor: integer("traffic_period_anchor", { mode: "timestamp_ms" }),
+  /** 管理员对节点流量的最近一次校准，随期望状态下发；Agent 对同一个 id 只应用一次 */
+  trafficCalibration: text("traffic_calibration", { mode: "json" }).$type<NodeTrafficCalibration>(),
   createdAt: createdAt(),
 });
+
+/**
+ * Agent 上报的节点流量（ADR-0007），每个 (节点, 周期) 一行：每小时一次，以及跨过预警线或上限时写入。
+ * 节点流量 = max(0, offset + 按计费方向折算的 rx/tx)，读取时按节点当前的计费方向计算。
+ */
+export const nodeTrafficPeriod = sqliteTable(
+  "node_traffic_period",
+  {
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => node.id, { onDelete: "cascade" }),
+    periodStart: integer("period_start").notNull(),
+    rx: integer("rx").notNull(),
+    tx: integer("tx").notNull(),
+    offset: integer("offset").notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.nodeId, t.periodStart] })],
+);
+
+/** 节点网卡流量的日汇总（实例时区的自然日），用于趋势图 */
+export const nodeTrafficDaily = sqliteTable(
+  "node_traffic_daily",
+  {
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => node.id, { onDelete: "cascade" }),
+    /** 实例时区当日 00:00 的毫秒时间戳 */
+    day: integer("day").notNull(),
+    rx: integer("rx").notNull(),
+    tx: integer("tx").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.nodeId, t.day] })],
+);
 
 /** 一次性接入令牌：只存哈希，24 小时后作废 */
 export const enrollmentToken = sqliteTable(

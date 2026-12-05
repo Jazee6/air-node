@@ -1,5 +1,5 @@
-import { ulid } from "@airnode/domain";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { dayStarts, directedBytes, startOfDayAt, ulid } from "@airnode/domain";
+import { and, asc, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
 import {
@@ -13,6 +13,7 @@ import {
 import { CDN_HTTPS_PORTS } from "../../shared/certificates.ts";
 import { RoutingPolicyInput } from "../../shared/routing-policy.ts";
 import { TuningInput } from "../../shared/tuning.ts";
+import { NodeTrafficCalibrationInput, NodeTrafficInput } from "../../shared/node-traffic.ts";
 import { agentUpgradable } from "../../shared/settings.ts";
 import { latestAgentVersion } from "../agent-release.ts";
 import { isStagingDirectory, readCertificateSettings } from "../certificate-settings.ts";
@@ -24,6 +25,8 @@ import { enrolledNodeIds, nodeConnection, pushDesiredState } from "../desired-st
 import { generateX25519KeyPair, randomHex, randomToken, sha256Hex } from "../lib/crypto.ts";
 import { vValidator } from "../lib/validator.ts";
 import type { NodeLiveInfo } from "../node-connection.ts";
+import { capEvent, nodePeriod, nodeTrafficColumns, type NodeTrafficView, nodeTrafficViews } from "../node-traffic.ts";
+import { writeEvents } from "../events.ts";
 import { readRoutingPolicy, writeRoutingPolicy } from "../routing-policy.ts";
 import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
@@ -63,10 +66,21 @@ async function liveInfo(env: Env, node: NodeRow): Promise<NodeLiveInfo> {
   }
 }
 
-function presentNode(node: NodeRow, live: NodeLiveInfo) {
-  const { agentPublicKey, ...rest } = node;
-  return { ...rest, enrolled: agentPublicKey !== null, live };
+function presentNode(node: NodeRow, live: NodeLiveInfo, traffic: NodeTrafficView) {
+  const { agentPublicKey, trafficCalibration: _c, ...rest } = node;
+  return { ...rest, enrolled: agentPublicKey !== null, live, traffic };
 }
+
+/** 节点流量趋势的天数 */
+const TRAFFIC_DAYS = 30;
+
+const NODE_EVENT_TYPES = [
+  "node.offline",
+  "node.online",
+  "node.over_cap",
+  "node.cap_restored",
+  "node.traffic_warning",
+] as const;
 
 type Certificate = typeof schema.certificate.$inferSelect;
 
@@ -203,9 +217,15 @@ async function checkPorts(
 export const nodeRoutes = new Hono<AppEnv>()
   // ---- 节点 ----
   .get("/nodes", async (c) => {
-    const nodes = await getDb(c.env.DB).select().from(schema.node).orderBy(asc(schema.node.createdAt));
-    const live = await Promise.all(nodes.map((n) => liveInfo(c.env, n)));
-    return c.json(nodes.map((n, i) => presentNode(n, live[i]!)));
+    const [nodes, settings] = await Promise.all([
+      getDb(c.env.DB).select().from(schema.node).orderBy(asc(schema.node.createdAt)),
+      readSettings(c.env.DB),
+    ]);
+    const [live, traffic] = await Promise.all([
+      Promise.all(nodes.map((n) => liveInfo(c.env, n))),
+      nodeTrafficViews(c.env.DB, nodes, settings.timezone),
+    ]);
+    return c.json(nodes.map((n, i) => presentNode(n, live[i]!, traffic.get(n.id)!)));
   })
   .post("/nodes", vValidator("json", NodeInput), async (c) => {
     const { name, trafficMultiplier } = c.req.valid("json");
@@ -234,9 +254,10 @@ export const nodeRoutes = new Hono<AppEnv>()
       certificateJob(c.env, node.certificateJobId),
       readSettings(c.env.DB),
     ]);
+    const traffic = (await nodeTrafficViews(c.env.DB, [node], instance.timezone)).get(node.id)!;
     const hosts = settings.zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, settings.zone.name) : null;
     return c.json({
-      ...presentNode(node, live),
+      ...presentNode(node, live, traffic),
       inbounds: inbounds.map(presentInbound),
       certificate: presentCertificate(certs.find((x) => x.source === "self-signed")),
       acmeCertificate: presentAcmeCertificate(certs.find((x) => x.source === "acme")),
@@ -316,6 +337,114 @@ export const nodeRoutes = new Hono<AppEnv>()
     await pushDesiredState(c.env, [id]);
     return c.json(updated);
   })
+  /**
+   * 修改节点流量上限、计费方向与重置周期（ADR-0007）。修改重置周期时从此刻重新起算（每 N 天）；
+   * 上限或计费方向改变节点超限状态时记录事件。
+   */
+  .patch("/nodes/:id/traffic", vValidator("param", IdParam), vValidator("json", NodeTrafficInput), async (c) => {
+    const { id } = c.req.valid("param");
+    const input = c.req.valid("json");
+    const db = getDb(c.env.DB);
+    const [node, settings] = await Promise.all([
+      db.select(nodeTrafficColumns).from(schema.node).where(eq(schema.node.id, id)).get(),
+      readSettings(c.env.DB),
+    ]);
+    if (!node) return c.json({ error: "not_found" }, 404);
+    const now = Date.now();
+    const cycleChanged = JSON.stringify(node.trafficResetCycle) !== JSON.stringify(input.resetCycle);
+    const next = {
+      ...node,
+      trafficCapBytes: input.capBytes,
+      trafficDirection: input.direction,
+      trafficResetCycle: input.resetCycle,
+      ...(cycleChanged ? { trafficPeriodAnchor: new Date(now) } : {}),
+    };
+    const [before, after] = await Promise.all([
+      nodeTrafficViews(c.env.DB, [node], settings.timezone, now),
+      nodeTrafficViews(c.env.DB, [next], settings.timezone, now),
+    ]);
+    await db
+      .update(schema.node)
+      .set({
+        trafficCapBytes: next.trafficCapBytes,
+        trafficDirection: next.trafficDirection,
+        trafficResetCycle: next.trafficResetCycle,
+        trafficPeriodAnchor: next.trafficPeriodAnchor,
+      })
+      .where(eq(schema.node.id, id));
+    // 周期改变时，Agent 重新上报前本周期没有数据：不据此记录事件
+    const event = cycleChanged ? null : capEvent(id, before.get(id)!.overCap, after.get(id)!.overCap);
+    await Promise.all([pushDesiredState(c.env, [id]), event ? writeEvents(c.env.DB, [event]) : null]);
+    return c.json({ traffic: after.get(id)! });
+  })
+  /**
+   * 校准本周期的节点流量：下发给 Agent（同一个校准只应用一次），并立即更新控制面的记录，
+   * 订阅与界面无需等待下一次上报。事件由 Agent 下一次上报时记录。
+   */
+  .post(
+    "/nodes/:id/traffic/calibration",
+    vValidator("param", IdParam),
+    vValidator("json", NodeTrafficCalibrationInput),
+    async (c) => {
+      const { id } = c.req.valid("param");
+      const { bytes } = c.req.valid("json");
+      const db = getDb(c.env.DB);
+      const [node, settings] = await Promise.all([
+        db.select(nodeTrafficColumns).from(schema.node).where(eq(schema.node.id, id)).get(),
+        readSettings(c.env.DB),
+      ]);
+      if (!node) return c.json({ error: "not_found" }, 404);
+      const now = Date.now();
+      const period = nodePeriod(node, now, settings.timezone);
+      const p = schema.nodeTrafficPeriod;
+      const row = await db
+        .select()
+        .from(p)
+        .where(and(eq(p.nodeId, id), eq(p.periodStart, period.start)))
+        .get();
+      const rx = row?.rx ?? 0;
+      const tx = row?.tx ?? 0;
+      const counter = {
+        rx,
+        tx,
+        offset: bytes - directedBytes(rx, tx, node.trafficDirection),
+        updatedAt: new Date(now),
+      };
+      await db.batch([
+        db
+          .update(schema.node)
+          .set({ trafficCalibration: { id: ulid(now), periodStart: period.start, bytes } })
+          .where(eq(schema.node.id, id)),
+        db
+          .insert(p)
+          .values({ nodeId: id, periodStart: period.start, ...counter })
+          .onConflictDoUpdate({ target: [p.nodeId, p.periodStart], set: counter }),
+      ]);
+      await pushDesiredState(c.env, [id]);
+      const views = await nodeTrafficViews(c.env.DB, [node], settings.timezone, now);
+      return c.json({ traffic: views.get(id)! });
+    },
+  )
+  /** 节点最近 30 天每天的网卡流量（实例时区的自然日；当前小时的数据可能尚未落库） */
+  .get("/nodes/:id/traffic/daily", vValidator("param", IdParam), async (c) => {
+    const { id } = c.req.valid("param");
+    const { timezone } = await readSettings(c.env.DB);
+    const now = Date.now();
+    const since = startOfDayAt(now - (TRAFFIC_DAYS - 1) * 86_400_000, timezone);
+    const d = schema.nodeTrafficDaily;
+    const rows = await getDb(c.env.DB)
+      .select({ day: d.day, rx: d.rx, tx: d.tx })
+      .from(d)
+      .where(and(eq(d.nodeId, id), gte(d.day, since)));
+    const byDay = new Map(rows.map((r) => [r.day, r]));
+    // 每天一个点（实例时区的 00:00），没有数据的日子为 0
+    const points = dayStarts(since, now, timezone).map((at) => ({
+      at,
+      rx: byDay.get(at)?.rx ?? 0,
+      tx: byDay.get(at)?.tx ?? 0,
+    }));
+    return c.json({ timezone, points });
+  })
   /** 最新发布的 Agent 版本（读取发布清单，缓存 10 分钟）；不可用时为 null */
   .get("/agent-release", async (c) => c.json({ version: await latestAgentVersion() }))
   /** 升级节点上的 Agent 到最新发布版本（ADR-0006：helper 验签后替换二进制） */
@@ -335,7 +464,7 @@ export const nodeRoutes = new Hono<AppEnv>()
     if ("error" in res) return c.json({ error: res.error }, 409);
     return c.json({ id: res.id, version: latest });
   })
-  /** 节点最近的上下线事件（node.offline / node.online） */
+  /** 节点最近的事件：上下线、节点超限、超限解除与流量预警 */
   .get("/nodes/:id/events", vValidator("param", IdParam), async (c) => {
     const { id } = c.req.valid("param");
     const rows = await getDb(c.env.DB)
@@ -343,7 +472,7 @@ export const nodeRoutes = new Hono<AppEnv>()
       .from(schema.events)
       .where(
         and(
-          inArray(schema.events.type, ["node.offline", "node.online"]),
+          inArray(schema.events.type, [...NODE_EVENT_TYPES]),
           sql`json_extract(${schema.events.payload}, '$.nodeId') = ${id}`,
         ),
       )

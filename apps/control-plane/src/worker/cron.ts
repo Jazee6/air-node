@@ -1,10 +1,11 @@
 import { currentPeriod, startOfDayAt, userStatus } from "@airnode/domain";
-import { lt } from "drizzle-orm";
+import { isNotNull, lt } from "drizzle-orm";
 import { getDb, schema } from "./db/index.ts";
 import { reconcileCertificates } from "./certificates.ts";
 import { enrolledNodeIds, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
 import { availabilityEvent, type DomainEvent, writeEvents } from "./events.ts";
 import { readSettings } from "./settings.ts";
+import { capEvent, nodePeriod, nodeTrafficColumns, nodeTrafficViews } from "./node-traffic.ts";
 import { billedByPeriod } from "./usage.ts";
 
 export const CRON_EVERY_5_MIN = "*/5 * * * *";
@@ -19,7 +20,10 @@ export const HOURLY_RETENTION_MS = 90 * DAY_MS;
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
   switch (controller.cron) {
     case CRON_EVERY_5_MIN:
-      await checkTransitions(env, controller.scheduledTime);
+      await Promise.all([
+        checkTransitions(env, controller.scheduledTime),
+        checkNodePeriods(env, controller.scheduledTime),
+      ]);
       return;
     case CRON_DAILY: {
       const nodes = await enrolledNodeIds(env.DB);
@@ -86,6 +90,41 @@ export async function checkTransitions(env: Env, windowEnd: number) {
     candidates.map((c) => c.user.id),
   );
   await Promise.all([pushDesiredState(env, nodes), writeEvents(env.DB, events)]);
+}
+
+/**
+ * 节点的周期切换（ADR-0007）：节点重置周期的起点落在 (windowEnd − 5 分钟, windowEnd] 的节点，
+ * 下发新的周期起止（Agent 已在本地按 periodEnd 清零），并在上一个周期超限时记录“节点超限解除”。
+ */
+export async function checkNodePeriods(env: Env, windowEnd: number) {
+  const windowStart = windowEnd - WINDOW_MS;
+  const [nodes, settings] = await Promise.all([
+    getDb(env.DB).select(nodeTrafficColumns).from(schema.node).where(isNotNull(schema.node.agentPublicKey)),
+    readSettings(env.DB),
+  ]);
+  const candidates = nodes.filter((n) => {
+    const start = nodePeriod(n, windowEnd, settings.timezone).start;
+    return start > windowStart && start <= windowEnd;
+  });
+  if (candidates.length === 0) return;
+  const events: DomainEvent[] = [];
+  const capped = candidates.filter((n) => n.trafficCapBytes !== null);
+  if (capped.length > 0) {
+    const after = await nodeTrafficViews(env.DB, capped, settings.timezone, windowEnd);
+    for (const n of capped) {
+      const start = after.get(n.id)!.period.start;
+      const before = await nodeTrafficViews(env.DB, [n], settings.timezone, start - 1);
+      const event = capEvent(n.id, before.get(n.id)!.overCap, after.get(n.id)!.overCap);
+      if (event) events.push(event);
+    }
+  }
+  await Promise.all([
+    pushDesiredState(
+      env,
+      candidates.map((n) => n.id),
+    ),
+    writeEvents(env.DB, events),
+  ]);
 }
 
 /**

@@ -17,6 +17,7 @@ import { isStagingDirectory, readCertificateSettings } from "./certificate-setti
 import { nodeHostnames } from "./certificates.ts";
 import { leafPem } from "./lib/x509.ts";
 import { readSettings } from "./settings.ts";
+import { overCapNodeIds } from "./node-traffic.ts";
 import { usageOf } from "./usage.ts";
 
 type UserRow = typeof schema.user.$inferSelect;
@@ -130,8 +131,14 @@ export function toProxy(
   }
 }
 
-/** 用户经节点组可用的全部入站，按节点与入站顺序排列；节点尚无公网 IP 时跳过 */
-export async function userProxies(d1: D1Database, user: UserRow): Promise<SubscriptionProxy[]> {
+export type UserProxies = {
+  proxies: SubscriptionProxy[];
+  /** 因节点超限而隐藏的代理数（ADR-0007） */
+  hiddenOverCap: number;
+};
+
+/** 用户经节点组可用的全部入站，按节点与入站顺序排列；节点尚无公网 IP 时跳过，超限的节点隐藏 */
+export async function userProxies(d1: D1Database, user: UserRow, now = Date.now()): Promise<UserProxies> {
   const db = getDb(d1);
   const [rows, { zone }] = await Promise.all([
     db
@@ -155,16 +162,24 @@ export async function userProxies(d1: D1Database, user: UserRow): Promise<Subscr
     readCertificateSettings(d1),
   ]);
   const nodeIds = [...new Set(rows.map((r) => r.node.id))];
-  const certRows =
+  const [certRows, overCap] =
     nodeIds.length === 0
-      ? []
-      : await db.select().from(schema.certificate).where(inArray(schema.certificate.nodeId, nodeIds));
+      ? [[], new Set<string>()]
+      : await Promise.all([
+          db.select().from(schema.certificate).where(inArray(schema.certificate.nodeId, nodeIds)),
+          readSettings(d1).then((s) => overCapNodeIds(d1, s.timezone, now, nodeIds)),
+        ]);
   const certsOf = (nodeId: string): NodeCertificates => ({
     selfSigned: certRows.find((c) => c.nodeId === nodeId && c.source === "self-signed") ?? null,
     acme: certRows.find((c) => c.nodeId === nodeId && c.source === "acme") ?? null,
   });
-  return rows.flatMap(({ inbound, node }) => {
+  let hiddenOverCap = 0;
+  const proxies = rows.flatMap(({ inbound, node }) => {
     if (!node.publicIp) return [];
+    if (overCap.has(node.id)) {
+      hiddenOverCap++;
+      return [];
+    }
     const cdnHost = zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, zone.name).cdn : null;
     const proxy = toProxy(
       inbound,
@@ -174,28 +189,38 @@ export async function userProxies(d1: D1Database, user: UserRow): Promise<Subscr
     );
     return proxy ? [proxy] : [];
   });
+  return { proxies, hiddenOverCap };
 }
 
-const REASONS: Record<Locale, Record<Exclude<UserStatus, "active"> | "no_nodes", string>> = {
-  zh: { disabled: "⚠️ 账号已禁用", expired: "⚠️ 已到期", over_quota: "⚠️ 流量已用尽", no_nodes: "⚠️ 暂无可用节点" },
+const REASONS: Record<Locale, Record<Exclude<UserStatus, "active"> | "no_nodes" | "node_over_cap", string>> = {
+  zh: {
+    disabled: "⚠️ 账号已禁用",
+    expired: "⚠️ 已到期",
+    over_quota: "⚠️ 流量已用尽",
+    no_nodes: "⚠️ 暂无可用节点",
+    node_over_cap: "⚠️ 节点流量已达上限",
+  },
   en: {
     disabled: "⚠️ Account disabled",
     expired: "⚠️ Expired",
     over_quota: "⚠️ Quota exceeded",
     no_nodes: "⚠️ No nodes available",
+    node_over_cap: "⚠️ Node traffic cap reached",
   },
 };
 
 /** 订阅中实际输出的代理：不可用用户或没有可用入站时为一个写明原因的占位节点 */
 export function subscriptionProxies(
   status: UserStatus,
-  proxies: SubscriptionProxy[],
+  { proxies, hiddenOverCap }: UserProxies,
   format: SubscriptionFormat,
   locale: Locale,
 ): SubscriptionProxy[] {
   if (status !== "active") return [placeholderProxy(REASONS[locale][status])];
   const list = filterForFormat(proxies, format);
-  return list.length > 0 ? list : [placeholderProxy(REASONS[locale].no_nodes)];
+  if (list.length > 0) return list;
+  // 全部可用节点都超限时写明原因
+  return [placeholderProxy(REASONS[locale][hiddenOverCap > 0 ? "node_over_cap" : "no_nodes"])];
 }
 
 export async function readTemplates(d1: D1Database): Promise<Partial<Record<TemplateFormat, string>>> {

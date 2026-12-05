@@ -10,6 +10,7 @@ import {
   type HelloMessage,
   type HopRule,
   type LiveUsageMessage,
+  type NodeTrafficReport,
   type PatchMessage,
   type RequestLiveUsageMessage,
   type StatusMessage,
@@ -17,7 +18,7 @@ import {
   type UpgradeAgentMessage,
   type UsageFlushMessage,
 } from "@airnode/protocol";
-import { ulid } from "@airnode/domain";
+import { startOfHour, ulid } from "@airnode/domain";
 import { DurableObject } from "cloudflare:workers";
 import { and, eq, isNull } from "drizzle-orm";
 import { reconcileCertificates } from "./certificates.ts";
@@ -28,6 +29,16 @@ import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
 import { buildDesiredState, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
 import { writeEvents } from "./events.ts";
 import { certificateFingerprint } from "./lib/crypto.ts";
+import {
+  persistEvents,
+  persistNodeTraffic,
+  shouldPersist,
+  trafficDelta,
+  type TrafficPending,
+  type TrafficPersisted,
+  type TrafficSeen,
+} from "./node-traffic.ts";
+import { readSettings } from "./settings.ts";
 import { recordUsageFlush } from "./usage.ts";
 
 /** Worker 验签通过后转发给 DO 时附带的来源 IP */
@@ -52,13 +63,15 @@ export type NodeLiveInfo = {
  * 只使用可休眠 WebSocket API；任何延迟任务都不得使用 setTimeout/setInterval（verification.md §4）。
  * 唯一例外是 liveUsage 与 requestCsr：计时器只存在于一次进行中的 RPC 内，结束时总会清除，不跨越空闲期。
  * 存储：desired（期望状态与 revision）、appliedRevision、lastAck、status、deployedCertificate、disconnectedAt、
- * nodeId、offlineAt、activeHops——全部覆盖写入。
+ * nodeId、offlineAt、activeHops、ntMeter（节点流量的上次累计值与未落库增量）、ntPersisted——全部覆盖写入。
  * 离线判定（architecture §7.3）用 DO alarm：断连时与每次收到 status 时把 alarm 推迟到 3 分钟后；
  * alarm 触发说明 3 分钟内既没有连接也没有状态上报，写入一次 node.offline。不在 Cron 中轮询各 DO。
  */
 export class NodeConnection extends DurableObject<Env> {
   /** 落库串行执行：D1 I/O 期间 DO 仍会处理其他消息，读改写必须排队（不跨越空闲期，不影响休眠） */
   private flushing: Promise<void> = Promise.resolve();
+  /** 节点流量落库串行执行（同上） */
+  private metering: Promise<void> = Promise.resolve();
   /**
    * 期望状态的“读 → 重新构建（D1 I/O）→ 写 → 推送”串行执行：否则并发的调用会把同一个 revision
    * 分配给不同的内容，之后的 patch 基于错误的状态计算。与 flushing 分开，落库触发 push 时不会互相等待。
@@ -144,6 +157,12 @@ export class NodeConnection extends DurableObject<Env> {
           this.ctx.storage.setAlarm(Date.now() + OFFLINE_AFTER_MS),
           status.helper ? this.saveActiveHops(nodeId, status.helper.hops) : null,
         ]);
+        if (status.nodeTraffic) {
+          const report = status.nodeTraffic;
+          const run = this.metering.then(() => this.onNodeTraffic(nodeId, report));
+          this.metering = run.catch(() => {});
+          await run.catch((err) => console.error("node traffic failed", err));
+        }
         return;
       }
       case "live_usage":
@@ -199,6 +218,40 @@ export class NodeConnection extends DurableObject<Env> {
             this.ctx.storage.delete("offlineAt"),
           ),
     ]);
+  }
+
+  /**
+   * 节点流量（ADR-0007）：每次上报都在 DO 存储中累加按小时分桶的网卡增量，只在整点变化、
+   * 周期变化、超限状态变化或跨过预警线时写入 D1，并记录超限 / 解除 / 预警事件。
+   * 上限与计费方向取自当前期望状态，与控制面推导节点超限时使用的一致。
+   */
+  private async onNodeTraffic(nodeId: string, r: NodeTrafficReport) {
+    const now = Date.now();
+    const stored = await this.ctx.storage.get<unknown>(["ntMeter", "ntPersisted", "desired"]);
+    const meter = stored.get("ntMeter") as { seen: TrafficSeen; pending: TrafficPending } | undefined;
+    const seen = meter?.seen;
+    const pending: TrafficPending = { ...(meter?.pending ?? {}) };
+    const prev = stored.get("ntPersisted") as TrafficPersisted | undefined;
+    const cfg = (stored.get("desired") as Desired | undefined)?.state.nodeTraffic;
+    const hour = startOfHour(now);
+    const delta = trafficDelta(seen, r);
+    if (delta.rx + delta.tx > 0) {
+      const cur = pending[hour] ?? { rx: 0, tx: 0 };
+      pending[hour] = { rx: cur.rx + delta.rx, tx: cur.tx + delta.tx };
+    }
+    const ntSeen: TrafficSeen = { epoch: r.epoch, totalRx: r.totalRx, totalTx: r.totalTx };
+    const capBytes = cfg?.capBytes ?? null;
+    const direction = cfg?.direction ?? "out";
+    const next = { periodStart: r.periodStart, hour, rx: r.rx, tx: r.tx, offset: r.offset, overCap: r.overCap };
+    if (!shouldPersist(prev, next, capBytes, direction)) {
+      await this.ctx.storage.put("ntMeter", { seen: ntSeen, pending });
+      return;
+    }
+    const { timezone } = await readSettings(this.env.DB);
+    await persistNodeTraffic(this.env.DB, nodeId, r, pending, timezone, now);
+    const { events, warnedPeriod } = persistEvents(nodeId, prev, next, capBytes, direction);
+    await writeEvents(this.env.DB, events);
+    await this.ctx.storage.put({ ntMeter: { seen: ntSeen, pending: {} }, ntPersisted: { ...next, warnedPeriod } });
   }
 
   /** helper 上报的已生效端口跳跃：变化时写入 D1，订阅据此决定是否写入端口跳跃 */

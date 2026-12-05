@@ -1,10 +1,11 @@
 import { currentPeriod, flushThreshold, isAvailable } from "@airnode/domain";
 import type { CertificateRef, DesiredInbound, DesiredState, DesiredUser } from "@airnode/protocol";
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
 import { type Db, getDb, schema } from "./db/index.ts";
 import { readRoutingPolicy } from "./routing-policy.ts";
 import { readSettings } from "./settings.ts";
 import { TUNING_OFF } from "../shared/tuning.ts";
+import { desiredNodeTraffic, nodeTrafficColumns, overCapNodeIds } from "./node-traffic.ts";
 import { usageOf } from "./usage.ts";
 
 /** 经节点组被授权使用某节点的用户（不考虑用户状态） */
@@ -25,8 +26,8 @@ async function grantedUsers(db: Db, nodeId: string) {
     .where(eq(schema.nodeGroupMember.nodeId, nodeId));
 }
 
-/** 授权使用某节点的各用户可达的节点数（落库阈值公式中的 k） */
-async function reachableNodeCounts(db: Db, nodeId: string): Promise<Map<string, number>> {
+/** 授权使用某节点的各用户可达的节点数（落库阈值公式中的 k）；超限的节点不计入 */
+async function reachableNodeCounts(db: Db, nodeId: string, overCap: ReadonlySet<string>): Promise<Map<string, number>> {
   const ung = schema.userNodeGroup;
   const m = schema.nodeGroupMember;
   const granted = db
@@ -38,7 +39,11 @@ async function reachableNodeCounts(db: Db, nodeId: string): Promise<Map<string, 
     .select({ userId: ung.userId, k: sql<number>`count(distinct ${m.nodeId})` })
     .from(ung)
     .innerJoin(m, eq(m.groupId, ung.groupId))
-    .where(inArray(ung.userId, granted))
+    .where(
+      overCap.size > 0
+        ? and(inArray(ung.userId, granted), notInArray(m.nodeId, [...overCap]))
+        : inArray(ung.userId, granted),
+    )
     .groupBy(ung.userId);
   return new Map(rows.map((r) => [r.userId, Number(r.k)]));
 }
@@ -46,7 +51,9 @@ async function reachableNodeCounts(db: Db, nodeId: string): Promise<Map<string, 
 /** 由 D1 构建某个节点的完整期望状态 */
 export async function buildDesiredState(d1: D1Database, nodeId: string, now = Date.now()): Promise<DesiredState> {
   const db = getDb(d1);
-  const [inbounds, routing, granted, settings, node, counts, certs] = await Promise.all([
+  const settings = await readSettings(d1);
+  const overCap = await overCapNodeIds(d1, settings.timezone, now);
+  const [inbounds, routing, granted, node, counts, certs] = await Promise.all([
     db
       .select()
       .from(schema.inbound)
@@ -54,9 +61,9 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
       .orderBy(asc(schema.inbound.sortOrder), asc(schema.inbound.createdAt)),
     readRoutingPolicy(d1),
     grantedUsers(db, nodeId),
-    readSettings(d1),
     db
       .select({
+        ...nodeTrafficColumns,
         multiplier: schema.node.trafficMultiplier,
         tuning: schema.node.tuning,
         tuningGeneration: schema.node.tuningGeneration,
@@ -64,7 +71,7 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
       .from(schema.node)
       .where(eq(schema.node.id, nodeId))
       .get(),
-    reachableNodeCounts(db, nodeId),
+    reachableNodeCounts(db, nodeId, overCap),
     db
       .select({ source: schema.certificate.source, certPem: schema.certificate.certPem })
       .from(schema.certificate)
@@ -110,6 +117,7 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
     users,
     ...(acme && tlsInbounds.length > 0 ? { acmeCertificate: { pem: acme.certPem } } : {}),
     tuning: { ...(node?.tuning ?? TUNING_OFF), generation: node?.tuningGeneration ?? 0 },
+    ...(node ? { nodeTraffic: desiredNodeTraffic(node, now, settings.timezone) } : {}),
   };
 }
 

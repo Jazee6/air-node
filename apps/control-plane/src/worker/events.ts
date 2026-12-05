@@ -6,7 +6,13 @@ export type DomainEvent =
   | { type: "user.unavailable"; payload: { userId: string; status: Exclude<UserStatus, "active"> } }
   | { type: "user.restored"; payload: { userId: string } }
   | { type: "node.offline"; payload: { nodeId: string } }
-  | { type: "node.online"; payload: { nodeId: string } };
+  | { type: "node.online"; payload: { nodeId: string } }
+  /** 节点超限（ADR-0007）：节点流量达到节点流量上限 */
+  | { type: "node.over_cap"; payload: { nodeId: string } }
+  /** 节点超限解除：周期重置、上限提高或校准 */
+  | { type: "node.cap_restored"; payload: { nodeId: string } }
+  /** 节点流量首次达到上限的 90%（每周期一次） */
+  | { type: "node.traffic_warning"; payload: { nodeId: string } };
 
 export function eventRow(e: DomainEvent, now = Date.now()) {
   return { id: ulid(now), type: e.type, payload: e.payload, createdAt: new Date(now) };
