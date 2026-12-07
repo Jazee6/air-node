@@ -46,3 +46,11 @@ func TestHelloRequestsFullSyncWithoutNodeTraffic(t *testing.T) {
 		t.Fatalf("revision = %d, want 7", got)
 	}
 }
+
+func TestHelloReportsCapabilities(t *testing.T) {
+	a := &Agent{Xray: &fakeXray{}}
+	caps := a.hello().Capabilities
+	if len(caps) == 0 || caps[0] != protocol.CapabilityOutboundsV2 {
+		t.Fatalf("capabilities = %v, want %q", caps, protocol.CapabilityOutboundsV2)
+	}
+}

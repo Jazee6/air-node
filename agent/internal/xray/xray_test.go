@@ -169,7 +169,7 @@ func TestRenderedConfigPassesXrayTest(t *testing.T) {
 	if err := os.WriteFile(opts.AcmeCert, []byte(acmeMsg.State.AcmeCertificate.PEM), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, fixture := range []string{"desired-state.json", "desired-state-tls.json", "desired-state-acme.json"} {
+	for _, fixture := range []string{"desired-state.json", "desired-state-tls.json", "desired-state-acme.json", "desired-state-outbounds.json"} {
 		msg := loadDesired(t, fixture)
 		for _, routing := range []protocol.RoutingPolicy{{BlockPrivate: true}, {BlockPrivate: false, BlockBittorrent: true}} {
 			msg.State.Routing = routing
@@ -393,5 +393,99 @@ func TestRenderTLSInbounds(t *testing.T) {
 	}
 	if got.Inbounds[3].Stream["wsSettings"].(map[string]any)["path"] != "/ws" {
 		t.Fatalf("ws = %v", got.Inbounds[3].Stream)
+	}
+}
+
+func TestRenderOutboundsRoutingAndRelay(t *testing.T) {
+	msg := loadDesired(t, "desired-state-outbounds.json")
+	cfg, err := Render(msg.State, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(cfg, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	// 仅落地节点（0 用户 + 1 中继凭据）：clients 含 relay: 前缀的中继凭据
+	in := got["inbounds"].([]any)[0].(map[string]any)
+	clients := in["settings"].(map[string]any)["clients"].([]any)
+	if len(clients) != 1 {
+		t.Fatalf("clients = %d, want 1 relay credential", len(clients))
+	}
+	rc := clients[0].(map[string]any)
+	if rc["email"] != "relay:01JDV7Q4ZB8M6N1K2P3R4S5TB1" || rc["id"] != "c1b2d3e4-0000-4000-8000-0000000000cc" || rc["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("relay client = %v", rc)
+	}
+
+	// 第 5 层默认出站排序：defaultOutbound (01JDV7Q4ZB8M6N1K2P3R4S5TA4) 在首位
+	outbounds := got["outbounds"].([]any)
+	if len(outbounds) != 7 {
+		t.Fatalf("outbounds = %d, want 7 (2 builtin + 5 custom)", len(outbounds))
+	}
+	first := outbounds[0].(map[string]any)
+	if first["tag"] != "01JDV7Q4ZB8M6N1K2P3R4S5TA4" || first["protocol"] != "vless" {
+		t.Fatalf("first outbound = %v, want defaultOutbound", first)
+	}
+	// 验证 wireguard、socks、http TLS、hysteria2 字段
+	byTag := map[string]map[string]any{}
+	for _, raw := range outbounds {
+		o := raw.(map[string]any)
+		byTag[o["tag"].(string)] = o
+	}
+	wg := byTag["01JDV7Q4ZB8M6N1K2P3R4S5TA1"]["settings"].(map[string]any)
+	if wg["mtu"].(float64) != 1280 || len(wg["reserved"].([]any)) != 3 {
+		t.Fatalf("wg settings = %v", wg)
+	}
+	httpOut := byTag["01JDV7Q4ZB8M6N1K2P3R4S5TA3"]
+	httpTLS := httpOut["streamSettings"].(map[string]any)["tlsSettings"].(map[string]any)
+	if httpTLS["pinnedPeerCertSha256"] == "" {
+		t.Fatalf("http tls missing pin: %v", httpTLS)
+	}
+	hyOut := byTag["01JDV7Q4ZB8M6N1K2P3R4S5TA5"]
+	if hyOut["protocol"] != "hysteria" {
+		t.Fatalf("hysteria outbound protocol = %v", hyOut["protocol"])
+	}
+	hyStream := hyOut["streamSettings"].(map[string]any)
+	if hyStream["hysteriaSettings"].(map[string]any)["auth"] != "c1b2d3e4-0000-4000-8000-0000000000bb" {
+		t.Fatalf("hysteria auth = %v", hyStream["hysteriaSettings"])
+	}
+
+	// 路由：第 1 层 API 封禁 -> 第 2 层 private & bt -> 第 3/4 层自定义规则，含 ips 自动切 IPIfNonMatch
+	routing := got["routing"].(map[string]any)
+	if routing["domainStrategy"] != "IPIfNonMatch" {
+		t.Fatalf("domainStrategy = %v, want IPIfNonMatch", routing["domainStrategy"])
+	}
+	rules := routing["rules"].([]any)
+	if len(rules) != 5 {
+		t.Fatalf("rules len = %d, want 5 (api + private + bt + 2 custom)", len(rules))
+	}
+	if rules[0].(map[string]any)["port"] != "10085" || rules[0].(map[string]any)["outboundTag"] != "block" {
+		t.Fatalf("layer 1 must block api: %v", rules[0])
+	}
+	if rules[3].(map[string]any)["outboundTag"] != "01JDV7Q4ZB8M6N1K2P3R4S5TA1" {
+		t.Fatalf("custom rule 1 = %v", rules[3])
+	}
+	if rules[4].(map[string]any)["outboundTag"] != "direct" {
+		t.Fatalf("custom rule 2 = %v", rules[4])
+	}
+
+	// 不含 ips 规则时保持 AsIs
+	msg.State.RoutingRules = msg.State.RoutingRules[:1]
+	cfg2, err := Render(msg.State, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got2 map[string]any
+	_ = json.Unmarshal(cfg2, &got2)
+	if got2["routing"].(map[string]any)["domainStrategy"] != "AsIs" {
+		t.Fatalf("domainStrategy without ips = %v, want AsIs", got2["routing"].(map[string]any)["domainStrategy"])
+	}
+
+	// 未知默认出站报错
+	bad := msg.State
+	bad.DefaultOutbound = "missing"
+	if _, err := Render(bad, Options{}); err == nil {
+		t.Fatal("expected error for unknown defaultOutbound")
 	}
 }

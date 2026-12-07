@@ -7,6 +7,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    readonly body?: Record<string, unknown>,
   ) {
     super(code);
   }
@@ -20,8 +21,8 @@ export async function unwrap<T extends { ok: boolean; status: number; json(): Pr
 ): Promise<OkBody<T>> {
   const res = await promise;
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new ApiError(res.status, body.error ?? "unknown");
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown> & { error?: string };
+    throw new ApiError(res.status, body.error ?? "unknown", body);
   }
   return (await res.json()) as OkBody<T>;
 }

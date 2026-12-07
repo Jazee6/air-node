@@ -42,6 +42,8 @@ func TestParseStats(t *testing.T) {
 		stat("user>>>u1>>>traffic>>>downlink", 2000),
 		stat("user>>>u2>>>traffic>>>downlink", 5),
 		stat("user>>>u3>>>traffic>>>downlink", 0),
+		stat("user>>>relay:out1>>>traffic>>>uplink", 9999),
+		stat("user>>>relay:out1>>>traffic>>>downlink", 8888),
 		stat("user>>>u1>>>online", 3),
 		stat("inbound>>>api>>>traffic>>>uplink", 9),
 	} {
@@ -87,7 +89,7 @@ func TestParseUsersStats(t *testing.T) {
 		return appendMessage(b, 3, nil)
 	}
 	var resp []byte
-	for _, u := range [][]byte{user("u1", "1.1.1.1", "2.2.2.2"), user("u2", "3.3.3.3"), user("u3")} {
+	for _, u := range [][]byte{user("u1", "1.1.1.1", "2.2.2.2"), user("u2", "3.3.3.3"), user("relay:out1", "4.4.4.4"), user("u3")} {
 		resp = appendMessage(resp, 1, u)
 	}
 	got, err := parseUsersStats(resp)

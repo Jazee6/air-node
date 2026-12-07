@@ -528,6 +528,7 @@ func (a *Agent) hello() protocol.Hello {
 		Hostname:        hostname,
 
 		SelfSignedCertificate: a.SelfSigned,
+		Capabilities:          []string{protocol.CapabilityOutboundsV2},
 	}
 }
 

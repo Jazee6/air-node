@@ -6,6 +6,7 @@ import { reconcileCertificates, syncNodeDns } from "../certificates.ts";
 import { SIGNATURE_WINDOW_SECONDS } from "../constants.ts";
 import { getDb, schema } from "../db/index.ts";
 import { nodeConnection } from "../desired-state.ts";
+import { pushChainSourcesForTarget } from "../outbounds.ts";
 import { sha256Hex, verifyEd25519 } from "../lib/crypto.ts";
 import { parseClientIp } from "../lib/ip.ts";
 import { vValidator } from "../lib/validator.ts";
@@ -112,7 +113,12 @@ export const agentRoutes = new Hono<AppEnv>()
         .update(schema.node)
         .set(parsed.family === "ipv4" ? { publicIpv4: parsed.ip } : { publicIpv6: parsed.ip })
         .where(eq(schema.node.id, nodeId));
-      c.executionCtx.waitUntil(reconcileCertificates(c.env, [nodeId]));
+      c.executionCtx.waitUntil(
+        Promise.all([
+          reconcileCertificates(c.env, [nodeId]),
+          pushChainSourcesForTarget(c.env, nodeId).catch((err) => console.error("push chain sources failed", err)),
+        ]),
+      );
     }
     return c.json({ family: parsed.family, ip: parsed.ip, changed });
   })
@@ -140,7 +146,12 @@ export const agentRoutes = new Hono<AppEnv>()
         .update(schema.node)
         .set(family === "ipv4" ? { publicIpv4: null } : { publicIpv6: null })
         .where(eq(schema.node.id, nodeId));
-      c.executionCtx.waitUntil(syncNodeDns(c.env, nodeId).catch((err) => console.error("sync dns failed", err)));
+      c.executionCtx.waitUntil(
+        Promise.all([
+          syncNodeDns(c.env, nodeId).catch((err) => console.error("sync dns failed", err)),
+          pushChainSourcesForTarget(c.env, nodeId).catch((err) => console.error("push chain sources failed", err)),
+        ]),
+      );
     }
     return c.json({ family, cleared });
   });

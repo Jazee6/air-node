@@ -21,6 +21,8 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "upgrade-agent.json": ControlMessage,
   "csr.json": AgentMessage,
   "hello-cert.json": AgentMessage,
+  "hello-v2.json": AgentMessage,
+  "desired-state-outbounds.json": ControlMessage,
   "patch.json": ControlMessage,
   "usage-flush.json": AgentMessage,
   "usage-flush-ack.json": ControlMessage,
@@ -105,6 +107,16 @@ describe("消息校验", () => {
 
   it("旧版 Agent 的 hello 不带证书", () => {
     expect(v.safeParse(AgentMessage, fixture("hello.json")).success).toBe(true);
+  });
+
+  it("拒绝保留出站 tag 与空匹配条件的路由规则", () => {
+    const msg = structuredClone(fixture("desired-state-outbounds.json")) as any;
+    msg.state.outbounds[0].tag = "direct";
+    expect(v.safeParse(ControlMessage, msg).success).toBe(false);
+
+    const emptyRule = structuredClone(fixture("desired-state-outbounds.json")) as any;
+    emptyRule.state.routingRules = [{ outboundTag: "direct" }];
+    expect(v.safeParse(ControlMessage, emptyRule).success).toBe(false);
   });
 
   it("签名内容为 nodeId|timestamp|path", () => {

@@ -1,5 +1,12 @@
-import { dayStarts, directedBytes, startOfDayAt, ulid } from "@airnode/domain";
-import { and, asc, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import {
+  collectReferencedOutboundIds,
+  compileNodeRoutingRules,
+  dayStarts,
+  directedBytes,
+  startOfDayAt,
+  ulid,
+} from "@airnode/domain";
+import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
 import {
@@ -25,6 +32,12 @@ import { ENROLLMENT_TOKEN_TTL_MS, RESERVED_PORTS } from "../constants.ts";
 import { type Db, getDb, schema } from "../db/index.ts";
 import type { InboundSecurity, InboundTransport } from "../db/schema.ts";
 import { enrolledNodeIds, nodeConnection, pushDesiredState } from "../desired-state.ts";
+import {
+  inboundOutboundReferences,
+  nodeOutboundReferences,
+  pushChainSourcesForTarget,
+  resolveOutbounds,
+} from "../outbounds.ts";
 import { generateX25519KeyPair, randomHex, randomToken, sha256Hex } from "../lib/crypto.ts";
 import { vValidator } from "../lib/validator.ts";
 import type { NodeLiveInfo } from "../node-connection.ts";
@@ -55,6 +68,7 @@ const OFFLINE: NodeLiveInfo = {
   disconnectedAt: null,
   desiredRevision: 0,
   appliedRevision: null,
+  capabilities: [],
   lastAck: null,
   status: null,
 };
@@ -214,15 +228,39 @@ async function checkPorts(
 export const nodeRoutes = new Hono<AppEnv>()
   // ---- 节点 ----
   .get("/nodes", async (c) => {
-    const [nodes, settings] = await Promise.all([
-      getDb(c.env.DB).select().from(schema.node).orderBy(asc(schema.node.createdAt)),
+    const db = getDb(c.env.DB);
+    const [nodes, settings, enabledRules, chainTargets] = await Promise.all([
+      db.select().from(schema.node).orderBy(asc(schema.node.createdAt)),
       readSettings(c.env.DB),
+      db
+        .select({ nodeId: schema.routingRule.nodeId })
+        .from(schema.routingRule)
+        .where(eq(schema.routingRule.enabled, true)),
+      db
+        .select({ targetNodeId: schema.outbound.targetNodeId })
+        .from(schema.outbound)
+        .where(eq(schema.outbound.type, "managed_chain")),
     ]);
     const [live, traffic] = await Promise.all([
       Promise.all(nodes.map((n) => liveInfo(c.env, n))),
       nodeTrafficViews(c.env.DB, nodes, settings.timezone),
     ]);
-    return c.json(nodes.map((n, i) => presentNode(n, live[i]!, traffic.get(n.id)!)));
+    const hasGlobalRule = enabledRules.some((r) => r.nodeId === null);
+    const nodesWithRule = new Set(enabledRules.map((r) => r.nodeId).filter((x): x is string => Boolean(x)));
+    const relayTargets = new Set(chainTargets.map((r) => r.targetNodeId).filter((x): x is string => Boolean(x)));
+    return c.json(
+      nodes.map((n, i) => {
+        const nodeLive = live[i]!;
+        const usesV2 =
+          Boolean(n.defaultOutboundId) || hasGlobalRule || nodesWithRule.has(n.id) || relayTargets.has(n.id);
+        const v2OutboundsUnsupported =
+          usesV2 && n.agentPublicKey !== null && !nodeLive.capabilities.includes("outbounds-v2");
+        return {
+          ...presentNode(n, nodeLive, traffic.get(n.id)!),
+          v2OutboundsUnsupported,
+        };
+      }),
+    );
   })
   .post("/nodes", vValidator("json", NodeInput), async (c) => {
     const { name, trafficMultiplier } = c.req.valid("json");
@@ -239,7 +277,7 @@ export const nodeRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const node = await db.select().from(schema.node).where(eq(schema.node.id, id)).get();
     if (!node) return c.json({ error: "not_found" }, 404);
-    const [inbounds, live, certs, settings, job, instance] = await Promise.all([
+    const [inbounds, live, certs, settings, job, instance, allRules, relayChains] = await Promise.all([
       db
         .select()
         .from(schema.inbound)
@@ -250,12 +288,60 @@ export const nodeRoutes = new Hono<AppEnv>()
       readCertificateSettings(c.env.DB),
       certificateJob(c.env, node.certificateJobId),
       readSettings(c.env.DB),
+      db
+        .select()
+        .from(schema.routingRule)
+        .where(or(eq(schema.routingRule.nodeId, id), isNull(schema.routingRule.nodeId)))
+        .orderBy(asc(schema.routingRule.priority), asc(schema.routingRule.createdAt)),
+      db
+        .select({ id: schema.outbound.id })
+        .from(schema.outbound)
+        .where(and(eq(schema.outbound.type, "managed_chain"), eq(schema.outbound.targetNodeId, id))),
     ]);
     const traffic = (await nodeTrafficViews(c.env.DB, [node], instance.timezone)).get(node.id)!;
     const hosts = settings.zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, settings.zone.name) : null;
+
+    const nodeRules = allRules.filter((r) => r.nodeId === id);
+    const compiled = compileNodeRoutingRules(
+      id,
+      allRules.map((r) => ({
+        id: r.id,
+        nodeId: r.nodeId,
+        enabled: r.enabled,
+        priority: r.priority,
+        match: r.match,
+        action: r.action,
+        outboundId: r.outboundId,
+        createdAt: r.createdAt.getTime(),
+      })),
+    );
+    const refIds = collectReferencedOutboundIds(node.defaultOutboundId, compiled);
+    const chainWarnings: Array<{ outboundId: string; outboundName: string; reason: string }> = [];
+    if (refIds.length > 0) {
+      const refOutbounds = await db
+        .select()
+        .from(schema.outbound)
+        .where(and(inArray(schema.outbound.id, refIds), eq(schema.outbound.type, "managed_chain")));
+      if (refOutbounds.length > 0) {
+        const resolved = await resolveOutbounds(c.env.DB, refOutbounds);
+        for (const out of refOutbounds) {
+          const synth = resolved.get(out.id);
+          if (synth && !synth.ok) {
+            chainWarnings.push({ outboundId: out.id, outboundName: out.name, reason: synth.reason });
+          }
+        }
+      }
+    }
+    const usesV2 = Boolean(node.defaultOutboundId) || compiled.length > 0 || relayChains.length > 0;
+    const v2OutboundsUnsupported =
+      usesV2 && node.agentPublicKey !== null && !live.capabilities.includes("outbounds-v2");
+
     return c.json({
       ...presentNode(node, live, traffic),
       inbounds: inbounds.map(presentInbound),
+      routingRules: nodeRules,
+      chainWarnings,
+      v2OutboundsUnsupported,
       certificate: presentCertificate(certs.find((x) => x.source === "self-signed")),
       acmeCertificate: presentAcmeCertificate(certs.find((x) => x.source === "acme")),
       certificateJob: job && node.certificateJobAt ? { ...job, startedAt: node.certificateJobAt } : null,
@@ -280,6 +366,10 @@ export const nodeRoutes = new Hono<AppEnv>()
   .delete("/nodes/:id", vValidator("param", IdParam), async (c) => {
     const { id } = c.req.valid("param");
     const db = getDb(c.env.DB);
+    const refs = await nodeOutboundReferences(db, id);
+    if (refs.outbounds.length > 0) {
+      return c.json({ error: "node_referenced_by_outbound", references: refs }, 409);
+    }
     const deleted = await db
       .delete(schema.node)
       .where(eq(schema.node.id, id))
@@ -542,12 +632,18 @@ export const nodeRoutes = new Hono<AppEnv>()
       throw err;
     }
     await pushDesiredState(c.env, [existing.nodeId]);
+    await pushChainSourcesForTarget(c.env, existing.nodeId);
     reconcileLater(c, existing.nodeId);
     return c.json({ ok: true as const });
   })
   .delete("/inbounds/:id", vValidator("param", IdParam), async (c) => {
     const { id } = c.req.valid("param");
-    const deleted = await getDb(c.env.DB)
+    const db = getDb(c.env.DB);
+    const refs = await inboundOutboundReferences(db, id);
+    if (refs.outbounds.length > 0) {
+      return c.json({ error: "inbound_referenced_by_outbound", references: refs }, 409);
+    }
+    const deleted = await db
       .delete(schema.inbound)
       .where(eq(schema.inbound.id, id))
       .returning({ nodeId: schema.inbound.nodeId })

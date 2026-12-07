@@ -3,6 +3,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { acmeDirectoryUrl, readCertificateSettings } from "./certificate-settings.ts";
 import { getDb, schema } from "./db/index.ts";
 import { pushDesiredState } from "./desired-state.ts";
+import { pushChainSourcesForTarget } from "./outbounds.ts";
 import { CloudflareDns } from "./lib/cloudflare.ts";
 import { certificateFingerprint, pemToDer } from "./lib/crypto.ts";
 import { certificateValidity, leafPem } from "./lib/x509.ts";
@@ -113,6 +114,7 @@ export async function syncNodeDns(env: Env, nodeId: string): Promise<void> {
     if (node.dnsSyncedZone === settings.zone.id) {
       await Promise.all([dns.removeAddress(hosts.direct), dns.removeAddress(hosts.cdn)]);
       await db.update(schema.node).set({ dnsSyncedZone: null }).where(eq(schema.node.id, nodeId));
+      await pushChainSourcesForTarget(env, nodeId).catch((err) => console.error("push chain sources failed", err));
     }
     return;
   }
@@ -122,6 +124,7 @@ export async function syncNodeDns(env: Env, nodeId: string): Promise<void> {
   else await dns.removeAddress(hosts.cdn);
   if (node.dnsSyncedZone !== settings.zone.id) {
     await db.update(schema.node).set({ dnsSyncedZone: settings.zone.id }).where(eq(schema.node.id, nodeId));
+    await pushChainSourcesForTarget(env, nodeId).catch((err) => console.error("push chain sources failed", err));
   }
 }
 

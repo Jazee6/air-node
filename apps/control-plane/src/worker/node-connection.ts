@@ -26,7 +26,8 @@ import * as v from "valibot";
 import { CSR_TIMEOUT_MS, LIVE_USAGE_TIMEOUT_MS, OFFLINE_AFTER_MS, ONLINE_GRACE_MS } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
 import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
-import { buildDesiredState, pushDesiredState, reachableNodeIds } from "./desired-state.ts";
+import { buildDesiredState, pushDesiredState, reachableNodeIds, stripOutboundsV2 } from "./desired-state.ts";
+import { pushChainSourcesForTarget } from "./outbounds.ts";
 import { publishEvents } from "./notifications.ts";
 import { certificateFingerprint } from "./lib/crypto.ts";
 import { parseClientIp } from "./lib/ip.ts";
@@ -55,6 +56,7 @@ export type NodeLiveInfo = {
   disconnectedAt: number | null;
   desiredRevision: number;
   appliedRevision: number | null;
+  capabilities: string[];
   lastAck: (Pick<AckMessage, "revision" | "ok" | "errors"> & { at: number }) | null;
   status: Omit<StatusMessage, "type" | "id"> | null;
 };
@@ -115,7 +117,21 @@ export class NodeConnection extends DurableObject<Env> {
 
     // 仅更新本次 WebSocket 握手协议族对应的公网地址（兼容未升级双栈探测的旧版 Agent，不覆盖另一协议族）
     const clientIp = parseClientIp(request.headers.get(HEADER_CLIENT_IP));
-    await getDb(this.env.DB)
+    const db = getDb(this.env.DB);
+    let ipChanged = false;
+    if (clientIp) {
+      const existing = await db
+        .select({ ipv4: schema.node.publicIpv4, ipv6: schema.node.publicIpv6 })
+        .from(schema.node)
+        .where(eq(schema.node.id, nodeId))
+        .get();
+      if (existing) {
+        ipChanged =
+          (clientIp.family === "ipv4" && existing.ipv4 !== clientIp.ip) ||
+          (clientIp.family === "ipv6" && existing.ipv6 !== clientIp.ip);
+      }
+    }
+    await db
       .update(schema.node)
       .set({
         lastSeenAt: new Date(now),
@@ -126,6 +142,11 @@ export class NodeConnection extends DurableObject<Env> {
             : {}),
       })
       .where(eq(schema.node.id, nodeId));
+    if (ipChanged) {
+      this.ctx.waitUntil(
+        pushChainSourcesForTarget(this.env, nodeId).catch((err) => console.error("push chain sources failed", err)),
+      );
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -289,9 +310,12 @@ export class NodeConnection extends DurableObject<Env> {
   }
 
   private async onHello(ws: WebSocket, nodeId: string, msg: HelloMessage) {
+    const caps = msg.capabilities ? [...new Set(msg.capabilities)].sort() : [];
+    const prevCaps = (await this.ctx.storage.get<string[]>("capabilities")) ?? [];
+    const capsChanged = JSON.stringify(prevCaps) !== JSON.stringify(caps);
     await Promise.all([
       msg.selfSignedCertificate ? this.saveSelfSigned(nodeId, msg.selfSignedCertificate) : null,
-      this.ctx.storage.put("appliedRevision", msg.revision),
+      this.ctx.storage.put({ appliedRevision: msg.revision, capabilities: caps }),
       getDb(this.env.DB)
         .update(schema.node)
         .set({
@@ -303,10 +327,10 @@ export class NodeConnection extends DurableObject<Env> {
         })
         .where(eq(schema.node.id, nodeId)),
     ]);
-    // hello 的 revision 与当前期望状态不一致时，先下发全量期望状态
+    // hello 的 revision 与当前期望状态不一致，或 Agent 能力集合变化（如 v1 升级到 v2）时，下发全量期望状态
     await this.serial(async () => {
       const desired = await this.ensureDesired(nodeId);
-      if (msg.revision !== desired.revision) this.send(ws, desired);
+      if (msg.revision !== desired.revision || capsChanged) this.send(ws, desired, caps);
     });
     // 公网 IP 可能已变化、节点可能刚重新接入：同步 DNS 记录并按需签发证书（没有 Zone 时立即返回）
     this.ctx.waitUntil(reconcileCertificates(this.env, [nodeId]));
@@ -332,6 +356,10 @@ export class NodeConnection extends DurableObject<Env> {
         ),
       );
     await this.ctx.storage.put("deployedCertificate", pem);
+    // 落地节点 ACME 证书生效后，自动重新合成并推送引用它的链式源节点
+    this.ctx.waitUntil(
+      pushChainSourcesForTarget(this.env, nodeId).catch((err) => console.error("push chain sources failed", err)),
+    );
   }
 
   /**
@@ -362,6 +390,10 @@ export class NodeConnection extends DurableObject<Env> {
       .insert(schema.certificate)
       .values({ id: ulid(), nodeId, source: "self-signed", ...values })
       .onConflictDoUpdate({ target: [schema.certificate.nodeId, schema.certificate.source], set: values });
+    // 自签证书指纹变化时，自动重新推送引用该节点作为链式目标的源节点
+    this.ctx.waitUntil(
+      pushChainSourcesForTarget(this.env, nodeId).catch((err) => console.error("push chain sources failed", err)),
+    );
   }
 
   /**
@@ -396,8 +428,14 @@ export class NodeConnection extends DurableObject<Env> {
     return { desired, changed: true, ...(stored ? { prev: stored } : {}) };
   }
 
-  private send(ws: WebSocket, desired: Desired) {
-    const msg: DesiredStateMessage = { type: "desired_state", id: ulid(), ...desired };
+  private projectForCapabilities(state: DesiredState, capabilities: readonly string[]): DesiredState {
+    if (capabilities.includes("outbounds-v2")) return state;
+    return stripOutboundsV2(state);
+  }
+
+  private send(ws: WebSocket, desired: Desired, capabilities: readonly string[]) {
+    const state = this.projectForCapabilities(desired.state, capabilities);
+    const msg: DesiredStateMessage = { type: "desired_state", id: ulid(), revision: desired.revision, state };
     try {
       ws.send(JSON.stringify(msg));
     } catch {
@@ -424,6 +462,7 @@ export class NodeConnection extends DurableObject<Env> {
   private async pushNow(nodeId: string): Promise<number> {
     const { desired, changed, prev: stored } = await this.refresh(nodeId);
     if (!changed) return desired.revision;
+    const caps = (await this.ctx.storage.get<string[]>("capabilities")) ?? [];
     const ops = stored ? diffUsers(stored.state, desired.state) : null;
     for (const ws of this.ctx.getWebSockets()) {
       if (stored && ops) {
@@ -440,7 +479,7 @@ export class NodeConnection extends DurableObject<Env> {
           // 连接已关闭：重连后按 hello.revision 补齐
         }
       } else {
-        this.send(ws, desired);
+        this.send(ws, desired, caps);
       }
     }
     return desired.revision;
@@ -517,6 +556,7 @@ export class NodeConnection extends DurableObject<Env> {
     const stored = await this.ctx.storage.get<unknown>([
       "desired",
       "appliedRevision",
+      "capabilities",
       "lastAck",
       "status",
       "disconnectedAt",
@@ -529,6 +569,7 @@ export class NodeConnection extends DurableObject<Env> {
       disconnectedAt: (stored.get("disconnectedAt") as number | undefined) ?? null,
       desiredRevision: desired?.revision ?? 0,
       appliedRevision: (stored.get("appliedRevision") as number | undefined) ?? null,
+      capabilities: (stored.get("capabilities") as string[] | undefined) ?? [],
       lastAck: (stored.get("lastAck") as NodeLiveInfo["lastAck"] | undefined) ?? null,
       status: (stored.get("status") as NodeLiveInfo["status"] | undefined) ?? null,
     };
@@ -544,6 +585,7 @@ export class NodeConnection extends DurableObject<Env> {
       // 重新接入：旧 Agent 的运行态、证书部署态与流量基线一起作废（保留 desired 维持 revision 递增）
       await this.ctx.storage.delete([
         "activeHops",
+        "capabilities",
         "status",
         "lastAck",
         "ntPersisted",

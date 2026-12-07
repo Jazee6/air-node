@@ -1,5 +1,9 @@
 import * as v from "valibot";
 
+/** v2 Agent 能力标识：在 hello 中声明，控制面按能力裁剪下发字段 */
+export const AGENT_CAPABILITIES = ["outbounds-v2", "ip-limit-v2", "diagnostics-v2"] as const;
+export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
+
 /** Agent ↔ 控制面协议版本 */
 export const PROTOCOL_VERSION = 1;
 
@@ -139,6 +143,144 @@ export const RoutingPolicy = v.object({
 });
 export type RoutingPolicy = v.InferOutput<typeof RoutingPolicy>;
 
+// ---------------- v2 自定义出站、分层路由与中继凭据 ----------------
+
+const RESERVED_OUTBOUND_TAGS = new Set(["direct", "block", "api", "__airnode_diag"]);
+const CustomOutboundTag = v.pipe(
+  Id,
+  v.check((t) => !RESERVED_OUTBOUND_TAGS.has(t), "reserved outbound tag"),
+);
+const CertSha256 = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const Byte = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(255));
+
+export const OutboundVlessTransport = v.variant("type", [
+  v.object({ type: v.literal("raw") }),
+  v.object({
+    type: v.literal("xhttp"),
+    path: HttpPath,
+    host: v.optional(v.pipe(v.string(), v.minLength(1))),
+    mode: v.optional(v.picklist(["auto", "packet-up"])),
+  }),
+  v.object({
+    type: v.literal("ws"),
+    path: HttpPath,
+    host: v.optional(v.pipe(v.string(), v.minLength(1))),
+  }),
+]);
+export type OutboundVlessTransport = v.InferOutput<typeof OutboundVlessTransport>;
+
+export const OutboundVlessSecurity = v.variant("type", [
+  v.object({
+    type: v.literal("reality"),
+    serverName: v.pipe(v.string(), v.minLength(1)),
+    publicKey: v.pipe(v.string(), v.minLength(1)),
+    shortId: v.optional(v.string()),
+    fingerprint: v.optional(v.pipe(v.string(), v.minLength(1))),
+  }),
+  v.object({
+    type: v.literal("tls"),
+    serverName: v.pipe(v.string(), v.minLength(1)),
+    fingerprint: v.optional(v.pipe(v.string(), v.minLength(1))),
+    alpn: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1))),
+    pinnedPeerCertSha256: v.optional(CertSha256),
+  }),
+]);
+export type OutboundVlessSecurity = v.InferOutput<typeof OutboundVlessSecurity>;
+
+export const WireGuardOutbound = v.object({
+  tag: CustomOutboundTag,
+  type: v.literal("wireguard"),
+  secretKey: v.pipe(v.string(), v.minLength(1)),
+  peerPublicKey: v.pipe(v.string(), v.minLength(1)),
+  endpoint: v.pipe(v.string(), v.minLength(1)),
+  localAddresses: v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1), v.maxLength(4)),
+  reserved: v.optional(v.pipe(v.array(Byte), v.length(3))),
+  mtu: v.optional(v.pipe(v.number(), v.integer(), v.minValue(576), v.maxValue(65535))),
+});
+
+export const SocksOutbound = v.object({
+  tag: CustomOutboundTag,
+  type: v.literal("socks"),
+  address: v.pipe(v.string(), v.minLength(1)),
+  port: Port,
+  username: v.optional(v.string()),
+  password: v.optional(v.string()),
+});
+
+export const HttpOutbound = v.object({
+  tag: CustomOutboundTag,
+  type: v.literal("http"),
+  address: v.pipe(v.string(), v.minLength(1)),
+  port: Port,
+  username: v.optional(v.string()),
+  password: v.optional(v.string()),
+  tls: v.optional(v.boolean()),
+  serverName: v.optional(v.pipe(v.string(), v.minLength(1))),
+  pinnedPeerCertSha256: v.optional(CertSha256),
+});
+
+export const VlessOutbound = v.object({
+  tag: CustomOutboundTag,
+  type: v.literal("vless"),
+  address: v.pipe(v.string(), v.minLength(1)),
+  port: Port,
+  uuid: v.pipe(v.string(), v.minLength(1)),
+  flow: v.optional(v.string()),
+  transport: OutboundVlessTransport,
+  security: OutboundVlessSecurity,
+});
+
+export const Hysteria2Outbound = v.object({
+  tag: CustomOutboundTag,
+  type: v.literal("hysteria2"),
+  address: v.pipe(v.string(), v.minLength(1)),
+  port: Port,
+  auth: v.pipe(v.string(), v.minLength(1)),
+  serverName: v.pipe(v.string(), v.minLength(1)),
+  fingerprint: v.optional(v.pipe(v.string(), v.minLength(1))),
+  pinnedPeerCertSha256: v.optional(CertSha256),
+});
+
+/** 下发到节点的自定义出站（受管节点链式由控制面合成为 vless 或 hysteria2） */
+export const DesiredOutbound = v.variant("type", [
+  WireGuardOutbound,
+  SocksOutbound,
+  HttpOutbound,
+  VlessOutbound,
+  Hysteria2Outbound,
+]);
+export type DesiredOutbound = v.InferOutput<typeof DesiredOutbound>;
+
+/** 下发到节点的分层自定义路由规则（第 3 层节点级规则 + 第 4 层全局规则，按生效顺序排列） */
+export const DesiredRoutingRule = v.pipe(
+  v.object({
+    domains: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1), v.maxLength(200))),
+    ips: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1), v.maxLength(200))),
+    ports: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
+    protocols: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1), v.maxLength(16))),
+    inboundTags: v.optional(v.pipe(v.array(Id), v.minLength(1), v.maxLength(64))),
+    outboundTag: Id,
+  }),
+  v.check(
+    (r) =>
+      (r.domains?.length ?? 0) > 0 ||
+      (r.ips?.length ?? 0) > 0 ||
+      (r.ports?.length ?? 0) > 0 ||
+      (r.protocols?.length ?? 0) > 0 ||
+      (r.inboundTags?.length ?? 0) > 0,
+    "routing rule must have at least one match condition",
+  ),
+);
+export type DesiredRoutingRule = v.InferOutput<typeof DesiredRoutingRule>;
+
+/** 注入目标落地节点入站的中继凭据（ADR-0012）：不归属用户，不计入任何用户流量 */
+export const RelayCredential = v.object({
+  id: Id,
+  inboundTag: Id,
+  credential: v.pipe(v.string(), v.minLength(1)),
+});
+export type RelayCredential = v.InferOutput<typeof RelayCredential>;
+
 /** 由控制面签发的证书（公开部分）：Agent 用此前为 CSR 生成的私钥与之配对 */
 export const AcmeCertificate = v.object({
   /** 完整证书链（PEM）：叶子证书在前，随后是中间证书 */
@@ -206,6 +348,14 @@ export const DesiredState = v.pipe(
     tuning: v.optional(NodeTuning),
     /** 节点流量；M5 及之前的控制面不下发，Agent 不统计也不执行上限 */
     nodeTraffic: v.optional(NodeTraffic),
+    /** 自定义出站（仅包含本节点实际引用的出站）；v2 outbounds-v2 能力 */
+    outbounds: v.optional(v.array(DesiredOutbound)),
+    /** 第 3/4 层生效自定义路由规则；v2 outbounds-v2 能力 */
+    routingRules: v.optional(v.pipe(v.array(DesiredRoutingRule), v.maxLength(100))),
+    /** 节点默认出站 tag（空或 direct 表示内置直连）；v2 outbounds-v2 能力 */
+    defaultOutbound: v.optional(Id),
+    /** 目标落地入站的中继凭据（ADR-0012）；v2 outbounds-v2 能力 */
+    relayCredentials: v.optional(v.array(RelayCredential)),
   }),
   v.check(
     (s) =>
@@ -245,6 +395,8 @@ export const HelloMessage = v.object({
    * 指纹或内联 PEM 做证书固定。M3 及之前的 Agent 不上报。
    */
   selfSignedCertificate: v.optional(SelfSignedCertificate),
+  /** v2 Agent 声明的能力集合；v1 Agent 省略该字段 */
+  capabilities: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(64))), v.maxLength(32))),
 });
 export type HelloMessage = v.InferOutput<typeof HelloMessage>;
 

@@ -3,6 +3,7 @@ package xray
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
@@ -11,6 +12,12 @@ const (
 	// APIListen 是 Xray gRPC API 的监听地址，只绑定回环。
 	APIListen = "127.0.0.1:10085"
 	apiPort   = "10085"
+
+	// RelayEmailPrefix 标识受管链式出站注入落地入站的中继凭据，不归属任何用户，统计时忽略（ADR-0012）。
+	RelayEmailPrefix = "relay:"
+
+	defaultClientFingerprint = "chrome"
+	defaultWireGuardMTU      = 1280
 )
 
 // apiLoopbackCIDRs 是本机回环地址；无论是否开启“屏蔽内网”，代理流量都必须被禁止访问
@@ -35,6 +42,12 @@ func UserEmail(userID string) string { return userID }
 // UserIDFromEmail 是 UserEmail 的逆运算。
 func UserIDFromEmail(email string) string { return email }
 
+// RelayEmail 是中继凭据在 Xray 入站 clients 中的标识，带固定前缀以便统计过滤且不与用户 ID 冲突。
+func RelayEmail(id string) string { return RelayEmailPrefix + id }
+
+// IsRelayEmail 判断 email 是否属于受管链式出站的中继凭据。
+func IsRelayEmail(email string) bool { return strings.HasPrefix(email, RelayEmailPrefix) }
+
 type obj = map[string]any
 
 // Options 是渲染配置时用到的本节点资源。
@@ -49,9 +62,14 @@ type Options struct {
 
 // Render 把期望状态渲染为完整的 Xray 配置（Agent 完全接管 Xray 配置）。
 func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
+	relaysByInbound := map[string][]protocol.RelayCredential{}
+	for _, rc := range state.RelayCredentials {
+		relaysByInbound[rc.InboundTag] = append(relaysByInbound[rc.InboundTag], rc)
+	}
+
 	inbounds := make([]any, 0, len(state.Inbounds))
 	for _, in := range state.Inbounds {
-		inbound, err := renderInbound(in, state.Users, opts)
+		inbound, err := renderInbound(in, state.Users, relaysByInbound[in.Tag], opts)
 		if err != nil {
 			return nil, fmt.Errorf("inbound %s: %w", in.Tag, err)
 		}
@@ -69,14 +87,106 @@ func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 		finalRules = []any{apiFinalBlock, obj{"action": "allow", "ip": []string{"0.0.0.0/0", "::/0"}}}
 	}
 
+	directOutbound := obj{"tag": "direct", "protocol": "freedom", "settings": obj{"finalRules": finalRules}}
+	blockOutbound := obj{"tag": "block", "protocol": "blackhole"}
+
+	knownTags := map[string]bool{"direct": true, "block": true}
+	customOutbounds := make([]obj, 0, len(state.Outbounds))
+	for _, o := range state.Outbounds {
+		if o.Tag == "" || o.Tag == "direct" || o.Tag == "block" || o.Tag == "api" || o.Tag == "__airnode_diag" {
+			return nil, fmt.Errorf("outbound %q: reserved or empty tag", o.Tag)
+		}
+		if knownTags[o.Tag] {
+			return nil, fmt.Errorf("outbound %q: duplicate tag", o.Tag)
+		}
+		rendered, err := renderOutbound(o)
+		if err != nil {
+			return nil, fmt.Errorf("outbound %s: %w", o.Tag, err)
+		}
+		knownTags[o.Tag] = true
+		customOutbounds = append(customOutbounds, rendered)
+	}
+
+	defaultTag := state.DefaultOutbound
+	if defaultTag == "" {
+		defaultTag = "direct"
+	}
+	if !knownTags[defaultTag] {
+		return nil, fmt.Errorf("default outbound %q not found", defaultTag)
+	}
+
+	// 第 5 层：Xray outbounds 数组的第一项作为默认出站
+	outbounds := make([]any, 0, 2+len(customOutbounds))
+	switch defaultTag {
+	case "direct":
+		outbounds = append(outbounds, directOutbound, blockOutbound)
+		for _, o := range customOutbounds {
+			outbounds = append(outbounds, o)
+		}
+	case "block":
+		outbounds = append(outbounds, blockOutbound, directOutbound)
+		for _, o := range customOutbounds {
+			outbounds = append(outbounds, o)
+		}
+	default:
+		for _, o := range customOutbounds {
+			if o["tag"] == defaultTag {
+				outbounds = append(outbounds, o)
+				break
+			}
+		}
+		outbounds = append(outbounds, directOutbound, blockOutbound)
+		for _, o := range customOutbounds {
+			if o["tag"] != defaultTag {
+				outbounds = append(outbounds, o)
+			}
+		}
+	}
+
+	// 第 1 层：无条件封禁本机 Xray API
 	rules := []any{
 		obj{"ip": apiLoopbackCIDRs, "port": apiPort, "outboundTag": "block"},
 	}
+	// 第 2 层：全局安全开关（屏蔽内网 / BT）
 	if state.Routing.BlockPrivate {
 		rules = append(rules, obj{"ip": privateCIDRs, "outboundTag": "block"})
 	}
 	if state.Routing.BlockBittorrent {
 		rules = append(rules, obj{"protocol": []string{"bittorrent"}, "outboundTag": "block"})
+	}
+	// 第 3 & 4 层：节点级规则 + 全局自定义规则（控制面已按优先级排序拼接）
+	domainStrategy := "AsIs"
+	for i, r := range state.RoutingRules {
+		if !knownTags[r.OutboundTag] {
+			return nil, fmt.Errorf("routing rule %d: unknown outbound %q", i, r.OutboundTag)
+		}
+		rule := obj{"outboundTag": r.OutboundTag}
+		matched := false
+		if len(r.Domains) > 0 {
+			rule["domain"] = r.Domains
+			matched = true
+		}
+		if len(r.IPs) > 0 {
+			rule["ip"] = r.IPs
+			domainStrategy = "IPIfNonMatch"
+			matched = true
+		}
+		if r.Ports != "" {
+			rule["port"] = r.Ports
+			matched = true
+		}
+		if len(r.Protocols) > 0 {
+			rule["protocol"] = r.Protocols
+			matched = true
+		}
+		if len(r.InboundTags) > 0 {
+			rule["inboundTag"] = r.InboundTags
+			matched = true
+		}
+		if !matched {
+			return nil, fmt.Errorf("routing rule %d: empty match condition", i)
+		}
+		rules = append(rules, rule)
 	}
 
 	cfg := obj{
@@ -86,17 +196,206 @@ func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 		"policy": obj{
 			"levels": obj{"0": obj{"statsUserUplink": true, "statsUserDownlink": true, "statsUserOnline": true}},
 		},
-		"inbounds": inbounds,
-		"outbounds": []any{
-			obj{"tag": "direct", "protocol": "freedom", "settings": obj{"finalRules": finalRules}},
-			obj{"tag": "block", "protocol": "blackhole"},
-		},
-		"routing": obj{"domainStrategy": "AsIs", "rules": rules},
+		"inbounds":  inbounds,
+		"outbounds": outbounds,
+		"routing":   obj{"domainStrategy": domainStrategy, "rules": rules},
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-func renderInbound(in protocol.Inbound, users []protocol.User, opts Options) (obj, error) {
+func renderOutbound(o protocol.DesiredOutbound) (obj, error) {
+	switch o.Type {
+	case protocol.OutboundWireGuard:
+		if o.SecretKey == "" || o.PeerPublicKey == "" || o.Endpoint == "" || len(o.LocalAddresses) == 0 {
+			return nil, fmt.Errorf("incomplete wireguard outbound")
+		}
+		mtu := o.MTU
+		if mtu == 0 {
+			mtu = defaultWireGuardMTU
+		}
+		settings := obj{
+			"secretKey": o.SecretKey,
+			"address":   o.LocalAddresses,
+			"peers": []any{obj{
+				"publicKey":  o.PeerPublicKey,
+				"endpoint":   o.Endpoint,
+				"allowedIPs": []string{"0.0.0.0/0", "::/0"},
+			}},
+			"mtu": mtu,
+		}
+		if len(o.Reserved) > 0 {
+			if len(o.Reserved) != 3 {
+				return nil, fmt.Errorf("wireguard reserved must have 3 bytes")
+			}
+			settings["reserved"] = o.Reserved
+		}
+		return obj{"tag": o.Tag, "protocol": "wireguard", "settings": settings}, nil
+
+	case protocol.OutboundSocks:
+		if o.Address == "" || o.Port < 1 || o.Port > 65535 {
+			return nil, fmt.Errorf("invalid socks outbound address/port")
+		}
+		settings := obj{"address": o.Address, "port": o.Port}
+		if o.Username != "" {
+			settings["user"] = o.Username
+		}
+		if o.Password != "" {
+			settings["pass"] = o.Password
+		}
+		return obj{"tag": o.Tag, "protocol": "socks", "settings": settings}, nil
+
+	case protocol.OutboundHTTP:
+		if o.Address == "" || o.Port < 1 || o.Port > 65535 {
+			return nil, fmt.Errorf("invalid http outbound address/port")
+		}
+		settings := obj{"address": o.Address, "port": o.Port}
+		if o.Username != "" {
+			settings["user"] = o.Username
+		}
+		if o.Password != "" {
+			settings["pass"] = o.Password
+		}
+		out := obj{"tag": o.Tag, "protocol": "http", "settings": settings}
+		if o.TLS {
+			serverName := o.ServerName
+			if serverName == "" {
+				serverName = o.Address
+			}
+			tls := obj{"serverName": serverName}
+			if o.PinnedPeerCertSha256 != "" {
+				tls["pinnedPeerCertSha256"] = o.PinnedPeerCertSha256
+			}
+			out["streamSettings"] = obj{
+				"security":    "tls",
+				"tlsSettings": tls,
+			}
+		}
+		return out, nil
+
+	case protocol.OutboundVless:
+		if o.Address == "" || o.Port < 1 || o.Port > 65535 || o.UUID == "" || o.Transport == nil || o.Security == nil {
+			return nil, fmt.Errorf("incomplete vless outbound")
+		}
+		user := obj{"id": o.UUID, "encryption": "none"}
+		if o.Flow != "" {
+			user["flow"] = o.Flow
+		}
+		settings := obj{
+			"vnext": []any{obj{
+				"address": o.Address,
+				"port":    o.Port,
+				"users":   []any{user},
+			}},
+		}
+		stream, err := renderOutboundVlessStream(*o.Transport, *o.Security)
+		if err != nil {
+			return nil, err
+		}
+		return obj{"tag": o.Tag, "protocol": "vless", "settings": settings, "streamSettings": stream}, nil
+
+	case protocol.OutboundHysteria2:
+		if o.Address == "" || o.Port < 1 || o.Port > 65535 || o.Auth == "" || o.ServerName == "" {
+			return nil, fmt.Errorf("incomplete hysteria2 outbound")
+		}
+		fp := o.Fingerprint
+		if fp == "" {
+			fp = defaultClientFingerprint
+		}
+		tls := obj{
+			"serverName":  o.ServerName,
+			"fingerprint": fp,
+			"alpn":        []string{"h3"},
+		}
+		if o.PinnedPeerCertSha256 != "" {
+			tls["pinnedPeerCertSha256"] = o.PinnedPeerCertSha256
+		}
+		return obj{
+			"tag":      o.Tag,
+			"protocol": "hysteria",
+			"settings": obj{"version": 2, "address": o.Address, "port": o.Port},
+			"streamSettings": obj{
+				"network":          "hysteria",
+				"security":         "tls",
+				"tlsSettings":      tls,
+				"hysteriaSettings": obj{"version": 2, "auth": o.Auth},
+			},
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported outbound type %q", o.Type)
+	}
+}
+
+func renderOutboundVlessStream(tr protocol.OutboundTransport, sec protocol.OutboundSecurity) (obj, error) {
+	stream := obj{}
+	switch tr.Type {
+	case protocol.TransportRaw:
+		stream["network"] = "raw"
+	case protocol.TransportXHTTP:
+		mode := tr.Mode
+		if mode == "" {
+			mode = "auto"
+		}
+		xhttp := obj{"path": tr.Path, "mode": mode}
+		if tr.Host != "" {
+			xhttp["host"] = tr.Host
+		} else if sec.ServerName != "" {
+			xhttp["host"] = sec.ServerName
+		}
+		stream["network"] = "xhttp"
+		stream["xhttpSettings"] = xhttp
+	case protocol.TransportWS:
+		ws := obj{"path": tr.Path}
+		if tr.Host != "" {
+			ws["host"] = tr.Host
+		} else if sec.ServerName != "" {
+			ws["host"] = sec.ServerName
+		}
+		stream["network"] = "ws"
+		stream["wsSettings"] = ws
+	default:
+		return nil, fmt.Errorf("unsupported vless outbound transport %q", tr.Type)
+	}
+
+	fp := sec.Fingerprint
+	if fp == "" {
+		fp = defaultClientFingerprint
+	}
+	switch sec.Type {
+	case protocol.SecurityReality:
+		if sec.ServerName == "" || sec.PublicKey == "" {
+			return nil, fmt.Errorf("incomplete vless reality security")
+		}
+		stream["security"] = "reality"
+		stream["realitySettings"] = obj{
+			"serverName":  sec.ServerName,
+			"fingerprint": fp,
+			"publicKey":   sec.PublicKey,
+			"shortId":     sec.ShortID,
+		}
+	case protocol.SecurityTLS:
+		if sec.ServerName == "" {
+			return nil, fmt.Errorf("incomplete vless tls security")
+		}
+		tls := obj{
+			"serverName":  sec.ServerName,
+			"fingerprint": fp,
+		}
+		if len(sec.ALPN) > 0 {
+			tls["alpn"] = sec.ALPN
+		}
+		if sec.PinnedPeerCertSha256 != "" {
+			tls["pinnedPeerCertSha256"] = sec.PinnedPeerCertSha256
+		}
+		stream["security"] = "tls"
+		stream["tlsSettings"] = tls
+	default:
+		return nil, fmt.Errorf("unsupported vless outbound security %q", sec.Type)
+	}
+	return stream, nil
+}
+
+func renderInbound(in protocol.Inbound, users []protocol.User, relays []protocol.RelayCredential, opts Options) (obj, error) {
 	stream, err := renderStream(in, opts)
 	if err != nil {
 		return nil, err
@@ -105,15 +404,22 @@ func renderInbound(in protocol.Inbound, users []protocol.User, opts Options) (ob
 		"tag":            in.Tag,
 		"port":           in.Port,
 		"streamSettings": stream,
-		// 嗅探只用于路由（屏蔽 BT），不改写目的地址
+		// 嗅探只用于路由（屏蔽 BT 与协议匹配），不改写目的地址
 		"sniffing": obj{"enabled": true, "destOverride": []string{"http", "tls", "quic"}, "routeOnly": true},
 	}
-	clients := make([]any, 0, len(users))
+	clients := make([]any, 0, len(users)+len(relays))
 	switch in.Protocol {
 	case protocol.ProtocolVless:
 		for _, u := range users {
 			c := obj{"id": u.Credential, "email": UserEmail(u.ID)}
 			// flow 只用于 raw 传输（Vision）；XHTTP 与 WS 上必须为空
+			if in.Flow != "" {
+				c["flow"] = in.Flow
+			}
+			clients = append(clients, c)
+		}
+		for _, rc := range relays {
+			c := obj{"id": rc.Credential, "email": RelayEmail(rc.ID)}
 			if in.Flow != "" {
 				c["flow"] = in.Flow
 			}
@@ -125,6 +431,9 @@ func renderInbound(in protocol.Inbound, users []protocol.User, opts Options) (ob
 		// 代理凭据即 Hysteria2 的认证密码（GLOSSARY：代理凭据）
 		for _, u := range users {
 			clients = append(clients, obj{"auth": u.Credential, "email": UserEmail(u.ID)})
+		}
+		for _, rc := range relays {
+			clients = append(clients, obj{"auth": rc.Credential, "email": RelayEmail(rc.ID)})
 		}
 		out["protocol"] = "hysteria"
 		out["settings"] = obj{"version": 2, "clients": clients}

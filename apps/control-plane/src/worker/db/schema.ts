@@ -1,8 +1,18 @@
 import { sql } from "drizzle-orm";
-import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { NodeTrafficDirection, ResetCycle } from "@airnode/domain";
+import {
+  type AnySQLiteColumn,
+  index,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+import type { NodeTrafficDirection, ResetCycle, RoutingRuleAction, RoutingRuleMatch } from "@airnode/domain";
 import type { HopRule, NodeTrafficCalibration, RealitySecurity, TlsSecurity } from "@airnode/protocol";
 import type { HopPorts, InboundNetwork } from "../../shared/inbounds.ts";
+import type { OutboundStoredConfig, OutboundType } from "../../shared/outbounds.ts";
 import type { TuningSwitches } from "../../shared/tuning.ts";
 
 const createdAt = () =>
@@ -180,6 +190,10 @@ export const node = sqliteTable("node", {
   trafficPeriodAnchor: integer("traffic_period_anchor", { mode: "timestamp_ms" }),
   /** 管理员对节点流量的最近一次校准，随期望状态下发；Agent 对同一个 id 只应用一次 */
   trafficCalibration: text("traffic_calibration", { mode: "json" }).$type<NodeTrafficCalibration>(),
+  /** 节点默认出站（可空，空表示内置直连 direct） */
+  defaultOutboundId: text("default_outbound_id").references((): AnySQLiteColumn => outbound.id, {
+    onDelete: "restrict",
+  }),
   createdAt: createdAt(),
 });
 
@@ -299,6 +313,55 @@ export const certificate = sqliteTable(
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [uniqueIndex("certificate_node_source_unique").on(t.nodeId, t.source)],
+);
+
+// ---------------- 自定义出站与分层路由策略（V2-M1） ----------------
+
+/** 全局命名出站库；仅 managed_chain 填写 targetNodeId、targetInboundId 与控制面生成的唯一中继凭据（ADR-0012） */
+export const outbound = sqliteTable(
+  "outbound",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    type: text("type", {
+      enum: ["wireguard", "socks", "http", "managed_chain", "external_vless", "external_hysteria2"],
+    })
+      .$type<OutboundType>()
+      .notNull(),
+    config: text("config", { mode: "json" }).$type<OutboundStoredConfig>().notNull(),
+    targetNodeId: text("target_node_id").references(() => node.id, { onDelete: "restrict" }),
+    targetInboundId: text("target_inbound_id").references(() => inbound.id, { onDelete: "restrict" }),
+    /** 受管节点链式出站的专属中继凭据（UUID 格式，ADR-0012） */
+    relayCredential: text("relay_credential"),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    index("outbound_target_node_idx").on(t.targetNodeId),
+    index("outbound_target_inbound_idx").on(t.targetInboundId),
+  ],
+);
+
+/** 分层路由规则：nodeId 为 NULL 表示全局自定义规则（第 4 层），非空表示节点级规则（第 3 层） */
+export const routingRule = sqliteTable(
+  "routing_rule",
+  {
+    id: text("id").primaryKey(),
+    nodeId: text("node_id").references(() => node.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    priority: integer("priority").notNull().default(100),
+    match: text("match", { mode: "json" }).$type<RoutingRuleMatch>().notNull(),
+    action: text("action", { enum: ["direct", "block", "outbound"] })
+      .$type<RoutingRuleAction>()
+      .notNull(),
+    outboundId: text("outbound_id").references(() => outbound.id, { onDelete: "restrict" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("routing_rule_node_priority_idx").on(t.nodeId, t.priority),
+    index("routing_rule_outbound_idx").on(t.outboundId),
+  ],
 );
 
 // ---------------- 用户与节点组 ----------------

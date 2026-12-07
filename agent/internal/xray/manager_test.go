@@ -323,3 +323,60 @@ func TestManagerHotUpdateWriteFailureDoesNotCommitState(t *testing.T) {
 		t.Fatalf("m.users = %+v, want 2", m.users)
 	}
 }
+
+func TestManagerRelayCredentialsAndLandingOnlyNode(t *testing.T) {
+	m := newTestManager(t)
+	api := &fakeAPI{}
+	m.API = api
+	ctx := context.Background()
+
+	// 仅落地节点：0 个用户，仅含中继凭据，仍正常启动 Xray
+	s := stateWithPort(443)
+	s.Users = []protocol.User{}
+	s.RelayCredentials = []protocol.RelayCredential{
+		{ID: "out1", InboundTag: "in1", Credential: "relay-uuid-1"},
+	}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Running() {
+		t.Fatal("landing-only xray should be running")
+	}
+	pid := m.pid()
+
+	// 热增删普通用户时只操作用户 email，不触碰中继凭据，也不重启 Xray
+	s.Users = []protocol.User{{ID: "u1", Credential: "c1"}}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() != pid {
+		t.Fatal("xray restarted on user add")
+	}
+	if strings.Join(api.calls, "|") != "add in1 u1 c1 xtls-rprx-vision" {
+		t.Fatalf("calls = %v", api.calls)
+	}
+	cfg, _ := os.ReadFile(m.ConfigPath)
+	if !strings.Contains(string(cfg), "relay:out1") || !strings.Contains(string(cfg), "relay-uuid-1") {
+		t.Fatalf("relay credential lost from config after hot update: %s", cfg)
+	}
+
+	// 移除普通用户回到仅落地节点：不触碰中继凭据
+	api.calls = nil
+	s.Users = []protocol.User{}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() != pid || strings.Join(api.calls, "|") != "remove in1 u1" {
+		t.Fatalf("unexpected restart or calls: pid=%d calls=%v", m.pid(), api.calls)
+	}
+
+	// 轮换中继凭据触发配置重载（base 变化），不走热用户路径
+	api.calls = nil
+	s.RelayCredentials[0].Credential = "relay-uuid-2"
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if m.pid() == pid || len(api.calls) != 0 {
+		t.Fatalf("expected restart on relay credential rotation: pid=%d calls=%v", m.pid(), api.calls)
+	}
+}

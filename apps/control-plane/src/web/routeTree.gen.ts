@@ -16,6 +16,7 @@ import { Route as AdminLoginRouteImport } from './routes/admin/login'
 import { Route as UTokenRouteImport } from './routes/u/$token'
 import { Route as AdminAppIndexRouteImport } from './routes/admin/_app/index'
 import { Route as AdminAppNodeGroupsRouteImport } from './routes/admin/_app/node-groups'
+import { Route as AdminAppOutboundsRouteImport } from './routes/admin/_app/outbounds'
 import { Route as AdminAppSettingsRouteImport } from './routes/admin/_app/settings'
 import { Route as AdminAppNodesIndexRouteImport } from './routes/admin/_app/nodes/index'
 import { Route as AdminAppNodesNodeIdRouteImport } from './routes/admin/_app/nodes/$nodeId'
@@ -62,6 +63,11 @@ const AdminAppIndexRoute = AdminAppIndexRouteImport.update({
 const AdminAppNodeGroupsRoute = AdminAppNodeGroupsRouteImport.update({
   id: '/node-groups',
   path: '/node-groups',
+  getParentRoute: () => AdminAppRoute,
+} as any)
+const AdminAppOutboundsRoute = AdminAppOutboundsRouteImport.update({
+  id: '/outbounds',
+  path: '/outbounds',
   getParentRoute: () => AdminAppRoute,
 } as any)
 const AdminAppSettingsRoute = AdminAppSettingsRouteImport.update({
@@ -136,6 +142,7 @@ export interface FileRoutesByFullPath {
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
   '/admin/node-groups': typeof AdminAppNodeGroupsRoute
+  '/admin/outbounds': typeof AdminAppOutboundsRoute
   '/admin/settings': typeof AdminAppSettingsRouteWithChildren
   '/admin/': typeof AdminAppIndexRoute
   '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
@@ -156,6 +163,7 @@ export interface FileRoutesByTo {
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
   '/admin/node-groups': typeof AdminAppNodeGroupsRoute
+  '/admin/outbounds': typeof AdminAppOutboundsRoute
   '/admin': typeof AdminAppIndexRoute
   '/admin/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
   '/admin/settings/certificates': typeof AdminAppSettingsCertificatesRoute
@@ -177,6 +185,7 @@ export interface FileRoutesById {
   '/admin/login': typeof AdminLoginRoute
   '/u/$token': typeof UTokenRoute
   '/admin/_app/node-groups': typeof AdminAppNodeGroupsRoute
+  '/admin/_app/outbounds': typeof AdminAppOutboundsRoute
   '/admin/_app/settings': typeof AdminAppSettingsRouteWithChildren
   '/admin/_app/': typeof AdminAppIndexRoute
   '/admin/_app/nodes/$nodeId': typeof AdminAppNodesNodeIdRoute
@@ -200,6 +209,7 @@ export interface FileRouteTypes {
     | '/admin/login'
     | '/u/$token'
     | '/admin/node-groups'
+    | '/admin/outbounds'
     | '/admin/settings'
     | '/admin/'
     | '/admin/nodes/$nodeId'
@@ -220,6 +230,7 @@ export interface FileRouteTypes {
     | '/admin/login'
     | '/u/$token'
     | '/admin/node-groups'
+    | '/admin/outbounds'
     | '/admin'
     | '/admin/nodes/$nodeId'
     | '/admin/settings/certificates'
@@ -240,6 +251,7 @@ export interface FileRouteTypes {
     | '/admin/login'
     | '/u/$token'
     | '/admin/_app/node-groups'
+    | '/admin/_app/outbounds'
     | '/admin/_app/settings'
     | '/admin/_app/'
     | '/admin/_app/nodes/$nodeId'
@@ -312,6 +324,13 @@ declare module '@tanstack/react-router' {
       path: '/node-groups'
       fullPath: '/admin/node-groups'
       preLoaderRoute: typeof AdminAppNodeGroupsRouteImport
+      parentRoute: typeof AdminAppRoute
+    }
+    '/admin/_app/outbounds': {
+      id: '/admin/_app/outbounds'
+      path: '/outbounds'
+      fullPath: '/admin/outbounds'
+      preLoaderRoute: typeof AdminAppOutboundsRouteImport
       parentRoute: typeof AdminAppRoute
     }
     '/admin/_app/settings': {
@@ -426,6 +445,7 @@ const AdminAppSettingsRouteWithChildren =
 
 interface AdminAppRouteChildren {
   AdminAppNodeGroupsRoute: typeof AdminAppNodeGroupsRoute
+  AdminAppOutboundsRoute: typeof AdminAppOutboundsRoute
   AdminAppSettingsRoute: typeof AdminAppSettingsRouteWithChildren
   AdminAppIndexRoute: typeof AdminAppIndexRoute
   AdminAppNodesNodeIdRoute: typeof AdminAppNodesNodeIdRoute
@@ -436,6 +456,7 @@ interface AdminAppRouteChildren {
 
 const AdminAppRouteChildren: AdminAppRouteChildren = {
   AdminAppNodeGroupsRoute: AdminAppNodeGroupsRoute,
+  AdminAppOutboundsRoute: AdminAppOutboundsRoute,
   AdminAppSettingsRoute: AdminAppSettingsRouteWithChildren,
   AdminAppIndexRoute: AdminAppIndexRoute,
   AdminAppNodesNodeIdRoute: AdminAppNodesNodeIdRoute,

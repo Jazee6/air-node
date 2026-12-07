@@ -1,0 +1,12 @@
+{
+  "type": "hello",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T90",
+  "protocolVersion": 1,
+  "agentVersion": "v2.0.0",
+  "xrayVersion": "v26.11.9",
+  "revision": 5,
+  "os": "Debian GNU/Linux 12",
+  "arch": "amd64",
+  "hostname": "tokyo-1",
+  "capabilities": ["outbounds-v2"]
+}

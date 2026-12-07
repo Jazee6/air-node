@@ -85,6 +85,13 @@
       "when": 1796613000000,
       "tag": "0011_v1_schema_optimizations",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796635000000,
+      "tag": "0012_v2_outbounds_routing",
+      "breakpoints": true
     }
   ]
 }

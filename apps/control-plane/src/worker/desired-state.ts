@@ -1,7 +1,23 @@
-import { currentPeriod, flushThreshold, isAvailable } from "@airnode/domain";
-import type { CertificateRef, DesiredInbound, DesiredState, DesiredUser } from "@airnode/protocol";
-import { and, asc, eq, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
+import {
+  collectReferencedOutboundIds,
+  compileNodeRoutingRules,
+  currentPeriod,
+  flushThreshold,
+  isAvailable,
+  MAX_EFFECTIVE_RULES_PER_NODE,
+} from "@airnode/domain";
+import type {
+  CertificateRef,
+  DesiredInbound,
+  DesiredOutbound,
+  DesiredRoutingRule,
+  DesiredState,
+  DesiredUser,
+  RelayCredential,
+} from "@airnode/protocol";
+import { and, asc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { type Db, getDb, schema } from "./db/index.ts";
+import { resolveOutbounds } from "./outbounds.ts";
 import { readRoutingPolicy } from "./routing-policy.ts";
 import { readSettings } from "./settings.ts";
 import { TUNING_OFF } from "../shared/tuning.ts";
@@ -65,7 +81,7 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
   const db = getDb(d1);
   const settings = await readSettings(d1);
   const overCap = await overCapNodeIds(d1, settings.timezone, now);
-  const [inbounds, routing, granted, node, counts, certs] = await Promise.all([
+  const [inbounds, routing, granted, node, counts, certs, rules, inboundRelays] = await Promise.all([
     db
       .select()
       .from(schema.inbound)
@@ -79,6 +95,7 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
         multiplier: schema.node.trafficMultiplier,
         tuning: schema.node.tuning,
         tuningGeneration: schema.node.tuningGeneration,
+        defaultOutboundId: schema.node.defaultOutboundId,
       })
       .from(schema.node)
       .where(eq(schema.node.id, nodeId))
@@ -88,6 +105,24 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
       .select({ source: schema.certificate.source, certPem: schema.certificate.certPem })
       .from(schema.certificate)
       .where(eq(schema.certificate.nodeId, nodeId)),
+    db
+      .select()
+      .from(schema.routingRule)
+      .where(
+        and(
+          eq(schema.routingRule.enabled, true),
+          or(eq(schema.routingRule.nodeId, nodeId), isNull(schema.routingRule.nodeId)),
+        ),
+      ),
+    db
+      .select({
+        id: schema.outbound.id,
+        targetInboundId: schema.outbound.targetInboundId,
+        relayCredential: schema.outbound.relayCredential,
+      })
+      .from(schema.outbound)
+      .where(and(eq(schema.outbound.type, "managed_chain"), eq(schema.outbound.targetNodeId, nodeId)))
+      .orderBy(asc(schema.outbound.id)),
   ]);
   const selfSigned = certs.some((c) => c.source === "self-signed");
   const acme = certs.find((c) => c.source === "acme");
@@ -119,18 +154,96 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
   // 之后的用户增删也就无法生效。升级后的 Agent 在 hello 中上报自签证书，随即得到新的 revision。
   // 订阅同样只在有证书时输出这些入站。
   const certificate: CertificateRef | null = acme ? { source: "acme" } : selfSigned ? { source: "self-signed" } : null;
+  const activeInbounds = inbounds.filter((i) => certificate || i.security.type !== "tls");
+  const activeInboundIds = new Set(activeInbounds.map((i) => i.id));
   const tlsInbounds = inbounds.filter((i) => i.security.type === "tls");
+
+  // 编译第 3/4 层生效路由规则（仅下发本节点实际引用的出站凭据）
+  const compiledRules = compileNodeRoutingRules(
+    nodeId,
+    rules.map((r) => ({
+      id: r.id,
+      nodeId: r.nodeId,
+      enabled: r.enabled,
+      priority: r.priority,
+      match: r.match,
+      action: r.action,
+      outboundId: r.outboundId,
+      createdAt: r.createdAt.getTime(),
+    })),
+    activeInboundIds,
+  ).slice(0, MAX_EFFECTIVE_RULES_PER_NODE);
+
+  const referencedIds = collectReferencedOutboundIds(node?.defaultOutboundId, compiledRules);
+  let desiredOutbounds: DesiredOutbound[] = [];
+  const availableCustomTags = new Set<string>();
+  if (referencedIds.length > 0) {
+    const outboundRows = await db
+      .select()
+      .from(schema.outbound)
+      .where(inArray(schema.outbound.id, referencedIds))
+      .orderBy(asc(schema.outbound.id));
+    const resolved = await resolveOutbounds(d1, outboundRows);
+    for (const row of outboundRows) {
+      const synth = resolved.get(row.id);
+      if (synth?.ok) {
+        desiredOutbounds.push(synth.outbound);
+        availableCustomTags.add(row.id);
+      }
+    }
+  }
+
+  // 过滤指向当前不可达链式目标的规则与默认出站，防止生成无法通过 xray -test 的配置
+  const desiredRoutingRules: DesiredRoutingRule[] = compiledRules.filter(
+    (r) => r.outboundTag === "direct" || r.outboundTag === "block" || availableCustomTags.has(r.outboundTag),
+  );
+  const defaultOutbound =
+    node?.defaultOutboundId && availableCustomTags.has(node.defaultOutboundId) ? node.defaultOutboundId : undefined;
+
+  // 若过滤后某些出站不再被任何规则或默认出站引用，则裁剪之
+  const usedTags = new Set(collectReferencedOutboundIds(defaultOutbound ?? null, desiredRoutingRules));
+  desiredOutbounds = desiredOutbounds.filter((o) => usedTags.has(o.tag));
+
+  // 目标落地入站的中继凭据（仅针对当前已下发的入站）
+  const relayCredentials: RelayCredential[] = inboundRelays
+    .filter((r): r is { id: string; targetInboundId: string; relayCredential: string } =>
+      Boolean(r.targetInboundId && r.relayCredential && activeInboundIds.has(r.targetInboundId)),
+    )
+    .map((r) => ({
+      id: r.id,
+      inboundTag: r.targetInboundId,
+      credential: r.relayCredential,
+    }));
+
   return {
     xrayVersion: settings.xrayVersion,
     routing,
-    inbounds: inbounds
-      .filter((i) => certificate || i.security.type !== "tls")
-      .map((i) => desiredInbound(i, certificate)),
+    inbounds: activeInbounds.map((i) => desiredInbound(i, certificate)),
     users,
     ...(acme && tlsInbounds.length > 0 ? { acmeCertificate: { pem: acme.certPem } } : {}),
     tuning: { ...(node?.tuning ?? TUNING_OFF), generation: node?.tuningGeneration ?? 0 },
     ...(node ? { nodeTraffic: desiredNodeTraffic(node, now, settings.timezone) } : {}),
+    ...(desiredOutbounds.length > 0 ? { outbounds: desiredOutbounds } : {}),
+    ...(desiredRoutingRules.length > 0 ? { routingRules: desiredRoutingRules } : {}),
+    ...(defaultOutbound ? { defaultOutbound } : {}),
+    ...(relayCredentials.length > 0 ? { relayCredentials } : {}),
   };
+}
+
+/** 裁剪 v2 字段，保证未声明 outbounds-v2 的 v1 Agent 收到完全兼容 v1 的期望状态 */
+export function stripOutboundsV2(state: DesiredState): DesiredState {
+  const { outbounds: _o, routingRules: _r, defaultOutbound: _d, relayCredentials: _rc, ...v1 } = state;
+  return v1;
+}
+
+/** 期望状态是否包含需要 outbounds-v2 能力才能生效的配置 */
+export function hasOutboundsV2Config(state: DesiredState): boolean {
+  return Boolean(
+    (state.outbounds && state.outbounds.length > 0) ||
+    (state.routingRules && state.routingRules.length > 0) ||
+    state.defaultOutbound ||
+    (state.relayCredentials && state.relayCredentials.length > 0),
+  );
 }
 
 /**

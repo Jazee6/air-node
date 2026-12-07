@@ -56,7 +56,7 @@ func parseUsersStats(b []byte) (map[string]int, error) {
 		if err != nil {
 			return err
 		}
-		if email != "" && ips > 0 {
+		if email != "" && !IsRelayEmail(email) && ips > 0 {
 			out[email] += ips
 		}
 		return nil
@@ -92,10 +92,10 @@ func (a *API) QueryUserTraffic(ctx context.Context, reset bool) (map[string]Traf
 	return out, nil
 }
 
-// parseUserTrafficName 解析 user>>>{email}>>>traffic>>>{uplink|downlink}。
+// parseUserTrafficName 解析 user>>>{email}>>>traffic>>>{uplink|downlink}，忽略中继凭据前缀（ADR-0012）。
 func parseUserTrafficName(name string) (email, dir string, ok bool) {
 	parts := strings.Split(name, ">>>")
-	if len(parts) != 4 || parts[0] != "user" || parts[2] != "traffic" || parts[1] == "" {
+	if len(parts) != 4 || parts[0] != "user" || parts[2] != "traffic" || parts[1] == "" || IsRelayEmail(parts[1]) {
 		return "", "", false
 	}
 	if parts[3] != "uplink" && parts[3] != "downlink" {

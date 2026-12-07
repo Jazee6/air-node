@@ -24,6 +24,8 @@ func fixtureTypes() map[string]func() any {
 		"upgrade-agent.json":              func() any { return &UpgradeAgent{} },
 		"csr.json":                        func() any { return &Csr{} },
 		"hello-cert.json":                 func() any { return &Hello{} },
+		"hello-v2.json":                   func() any { return &Hello{} },
+		"desired-state-outbounds.json":    func() any { return &DesiredStateMessage{} },
 		"patch.json":                      func() any { return &Patch{} },
 		"ack-ok.json":                     func() any { return &Ack{} },
 		"ack-error.json":                  func() any { return &Ack{} },

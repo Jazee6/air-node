@@ -24,6 +24,11 @@ const (
 
 	// MinXrayVersion 是 Agent 接受的最低 Xray 版本。
 	MinXrayVersion = "v26.4.15"
+
+	// v2 Agent 能力标识
+	CapabilityOutboundsV2   = "outbounds-v2"
+	CapabilityIPLimitV2     = "ip-limit-v2"
+	CapabilityDiagnosticsV2 = "diagnostics-v2"
 )
 
 // SigningPayload 返回 nodeId|timestamp|path。
@@ -115,6 +120,79 @@ type RoutingPolicy struct {
 	BlockBittorrent bool `json:"blockBittorrent"`
 }
 
+// 自定义出站类型
+const (
+	OutboundWireGuard = "wireguard"
+	OutboundSocks     = "socks"
+	OutboundHTTP      = "http"
+	OutboundVless     = "vless"
+	OutboundHysteria2 = "hysteria2"
+)
+
+type OutboundTransport struct {
+	Type string `json:"type"`
+	Path string `json:"path,omitempty"`
+	Host string `json:"host,omitempty"`
+	Mode string `json:"mode,omitempty"`
+}
+
+type OutboundSecurity struct {
+	Type                 string   `json:"type"`
+	ServerName           string   `json:"serverName"`
+	PublicKey            string   `json:"publicKey,omitempty"`
+	ShortID              string   `json:"shortId,omitempty"`
+	Fingerprint          string   `json:"fingerprint,omitempty"`
+	ALPN                 []string `json:"alpn,omitempty"`
+	PinnedPeerCertSha256 string   `json:"pinnedPeerCertSha256,omitempty"`
+}
+
+// DesiredOutbound 是下发到节点的自定义出站定义（受管链式由控制面合成为 vless 或 hysteria2）。
+type DesiredOutbound struct {
+	Tag  string `json:"tag"`
+	Type string `json:"type"`
+	// WireGuard
+	SecretKey      string   `json:"secretKey,omitempty"`
+	PeerPublicKey  string   `json:"peerPublicKey,omitempty"`
+	Endpoint       string   `json:"endpoint,omitempty"`
+	LocalAddresses []string `json:"localAddresses,omitempty"`
+	Reserved       []int    `json:"reserved,omitempty"`
+	MTU            int      `json:"mtu,omitempty"`
+	// SOCKS / HTTP / VLESS / Hysteria2
+	Address  string `json:"address,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	// HTTP TLS
+	TLS                  bool   `json:"tls,omitempty"`
+	ServerName           string `json:"serverName,omitempty"`
+	PinnedPeerCertSha256 string `json:"pinnedPeerCertSha256,omitempty"`
+	// VLESS
+	UUID      string             `json:"uuid,omitempty"`
+	Flow      string             `json:"flow,omitempty"`
+	Transport *OutboundTransport `json:"transport,omitempty"`
+	Security  *OutboundSecurity  `json:"security,omitempty"`
+	// Hysteria2
+	Auth        string `json:"auth,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// DesiredRoutingRule 是下发到节点的第 3/4 层生效路由规则。
+type DesiredRoutingRule struct {
+	Domains     []string `json:"domains,omitempty"`
+	IPs         []string `json:"ips,omitempty"`
+	Ports       string   `json:"ports,omitempty"`
+	Protocols   []string `json:"protocols,omitempty"`
+	InboundTags []string `json:"inboundTags,omitempty"`
+	OutboundTag string   `json:"outboundTag"`
+}
+
+// RelayCredential 是注入目标落地入站的中继凭据（ADR-0012）。
+type RelayCredential struct {
+	ID         string `json:"id"`
+	InboundTag string `json:"inboundTag"`
+	Credential string `json:"credential"`
+}
+
 type DesiredState struct {
 	XrayVersion string        `json:"xrayVersion"`
 	Routing     RoutingPolicy `json:"routing"`
@@ -126,6 +204,14 @@ type DesiredState struct {
 	Tuning *Tuning `json:"tuning,omitempty"`
 	// NodeTraffic 是节点流量（ADR-0007）；旧版控制面不下发，此时不统计也不执行上限
 	NodeTraffic *NodeTraffic `json:"nodeTraffic,omitempty"`
+	// Outbounds 是本节点实际引用的自定义出站（outbounds-v2）
+	Outbounds []DesiredOutbound `json:"outbounds,omitempty"`
+	// RoutingRules 是第 3/4 层生效自定义路由规则（outbounds-v2）
+	RoutingRules []DesiredRoutingRule `json:"routingRules,omitempty"`
+	// DefaultOutbound 是节点默认出站 tag，空或 direct 表示内置直连（outbounds-v2）
+	DefaultOutbound string `json:"defaultOutbound,omitempty"`
+	// RelayCredentials 是注入落地入站的中继凭据（outbounds-v2，ADR-0012）
+	RelayCredentials []RelayCredential `json:"relayCredentials,omitempty"`
 }
 
 // 计费方向
@@ -182,6 +268,8 @@ type Hello struct {
 	Hostname        string  `json:"hostname"`
 	// SelfSignedCertificate 是本节点自签证书的公开部分，控制面据此生成订阅中的证书固定
 	SelfSignedCertificate *SelfSignedCertificate `json:"selfSignedCertificate,omitempty"`
+	// Capabilities 是 v2 Agent 声明的能力集合；v1 Agent 省略
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 type SelfSignedCertificate struct {

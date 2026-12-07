@@ -1,0 +1,111 @@
+{
+  "type": "desired_state",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5T91",
+  "revision": 6,
+  "state": {
+    "xrayVersion": "v26.11.9",
+    "routing": {
+      "blockPrivate": true,
+      "blockBittorrent": true
+    },
+    "inbounds": [
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T70",
+        "protocol": "vless",
+        "port": 443,
+        "transport": {
+          "type": "raw"
+        },
+        "security": {
+          "type": "reality",
+          "target": "www.example.com:443",
+          "serverNames": ["www.example.com"],
+          "privateKey": "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
+          "shortIds": ["", "6ba85179e30d4fc2"]
+        },
+        "flow": "xtls-rprx-vision"
+      }
+    ],
+    "users": [],
+    "outbounds": [
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5TA1",
+        "type": "wireguard",
+        "secretKey": "cF8yMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+        "peerPublicKey": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
+        "endpoint": "engage.cloudflareclient.com:2408",
+        "localAddresses": ["172.16.0.2/32", "2606:4700:110::2/128"],
+        "reserved": [12, 34, 56],
+        "mtu": 1280
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5TA2",
+        "type": "socks",
+        "address": "203.0.113.10",
+        "port": 1080,
+        "username": "alice",
+        "password": "secret"
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5TA3",
+        "type": "http",
+        "address": "proxy.example.net",
+        "port": 8443,
+        "username": "bob",
+        "password": "pw",
+        "tls": true,
+        "serverName": "proxy.example.net",
+        "pinnedPeerCertSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5TA4",
+        "type": "vless",
+        "address": "landing.example.com",
+        "port": 443,
+        "uuid": "c1b2d3e4-0000-4000-8000-0000000000aa",
+        "flow": "xtls-rprx-vision",
+        "transport": {
+          "type": "raw"
+        },
+        "security": {
+          "type": "reality",
+          "serverName": "www.example.com",
+          "publicKey": "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
+          "shortId": "6ba85179e30d4fc2",
+          "fingerprint": "chrome"
+        }
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5TA5",
+        "type": "hysteria2",
+        "address": "198.51.100.20",
+        "port": 8443,
+        "auth": "c1b2d3e4-0000-4000-8000-0000000000bb",
+        "serverName": "node-b.airnode.internal",
+        "fingerprint": "chrome",
+        "pinnedPeerCertSha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      }
+    ],
+    "routingRules": [
+      {
+        "domains": ["geosite:openai", "domain:chatgpt.com"],
+        "inboundTags": ["01JDV7Q4ZB8M6N1K2P3R4S5T70"],
+        "outboundTag": "01JDV7Q4ZB8M6N1K2P3R4S5TA1"
+      },
+      {
+        "ips": ["geoip:cn"],
+        "ports": "80,443",
+        "protocols": ["http", "tls"],
+        "outboundTag": "direct"
+      }
+    ],
+    "defaultOutbound": "01JDV7Q4ZB8M6N1K2P3R4S5TA4",
+    "relayCredentials": [
+      {
+        "id": "01JDV7Q4ZB8M6N1K2P3R4S5TB1",
+        "inboundTag": "01JDV7Q4ZB8M6N1K2P3R4S5T70",
+        "credential": "c1b2d3e4-0000-4000-8000-0000000000cc"
+      }
+    ]
+  }
+}

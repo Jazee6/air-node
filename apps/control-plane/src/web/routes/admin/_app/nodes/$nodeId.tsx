@@ -22,6 +22,7 @@ import { NodeStatusBadge } from "@/components/node-status-badge";
 import { NodeTrafficSection } from "@/components/node-traffic";
 import { NodeEventsSection, TuningSection } from "@/components/node-tuning";
 import { QueryError } from "@/components/query-error";
+import { RoutingRulesSection } from "@/components/routing-rules-section";
 import { StatCard } from "@/components/stat-card";
 import { UsageTrendCard } from "@/components/usage-trend";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -35,6 +36,7 @@ import { useDialog } from "@/hooks/use-dialog";
 import { ApiError, api, unwrap } from "@/lib/api";
 import { formatBitrate, formatBytes, formatDateTime, formatDuration, formatPercent } from "@/lib/format";
 import { type InboundItem, type NodeDetail, inboundDetails, inboundKindLabel, nodeQuery, nodeState } from "@/lib/nodes";
+import { chainReasonLabel, formatTargetReferencedError } from "@/lib/outbounds";
 import { m } from "@/paraglide/messages.js";
 import { pageTitle } from "@/lib/title";
 import { PageHeader } from "@/components/page-header";
@@ -93,7 +95,13 @@ function NodeView({ node }: { node: NodeDetail }) {
       await queryClient.invalidateQueries({ queryKey: ["admin", "nodes"] });
       await navigate({ to: "/admin/nodes" });
     },
-    onError: () => toast.add({ type: "error", title: m.error_generic() }),
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === "node_referenced_by_outbound") {
+        toast.add({ type: "error", title: formatTargetReferencedError(error, "node") });
+        return;
+      }
+      toast.add({ type: "error", title: m.error_generic() });
+    },
   });
 
   const reissue = useMutation({
@@ -189,10 +197,31 @@ function NodeView({ node }: { node: NodeDetail }) {
       )}
 
       {node.enrolled && <AgentUpgradeNotice node={node} />}
+      {node.v2OutboundsUnsupported && (
+        <Alert>
+          <ShieldAlertIcon />
+          <AlertTitle>{m.node_v2_outbounds_unsupported_title()}</AlertTitle>
+          <AlertDescription>{m.node_v2_outbounds_unsupported_description()}</AlertDescription>
+        </Alert>
+      )}
+      {node.chainWarnings.length > 0 && (
+        <Alert variant="destructive">
+          <ShieldAlertIcon />
+          <AlertTitle>{m.node_chain_warnings_title()}</AlertTitle>
+          <AlertDescription>
+            {node.chainWarnings.map((w) => (
+              <p key={w.outboundId}>
+                {w.outboundName}: {chainReasonLabel(w.reason)}
+              </p>
+            ))}
+          </AlertDescription>
+        </Alert>
+      )}
       {node.enrolled && <NodeOverview node={node} />}
       {node.enrolled && <NodeTrafficSection node={node} />}
       {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
       <InboundSection node={node} />
+      <RoutingRulesSection nodeId={node.id} defaultOutboundId={node.defaultOutboundId} inbounds={node.inbounds} />
       {node.enrolled && <TuningSection node={node} />}
       {node.enrolled && <NodeEventsSection nodeId={node.id} />}
 
@@ -313,7 +342,13 @@ function InboundSection({ node }: { node: NodeDetail }) {
       toast.add({ type: "success", title: m.inbound_deleted() });
       return queryClient.invalidateQueries({ queryKey: ["admin", "nodes"] });
     },
-    onError: () => toast.add({ type: "error", title: m.error_generic() }),
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === "inbound_referenced_by_outbound") {
+        toast.add({ type: "error", title: formatTargetReferencedError(error, "inbound") });
+        return;
+      }
+      toast.add({ type: "error", title: m.error_generic() });
+    },
   });
 
   const columns: ColumnDef<InboundItem>[] = [

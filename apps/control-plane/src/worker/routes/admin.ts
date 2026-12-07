@@ -15,6 +15,7 @@ import { enrolledNodeIds, pushDesiredState } from "../desired-state.ts";
 import { certificateRoutes } from "./certificates.ts";
 import { nodeRoutes } from "./nodes.ts";
 import { notificationRoutes } from "./notifications.ts";
+import { outboundRoutes } from "./outbounds.ts";
 import { templateRoutes } from "./templates.ts";
 import { usageRoutes } from "./usage.ts";
 import { userRoutes } from "./users.ts";
@@ -177,6 +178,7 @@ export const adminRoutes = new Hono<AppEnv>()
   .route("/", notificationRoutes)
   .route("/", certificateRoutes)
   .route("/", nodeRoutes)
+  .route("/", outboundRoutes)
   .route("/", userRoutes)
   .route("/", templateRoutes)
   .route("/", usageRoutes);

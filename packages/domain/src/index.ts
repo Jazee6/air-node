@@ -27,4 +27,36 @@ export {
   type UsagePoint,
   type UsageReport,
 } from "./usage.ts";
+export {
+  chainSourceNodeIds,
+  type CycleCheckResult,
+  detectRoutingCycle,
+  type RoutingGraphNode,
+  type RoutingGraphOutbound,
+  type RoutingGraphRule,
+} from "./routing-graph.ts";
+export {
+  BUILTIN_OUTBOUND_TAGS,
+  type BuiltinOutboundTag,
+  collectReferencedOutboundIds,
+  type CompiledRoutingRule,
+  compileNodeRoutingRules,
+  computeDomainStrategy,
+  type DomainStrategy,
+  isLoopbackHost,
+  MAX_EFFECTIVE_RULES_PER_NODE,
+  MAX_MATCH_ITEMS,
+  ROUTING_PROTOCOLS,
+  ROUTING_RULE_ACTIONS,
+  type RoutingProtocol,
+  type RoutingRuleAction,
+  type RoutingRuleMatch,
+  type RoutingRuleRecord,
+} from "./routing-rules.ts";
+export {
+  parseWireGuardConfig,
+  type WireGuardParsedConfig,
+  type WireGuardParseError,
+  type WireGuardParseResult,
+} from "./wireguard.ts";
 export { availableNodeIds, isAvailable, type UserStatus, type UserStatusInput, userStatus } from "./user-status.ts";
