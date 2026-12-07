@@ -21,6 +21,12 @@ TOKEN=""
 BINARY_URL=""
 ACTION="install"
 TUNE=1
+TMP_DIR=""
+
+cleanup_tmp() {
+  [ -n "${TMP_DIR:-}" ] && rm -rf "$TMP_DIR"
+}
+trap cleanup_tmp EXIT
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -39,8 +45,12 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --token) TOKEN="${2:-}"; shift 2 ;;
-    --binary-url) BINARY_URL="${2:-}"; shift 2 ;;
+    --token)
+      [ $# -ge 2 ] || die "--token requires a value"
+      TOKEN="$2"; shift 2 ;;
+    --binary-url)
+      [ $# -ge 2 ] || die "--binary-url requires a value"
+      BINARY_URL="$2"; shift 2 ;;
     --no-tune) TUNE=0; shift ;;
     --uninstall) ACTION="uninstall"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -60,6 +70,23 @@ uninstall() {
     log "Reverting node tuning and firewall rules"
     "$BIN" helper --revert-all --state-dir "$STATE_DIR" || log "Some changes could not be reverted, see the messages above"
   fi
+  # 兜底清理：即使二进制已缺失或 --revert-all 失败，也在删除 HELPER_DIR 前关闭 swapfile 并移除 AirNode 管理的系统配置
+  local swapfile="$HELPER_DIR/swapfile"
+  if [ -f "$swapfile" ] || grep -qF "$swapfile" /proc/swaps 2>/dev/null; then
+    swapoff "$swapfile" >/dev/null 2>&1 || true
+  fi
+  if [ -f /etc/fstab ] && awk -v p="$swapfile" '$1 == p { found=1 } END { exit !found }' /etc/fstab; then
+    local tmp_fstab
+    tmp_fstab="$(mktemp /etc/fstab.airnode-XXXXXX)"
+    awk -v p="$swapfile" '$1 != p' /etc/fstab >"$tmp_fstab"
+    chmod --reference=/etc/fstab "$tmp_fstab" 2>/dev/null || chmod 0644 "$tmp_fstab"
+    mv "$tmp_fstab" /etc/fstab
+  fi
+  rm -f \
+    /etc/sysctl.d/90-airnode.conf \
+    /etc/modules-load.d/airnode.conf \
+    /etc/security/limits.d/90-airnode.conf \
+    /etc/systemd/system.conf.d/90-airnode.conf
   rm -f "$UNIT" "$HELPER_SERVICE" "$HELPER_PATH" "$HELPER_TIMER"
   systemctl daemon-reload
   rm -f "$BIN" "$BIN.old"
@@ -101,7 +128,11 @@ pkg_install() {
   fi
 }
 
-has_unit() { systemctl list-unit-files "$1" >/dev/null 2>&1 && systemctl list-unit-files "$1" | grep -q "^$1"; }
+has_unit() {
+  local out
+  out="$(systemctl list-unit-files --no-legend --no-pager "$1" 2>/dev/null || true)"
+  printf '%s\n' "$out" | awk -v u="$1" '$1 == u { found=1 } END { exit !found }'
+}
 
 ensure_deps() {
   local pkgs=()
@@ -134,16 +165,44 @@ ensure_user() {
   install -d -o root -g root -m 0755 "$HELPER_DIR"
 }
 
+verify_sha256() {
+  local file="$1" asset="$2" sums_file="$3" expected actual
+  expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$sums_file")"
+  [ -n "$expected" ] || die "checksum for $asset not found in SHA256SUMS"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$file" | awk '{ print $1 }')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$file" | awk '{ print $1 }')"
+  else
+    die "sha256sum or shasum is required to verify the download"
+  fi
+  [ "$actual" = "$expected" ] || die "checksum mismatch for $asset (got $actual, expected $expected)"
+  log "Verified SHA-256 checksum for $asset"
+}
+
 install_binary() {
-  local url="${BINARY_URL:-$RELEASE_BASE/airnode-agent-linux-$ARCH.tar.gz}"
-  local dir archive bin
-  dir="$(mktemp -d)"
+  local asset="airnode-agent-linux-$ARCH.tar.gz"
+  local url="${BINARY_URL:-$RELEASE_BASE/$asset}"
+  local dir archive bin url_path
+  TMP_DIR="$(mktemp -d)"
+  dir="$TMP_DIR"
   archive="$dir/download"
   log "Downloading airnode-agent from $url"
-  curl -fsSL --retry 3 -o "$archive" "$url" || { rm -rf "$dir"; die "download failed: $url"; }
-  case "${url%%\?*}" in
+  curl -fsSL --retry 3 -o "$archive" "$url" || die "download failed: $url"
+  if [ -z "$BINARY_URL" ]; then
+    local sums_url="$RELEASE_BASE/SHA256SUMS"
+    local sums_file="$dir/SHA256SUMS"
+    log "Verifying checksum against $sums_url"
+    curl -fsSL --retry 3 -o "$sums_file" "$sums_url" || die "download failed: $sums_url"
+    verify_sha256 "$archive" "$asset" "$sums_file"
+  else
+    log "Skipping SHA256SUMS verification for custom --binary-url"
+  fi
+  url_path="${url%%#*}"
+  url_path="${url_path%%\?*}"
+  case "$url_path" in
     *.tar.gz|*.tgz)
-      tar -xzf "$archive" -C "$dir" airnode-agent || { rm -rf "$dir"; die "failed to extract airnode-agent from $url"; }
+      tar -xzf "$archive" -C "$dir" airnode-agent || die "failed to extract airnode-agent from $url"
       bin="$dir/airnode-agent"
       ;;
     *)
@@ -152,7 +211,8 @@ install_binary() {
   esac
   # 二进制归 root 所有，airnode 用户不可写（ADR-0006）
   install -o root -g root -m 0755 "$bin" "$BIN"
-  rm -rf "$dir"
+  rm -rf "$TMP_DIR"
+  TMP_DIR=""
   "$BIN" version
 }
 
@@ -183,7 +243,11 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=$BIN helper --state-dir $STATE_DIR
 NoNewPrivileges=true
+ProtectHome=true
 PrivateTmp=true
+ProtectKernelLogs=true
+RestrictSUIDSGID=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
@@ -240,6 +304,14 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
 ReadWritePaths=$STATE_DIR
 LimitNOFILE=1048576
 

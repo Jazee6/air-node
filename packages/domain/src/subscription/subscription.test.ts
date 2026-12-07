@@ -300,11 +300,26 @@ describe("渲染", () => {
   });
 
   it("占位节点在各格式下都是合法内容", () => {
-    const ph = [placeholderProxy("流量已用尽")];
-    expect((parse(renderSubscription("mihomo", ph)) as any).proxies[0].name).toBe("流量已用尽");
-    expect(JSON.parse(renderSubscription("sing-box", ph)).outbounds.at(-1).tag).toBe("流量已用尽");
-    expect(JSON.parse(renderSubscription("xray", ph))[0].remarks).toBe("流量已用尽");
+    const ph = [placeholderProxy("已超额")];
+    expect((parse(renderSubscription("mihomo", ph)) as any).proxies[0].name).toBe("已超额");
+    expect(JSON.parse(renderSubscription("sing-box", ph)).outbounds.at(-1).tag).toBe("已超额");
+    expect(JSON.parse(renderSubscription("xray", ph))[0].remarks).toBe("已超额");
     expect(atob(renderSubscription("links", [placeholderProxy("Expired")]))).toContain("#Expired");
+  });
+
+  it("代理名与模板已有 tag/名称冲突时自动追加序号", () => {
+    const sb = JSON.parse(renderSubscription("sing-box", [proxy("proxy"), proxy("direct")]));
+    const tags = sb.outbounds.map((o: any) => o.tag);
+    expect(new Set(tags).size).toBe(tags.length);
+    expect(tags).toContain("proxy 2");
+    expect(tags).toContain("direct 2");
+
+    const mh = parse(renderSubscription("mihomo", [proxy("PROXY")])) as any;
+    expect(mh.proxies[0].name).toBe("PROXY 2");
+  });
+
+  it("sing-box 遇到未过滤的 XHTTP 代理时显式抛错", () => {
+    expect(() => renderSubscription("sing-box", [vlessTls("X", "xhttp")])).toThrow(/xhttp/i);
   });
 });
 
@@ -409,7 +424,11 @@ describe("validateTemplate", () => {
     expect(validateTemplate("sing-box", JSON.stringify({ outbounds: [{ type: "direct", tag: "direct" }] }))).toBe(
       "missing_all_placeholder",
     );
+    expect(validateTemplate("sing-box", JSON.stringify({ outbounds: [null, { outbounds: ["{all}"] }] }))).toBe(
+      "invalid_template",
+    );
     expect(validateTemplate("xray", JSON.stringify({ routing: {} }))).toBe("invalid_template");
+    expect(validateTemplate("xray", JSON.stringify({ outbounds: [null] }))).toBe("invalid_template");
     expect(validateTemplate("xray", JSON.stringify({ outbounds: [{ tag: "proxy" }] }))).toBe("proxy_tag_reserved");
   });
 });

@@ -61,7 +61,7 @@ export type NodeLiveInfo = {
 
 /**
  * 每个节点一个的 NodeConnection DO（ADR-0001）。
- * 只使用可休眠 WebSocket API；任何延迟任务都不得使用 setTimeout/setInterval（verification.md §4）。
+ * 只使用可休眠 WebSocket API；任何延迟任务都不得使用 setTimeout/setInterval。
  * 唯一例外是 liveUsage 与 requestCsr：计时器只存在于一次进行中的 RPC 内，结束时总会清除，不跨越空闲期。
  * 存储：desired（期望状态与 revision）、appliedRevision、lastAck、status、deployedCertificate、disconnectedAt、
  * nodeId、offlineAt、activeHops、ntMeter（节点流量的上次累计值与未落库增量）、ntPersisted——全部覆盖写入。
@@ -79,9 +79,9 @@ export class NodeConnection extends DurableObject<Env> {
    */
   private syncing: Promise<unknown> = Promise.resolve();
   /** 等待 live_usage 回复的 liveUsage 调用（只在内存中，RPC 进行期间 DO 不会休眠） */
-  private liveWaiters = new Map<string, (entries: UsageEntry[]) => void>();
+  private liveWaiters = new Map<string, (entries: UsageEntry[] | null) => void>();
   /** 等待 csr 回复的 requestCsr 调用（同上，只在一次 RPC 期间存在） */
-  private csrWaiters = new Map<string, (csr: string) => void>();
+  private csrWaiters = new Map<string, (csr: string | null) => void>();
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.syncing.then(fn);
@@ -162,16 +162,15 @@ export class NodeConnection extends DurableObject<Env> {
         return;
       case "status": {
         const { type: _t, id: _i, ...status } = msg;
-        await Promise.all([
-          this.ctx.storage.put("status", status),
-          this.ctx.storage.setAlarm(Date.now() + OFFLINE_AFTER_MS),
-          status.helper ? this.saveActiveHops(nodeId, status.helper.hops) : null,
-        ]);
+        const alarm = this.ctx.storage.setAlarm(Date.now() + OFFLINE_AFTER_MS);
+        const hops = status.helper ? this.saveActiveHops(nodeId, status.helper.hops) : null;
         if (status.nodeTraffic) {
           const report = status.nodeTraffic;
-          const run = this.metering.then(() => this.onNodeTraffic(nodeId, report));
+          const run = this.metering.then(() => this.onNodeTraffic(nodeId, report, status));
           this.metering = run.catch(() => {});
-          await run.catch((err) => console.error("node traffic failed", err));
+          await Promise.all([alarm, hops, run.catch((err) => console.error("node traffic failed", err))]);
+        } else {
+          await Promise.all([this.ctx.storage.put("status", status), alarm, hops]);
         }
         return;
       }
@@ -192,13 +191,18 @@ export class NodeConnection extends DurableObject<Env> {
     } catch {
       // 已关闭
     }
-    if (this.ctx.getWebSockets().length <= 1) {
-      const now = Date.now();
-      await Promise.all([
-        this.ctx.storage.put("disconnectedAt", now),
-        this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS),
-      ]);
-    }
+    const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
+    if (remaining.length > 0) return;
+    // 连接已断开：立即解除等待中的 RPC，避免调用方白等超时
+    for (const resolve of this.liveWaiters.values()) resolve(null);
+    this.liveWaiters.clear();
+    for (const resolve of this.csrWaiters.values()) resolve(null);
+    this.csrWaiters.clear();
+    // 删除节点或重新接入主动断开（4001）以及已 purge 的 DO 不得复活 storage 与 alarm
+    if (code === 4001) return;
+    if ((await this.ctx.storage.get("nodeId")) === undefined) return;
+    const now = Date.now();
+    await Promise.all([this.ctx.storage.put("disconnectedAt", now), this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS)]);
   }
 
   /** 3 分钟内没有连接也没有状态上报：记为离线（每次断连只记一次） */
@@ -235,7 +239,7 @@ export class NodeConnection extends DurableObject<Env> {
    * 周期变化、超限状态变化或跨过预警线时写入 D1，并记录超限 / 解除 / 预警事件。
    * 上限与计费方向取自当前期望状态，与控制面推导节点超限时使用的一致。
    */
-  private async onNodeTraffic(nodeId: string, r: NodeTrafficReport) {
+  private async onNodeTraffic(nodeId: string, r: NodeTrafficReport, status: Omit<StatusMessage, "type" | "id">) {
     const now = Date.now();
     const stored = await this.ctx.storage.get<unknown>(["ntMeter", "ntPersisted", "desired"]);
     const meter = stored.get("ntMeter") as { seen: TrafficSeen; pending: TrafficPending } | undefined;
@@ -254,14 +258,22 @@ export class NodeConnection extends DurableObject<Env> {
     const direction = cfg?.direction ?? "out";
     const next = { periodStart: r.periodStart, hour, rx: r.rx, tx: r.tx, offset: r.offset, overCap: r.overCap };
     if (!shouldPersist(prev, next, capBytes, direction)) {
-      await this.ctx.storage.put("ntMeter", { seen: ntSeen, pending });
+      // 合并 status 与 ntMeter 为单次存储写，减少 DO 写入行数
+      await this.ctx.storage.put({ status, ntMeter: { seen: ntSeen, pending } });
       return;
     }
     const { timezone } = await readSettings(this.env.DB);
     await persistNodeTraffic(this.env.DB, nodeId, r, pending, timezone, now);
     const { events, warnedPeriod } = persistEvents(nodeId, prev, next, capBytes, direction);
-    await publishEvents(this.env, events);
-    await this.ctx.storage.put({ ntMeter: { seen: ntSeen, pending: {} }, ntPersisted: { ...next, warnedPeriod } });
+    // 先清空 pending 再发通知：避免通知异常导致日流量增量重复累加
+    await this.ctx.storage.put({
+      status,
+      ntMeter: { seen: ntSeen, pending: {} },
+      ntPersisted: { ...next, warnedPeriod },
+    });
+    if (events.length > 0) {
+      await publishEvents(this.env, events).catch((err) => console.error("node traffic event failed", err));
+    }
   }
 
   /** helper 上报的已生效端口跳跃：变化时写入 D1，订阅据此决定是否写入端口跳跃 */
@@ -386,7 +398,11 @@ export class NodeConnection extends DurableObject<Env> {
 
   private send(ws: WebSocket, desired: Desired) {
     const msg: DesiredStateMessage = { type: "desired_state", id: ulid(), ...desired };
-    ws.send(JSON.stringify(msg));
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // 连接已关闭：重连后按 hello.revision 补齐
+    }
   }
 
   private isAlive(ws: WebSocket, now: number): boolean {
@@ -418,7 +434,11 @@ export class NodeConnection extends DurableObject<Env> {
           revision: desired.revision,
           ops,
         };
-        ws.send(JSON.stringify(patch));
+        try {
+          ws.send(JSON.stringify(patch));
+        } catch {
+          // 连接已关闭：重连后按 hello.revision 补齐
+        }
       } else {
         this.send(ws, desired);
       }
@@ -483,15 +503,23 @@ export class NodeConnection extends DurableObject<Env> {
     const status = await this.ctx.storage.get<StatusMessage>("status");
     if (!status?.helper) return { error: "helper_unavailable" };
     const msg: UpgradeAgentMessage = { type: "upgrade_agent", id: ulid(), version };
-    ws.send(JSON.stringify(msg));
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      return { error: "node_offline" };
+    }
     return { id: msg.id };
   }
 
   async info(): Promise<NodeLiveInfo> {
     const now = Date.now();
     const sockets = this.ctx.getWebSockets();
-    const [stored] = await Promise.all([
-      this.ctx.storage.get<unknown>(["desired", "appliedRevision", "lastAck", "status", "disconnectedAt"]),
+    const stored = await this.ctx.storage.get<unknown>([
+      "desired",
+      "appliedRevision",
+      "lastAck",
+      "status",
+      "disconnectedAt",
     ]);
     const desired = stored.get("desired") as Desired | undefined;
     const ws = sockets[0];
@@ -513,8 +541,16 @@ export class NodeConnection extends DurableObject<Env> {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
     } else {
-      // 重新接入：helper 状态随旧 Agent 一起作废
-      await this.ctx.storage.delete("activeHops");
+      // 重新接入：旧 Agent 的运行态、证书部署态与流量基线一起作废（保留 desired 维持 revision 递增）
+      await this.ctx.storage.delete([
+        "activeHops",
+        "status",
+        "lastAck",
+        "ntPersisted",
+        "deployedCertificate",
+        "disconnectedAt",
+        "offlineAt",
+      ]);
     }
   }
 }

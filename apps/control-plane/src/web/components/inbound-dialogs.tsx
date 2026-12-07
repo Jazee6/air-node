@@ -10,10 +10,17 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { ApiError, api, unwrap } from "@/lib/api";
-import { type InboundItem, certificateSettingsQuery, inboundKindLabel, nodesQuery } from "@/lib/nodes";
+import { type InboundItem, certificateSettingsQuery, inboundKindLabel, nodesOptionsQuery } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
 import { CDN_HTTPS_PORTS } from "../../shared/certificates.ts";
-import { HTTP_PATH_PATTERN, INBOUND_KINDS, type InboundInput, type InboundKind } from "../../shared/inbounds.ts";
+import {
+  HOP_PORT_MAX,
+  HOP_PORT_MIN,
+  HTTP_PATH_PATTERN,
+  INBOUND_KINDS,
+  type InboundInput,
+  type InboundKind,
+} from "../../shared/inbounds.ts";
 
 const portSchema = () =>
   v.pipe(
@@ -81,7 +88,13 @@ const inboundSchema = () => {
         v.check((s) => {
           if (s.trim() === "") return true;
           const r = parseHopPorts(s);
-          return r !== null && r.start >= 1 && r.end <= 65535 && r.start < r.end;
+          return (
+            r !== null &&
+            r.start >= HOP_PORT_MIN &&
+            r.end <= HOP_PORT_MAX &&
+            r.start < r.end &&
+            (r.end < 10085 || r.start > 10085)
+          );
         }, m.inbound_hop_ports_invalid()),
       ),
     }),
@@ -361,7 +374,7 @@ export function CloneInboundDialog({
 
 function CloneInboundForm({ inbound, onDone }: { inbound: InboundItem; onDone: () => void }) {
   const queryClient = useQueryClient();
-  const { data: nodes } = useQuery(nodesQuery);
+  const { data: nodes } = useQuery(nodesOptionsQuery);
   const form = useForm({
     defaultValues: { nodeId: inbound.nodeId, port: String(inbound.port) },
     validators: {

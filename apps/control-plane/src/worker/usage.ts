@@ -143,7 +143,7 @@ export async function recordUsageFlush(
       db
         .insert(t)
         .values({ userId: e.userId, nodeId, periodStart: e.periodStart, ...res.counter })
-        .onConflictDoUpdate({ target: [t.userId, t.nodeId, t.periodStart], set: res.counter }),
+        .onConflictDoUpdate({ target: [t.userId, t.periodStart, t.nodeId], set: res.counter }),
     );
     if (res.rawDelta > 0) {
       const h = schema.usageHourly;
@@ -165,8 +165,8 @@ export async function recordUsageFlush(
       currentDelta.set(e.userId, (currentDelta.get(e.userId) ?? 0) + res.billedDelta);
     }
   }
-  if (statements.length > 0) {
-    const [first, ...rest] = statements;
+  for (const part of chunks(statements, 100)) {
+    const [first, ...rest] = part;
     await db.batch([first!, ...rest]);
   }
 

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -87,6 +88,8 @@ type Agent struct {
 	NodeTrafficInterval time.Duration
 	// IPProbeInterval 是双栈公网地址周期重探间隔（ADR-0010），默认 10 分钟
 	IPProbeInterval time.Duration
+	// IPProbeRetryDelay 是启动阶段单栈首次探测失败后的快速重试间隔，默认 15 秒
+	IPProbeRetryDelay time.Duration
 	// IPProbeClient 返回用于 tcp4/tcp6 探测的 HTTP 客户端，测试时可替换
 	IPProbeClient func(network string) *http.Client
 	// HasDefaultRoute 报告本机是否有指定协议族的默认路由，测试时可替换
@@ -244,7 +247,7 @@ func (a *Agent) session(parent context.Context) error {
 	defer cancel(nil)
 
 	header := http.Header{}
-	a.ID.SignHeaders(header, protocol.ConnectPath, time.Now())
+	a.ID.SignHeaders(header, protocol.ConnectPath, a.now())
 	dialCtx, dialCancel := context.WithTimeout(ctx, 30*time.Second)
 	ws, res, err := websocket.Dial(dialCtx, connectURL(a.ID.Server), &websocket.DialOptions{
 		HTTPHeader: header,
@@ -272,8 +275,9 @@ func (a *Agent) session(parent context.Context) error {
 	// 建连后立即探测双栈公网地址，并在线周期重探（ADR-0010）
 	go a.ipProbeLoop(ctx)
 
+	// 使用相对 sessionStart 的单调时钟差值跟踪最近收包时刻，避免 NTP 校时跳变触发误判超时
+	sessionStart := time.Now()
 	var lastRecv atomic.Int64
-	lastRecv.Store(time.Now().UnixNano())
 
 	// 心跳与死连接检测
 	go func() {
@@ -284,7 +288,7 @@ func (a *Agent) session(parent context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if time.Since(time.Unix(0, lastRecv.Load())) > deadAfter {
+				if time.Since(sessionStart)-time.Duration(lastRecv.Load()) > deadAfter {
 					cancel(errors.New("heartbeat timeout"))
 					return
 				}
@@ -298,7 +302,7 @@ func (a *Agent) session(parent context.Context) error {
 
 	// 状态上报：连接后 5 秒一次，之后每 60 秒
 	go func() {
-		a.Metrics.Sample(time.Now())
+		a.Metrics.Sample(a.now())
 		timer := time.NewTimer(5 * time.Second)
 		defer timer.Stop()
 		for {
@@ -323,7 +327,7 @@ func (a *Agent) session(parent context.Context) error {
 			}
 			return err
 		}
-		lastRecv.Store(time.Now().UnixNano())
+		lastRecv.Store(int64(time.Since(sessionStart)))
 		if string(data) == protocol.HeartbeatPong {
 			continue
 		}
@@ -549,11 +553,12 @@ func (a *Agent) needsFullSync() bool {
 }
 
 func (a *Agent) status(ctx context.Context) protocol.Status {
-	snap := a.Metrics.Sample(time.Now())
+	now := a.now()
+	snap := a.Metrics.Sample(now)
 	st := protocol.Status{
 		Type:   "status",
 		ID:     newID(),
-		At:     time.Now().UnixMilli(),
+		At:     now.UnixMilli(),
 		CPU:    snap.CPU,
 		Memory: protocol.Memory{Total: snap.MemoryTotal, Used: snap.MemoryUsed},
 		Load:   snap.Load,
@@ -777,15 +782,28 @@ func newID() string {
 	return fmt.Sprintf("%x%08x", time.Now().UnixNano(), rand.Uint32())
 }
 
-// OSName 读取 /etc/os-release 的 PRETTY_NAME。
+// OSName 读取 /etc/os-release 的 PRETTY_NAME，并截断到协议允许的 64 字节上限内。
 func OSName() string {
+	name := runtime.GOOS
 	raw, err := os.ReadFile("/etc/os-release")
 	if err == nil {
 		for _, line := range strings.Split(string(raw), "\n") {
 			if v, ok := strings.CutPrefix(line, "PRETTY_NAME="); ok {
-				return strings.Trim(v, `"'`)
+				name = strings.Trim(v, `"'`)
+				break
 			}
 		}
 	}
-	return runtime.GOOS
+	return truncateUTF8(name, 64)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

@@ -50,16 +50,20 @@ export const session = sqliteTable(
     createdAt: createdAt(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (t) => [index("session_admin_idx").on(t.adminId)],
+  (t) => [index("session_admin_idx").on(t.adminId), index("session_expires_idx").on(t.expiresAt)],
 );
 
-/** WebAuthn 挑战：服务端保存，一次性消费，5 分钟过期。 */
-export const authChallenge = sqliteTable("auth_challenge", {
-  id: text("id").primaryKey(),
-  purpose: text("purpose", { enum: ["setup", "login", "passkey"] }).notNull(),
-  challenge: text("challenge").notNull(),
-  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
-});
+/** WebAuthn 挑战：setup/passkey 存待验证挑战，login 仅在验签成功后写入防重放标记；5 分钟过期。 */
+export const authChallenge = sqliteTable(
+  "auth_challenge",
+  {
+    id: text("id").primaryKey(),
+    purpose: text("purpose", { enum: ["setup", "login", "passkey"] }).notNull(),
+    challenge: text("challenge").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [index("auth_challenge_expires_idx").on(t.expiresAt)],
+);
 
 export const setting = sqliteTable("setting", {
   key: text("key").primaryKey(),
@@ -107,7 +111,11 @@ export const notificationDelivery = sqliteTable(
     lastError: text("last_error"),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("notification_delivery_unique").on(t.eventId, t.target)],
+  (t) => [
+    uniqueIndex("notification_delivery_unique").on(t.eventId, t.target),
+    index("notification_delivery_created_idx").on(t.createdAt),
+    index("notification_delivery_target_idx").on(t.target),
+  ],
 );
 
 // ---------------- 节点 ----------------
@@ -221,7 +229,7 @@ export const enrollmentToken = sqliteTable(
     usedAt: integer("used_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
-  (t) => [index("enrollment_token_node_idx").on(t.nodeId)],
+  (t) => [index("enrollment_token_node_idx").on(t.nodeId), index("enrollment_token_expires_idx").on(t.expiresAt)],
 );
 
 /** Reality 入站的 security：在期望状态之外，额外保存公钥以生成分享链接 */
@@ -252,7 +260,7 @@ export const inbound = sqliteTable(
     transport: text("transport", { mode: "json" }).$type<InboundTransport>().notNull(),
     security: text("security", { mode: "json" }).$type<InboundSecurity>().notNull(),
     flow: text("flow").notNull(),
-    /** 经 Cloudflare CDN（只用于 VLESS + WS）：订阅中的地址为节点经代理的 CDN 主机名 */
+    /** 经 Cloudflare CDN（用于 VLESS + WS / XHTTP）：订阅中的地址为节点经代理的 CDN 域名 */
     cdn: integer("cdn", { mode: "boolean" }).notNull().default(false),
     sortOrder: integer("sort_order").notNull().default(0),
     createdAt: createdAt(),
@@ -370,7 +378,7 @@ export const usagePeriod = sqliteTable(
     rawDown: integer("raw_down").notNull(),
     billedBytes: integer("billed_bytes").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.nodeId, t.periodStart] })],
+  (t) => [primaryKey({ columns: [t.userId, t.periodStart, t.nodeId] })],
 );
 
 /** 小时汇总（按落库时刻归入小时），保留 90 天 */

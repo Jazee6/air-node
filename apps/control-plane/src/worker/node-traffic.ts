@@ -140,10 +140,16 @@ export async function overCapNodeIds(
   nodeIds?: readonly string[],
 ): Promise<Set<string>> {
   const db = getDb(d1);
-  const base = db.select(nodeTrafficColumns).from(schema.node);
-  const nodes = (nodeIds ? await base.where(inArray(schema.node.id, [...nodeIds])) : await base).filter(
-    (n) => n.trafficCapBytes !== null,
-  );
+  const all = nodeIds
+    ? (
+        await Promise.all(
+          chunks([...new Set(nodeIds)], 90).map((part) =>
+            db.select(nodeTrafficColumns).from(schema.node).where(inArray(schema.node.id, part)),
+          ),
+        )
+      ).flat()
+    : await db.select(nodeTrafficColumns).from(schema.node);
+  const nodes = all.filter((n) => n.trafficCapBytes !== null);
   if (nodes.length === 0) return new Set();
   const views = await nodeTrafficViews(d1, nodes, timezone, now);
   return new Set([...views].filter(([, v]) => v.overCap).map(([id]) => id));

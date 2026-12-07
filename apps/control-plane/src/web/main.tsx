@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { adminRewrite } from "./lib/admin-path.ts";
 import { ApiError, authStateQuery } from "./lib/api.ts";
 import { loadInstanceLocale } from "./lib/i18n.ts";
+import { initTheme } from "./lib/theme.ts";
 import { getLocale } from "./paraglide/runtime.js";
 import { routeTree } from "./routeTree.gen.ts";
 
@@ -42,6 +43,7 @@ declare module "@tanstack/react-router" {
   }
 }
 
+initTheme();
 await loadInstanceLocale();
 document.documentElement.lang = getLocale();
 

@@ -10,10 +10,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 	"github.com/Jazee6/air-node/agent/internal/release"
@@ -275,10 +277,12 @@ func TestUpgradeRejects(t *testing.T) {
 
 func TestUpgradeRequestValidation(t *testing.T) {
 	for name, raw := range map[string]string{
-		"unknown field": `{"version":"v1.1.0","id":"a","url":"https://evil"}`,
-		"bad version":   `{"version":"v1.1.0; rm -rf /","id":"a"}`,
-		"bad id":        `{"version":"v1.1.0","id":"../a"}`,
-		"trailing":      `{"version":"v1.1.0","id":"a"}{}`,
+		"unknown field":  `{"version":"v1.1.0","id":"a","url":"https://evil"}`,
+		"bad version":    `{"version":"v1.1.0; rm -rf /","id":"a"}`,
+		"bad id":         `{"version":"v1.1.0","id":"../a"}`,
+		"trailing obj":   `{"version":"v1.1.0","id":"a"}{}`,
+		"trailing brace": `{"version":"v1.1.0","id":"a"}}`,
+		"trailing brack": `{"version":"v1.1.0","id":"a"}]`,
 	} {
 		if _, err := ParseUpgrade([]byte(raw)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -300,6 +304,17 @@ func TestUpgradeRequestValidation(t *testing.T) {
 	}
 	if _, err := readUntrusted(p, maxUpgradeSize); err == nil {
 		t.Fatal("followed a symlink")
+	}
+	// 父目录符号链接被拒绝
+	extDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(extDir, "upgrade.json"), []byte(`{"version":"v1.1.0","id":"a"}`), 0o644)
+	stateDir := t.TempDir()
+	linkDir := filepath.Join(stateDir, "helper")
+	if err := os.Symlink(extDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readUntrusted(filepath.Join(linkDir, "upgrade.json"), maxUpgradeSize); err == nil {
+		t.Fatal("followed parent directory symlink")
 	}
 }
 
@@ -359,4 +374,48 @@ func TestUpgradeRejectsMissingBinaryInArchive(t *testing.T) {
 	if got := e.installed(t); got != "airnode-agent v1.0.0" {
 		t.Fatal("binary replaced:", got)
 	}
+}
+
+func TestUpgraderRejectsNonHTTPSRedirect(t *testing.T) {
+	u := &Upgrader{}
+	c := u.client()
+	req := &http.Request{URL: &url.URL{Scheme: "http", Host: "evil.example.com", Path: "/manifest.json"}}
+	if err := c.CheckRedirect(req, []*http.Request{{}}); err == nil || !strings.Contains(err.Error(), "non-https") {
+		t.Fatalf("expected non-https redirect error, got %v", err)
+	}
+	httpsReq := &http.Request{URL: &url.URL{Scheme: "https", Host: "objects.githubusercontent.com", Path: "/manifest.json"}}
+	if err := c.CheckRedirect(httpsReq, []*http.Request{{}}); err != nil {
+		t.Fatalf("unexpected error for https redirect: %v", err)
+	}
+}
+
+func TestUpgradeRollsBackOnContextCancelDuringHealthDelay(t *testing.T) {
+	e, _ := newUpgradeEnv(t, func(k ed25519.PrivateKey) *releaseServer { return newRelease(t, k, "v1.1.0") })
+	e.h.Upgrader.HealthDelay = 5 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	// 拦截第一次 systemctl restart 后立即取消 ctx，模拟健康检查等待期间收到 SIGTERM
+	base := e.run
+	e.h.Run = &cancelOnRestartRunner{upgradeRunner: base, cancel: cancel}
+	res := e.h.Upgrader.Install(ctx, e.h.Run, "v1.1.0")
+	if res.State != protocol.UpgradeFailed || !strings.Contains(res.Message, "rolled back") {
+		t.Fatalf("upgrade = %+v", res)
+	}
+	if got := e.installed(t); got != "airnode-agent v1.0.0" {
+		t.Fatalf("binary not rolled back on cancel: %q", got)
+	}
+}
+
+type cancelOnRestartRunner struct {
+	*upgradeRunner
+	cancel   context.CancelFunc
+	canceled bool
+}
+
+func (r *cancelOnRestartRunner) Run(ctx context.Context, stdin []byte, name string, args ...string) (string, error) {
+	out, err := r.upgradeRunner.Run(ctx, stdin, name, args...)
+	if !r.canceled && name == "systemctl" && len(args) > 0 && args[0] == "restart" {
+		r.canceled = true
+		r.cancel()
+	}
+	return out, err
 }

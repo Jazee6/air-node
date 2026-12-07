@@ -1,5 +1,6 @@
 import { CONTENT_TYPES, FILE_EXTENSIONS, detectFormat, isBrowserRequest, renderSubscription } from "@airnode/domain";
 import { Hono } from "hono";
+import { readSettings } from "../settings.ts";
 import { readTemplates, subscriptionProxies, userByToken, userProxies, userView } from "../subscription.ts";
 import type { AppEnv } from "../types.ts";
 
@@ -18,9 +19,11 @@ export const subscriptionRoutes = new Hono<AppEnv>().get("/:token", async (c) =>
     return c.redirect(`/u/${user.subscriptionToken}`, 302);
   }
   const format = detectFormat(query, userAgent);
+  const now = Date.now();
+  const settings = await readSettings(c.env.DB);
   const [view, proxies, templates] = await Promise.all([
-    userView(c.env.DB, user),
-    userProxies(c.env.DB, user),
+    userView(c.env.DB, user, now, settings),
+    userProxies(c.env.DB, user, now, settings.timezone),
     readTemplates(c.env.DB),
   ]);
   const body = renderSubscription(

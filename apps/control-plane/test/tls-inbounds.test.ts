@@ -77,8 +77,15 @@ describe("TLS 入站与自签证书（M4a）", () => {
     const overlap = await create({ kind: "hysteria2", name: "Hy2b", port: 20050, hopPorts: null });
     expect(overlap.status).toBe(409);
     expect(await overlap.json()).toEqual({ error: "port_conflict" });
-    // 跳跃范围覆盖已有入站的端口：冲突
-    const cover = await create({ kind: "hysteria2", name: "Hy2c", port: 8443, hopPorts: { start: 400, end: 500 } });
+    // 跳跃范围不得使用 < 1024 特权端口或覆盖 10085 保留端口
+    expect(
+      (await create({ kind: "hysteria2", name: "Hy2priv", port: 8443, hopPorts: { start: 400, end: 500 } })).status,
+    ).toBe(400);
+    expect(
+      (await create({ kind: "hysteria2", name: "Hy2api", port: 8443, hopPorts: { start: 10000, end: 10100 } })).status,
+    ).toBe(400);
+    // 跳跃范围与已有跳跃范围重叠：冲突
+    const cover = await create({ kind: "hysteria2", name: "Hy2c", port: 8443, hopPorts: { start: 20050, end: 20200 } });
     expect(cover.status).toBe(409);
     // TCP 上的 443 已被 Reality 占用
     expect((await create({ kind: "vless-xhttp", name: "X", port: 443, path: "/x" })).status).toBe(409);

@@ -41,7 +41,7 @@ export function setSessionCookie(c: Context, token: string, expiresAt: Date) {
 }
 
 export function clearSessionCookie(c: Context) {
-  deleteCookie(c, SESSION_COOKIE, { path: "/", secure: isSecure(c) });
+  deleteCookie(c, SESSION_COOKIE, { path: "/", httpOnly: true, secure: isSecure(c), sameSite: "Strict" });
 }
 
 /** 每次请求都查询 D1，不做缓存：吊销会话后立即生效。 */

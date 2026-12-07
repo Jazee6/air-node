@@ -10,7 +10,7 @@ import { availabilityEvent, writeEvents } from "../events.ts";
 import { vValidator } from "../lib/validator.ts";
 import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
-import { usageOf } from "../usage.ts";
+import { chunks, usageOf } from "../usage.ts";
 
 const IdParam = v.object({ id: v.pipe(v.string(), v.minLength(1)) });
 
@@ -33,30 +33,50 @@ export function presentUser(
   return { ...rest, status, usageBytes: extra.usageBytes, groupIds: extra.groupIds, period };
 }
 
-async function groupsOf(db: Db, userIds: string[]) {
-  const map = new Map<string, string[]>(userIds.map((id) => [id, []]));
-  if (userIds.length === 0) return map;
-  const rows = await db.select().from(schema.userNodeGroup).where(inArray(schema.userNodeGroup.userId, userIds));
-  for (const r of rows) map.get(r.userId)?.push(r.groupId);
+async function groupsOf(db: Db, userIds?: string[]) {
+  if (userIds && userIds.length === 0) return new Map<string, string[]>();
+  const rows = userIds
+    ? (
+        await Promise.all(
+          chunks([...new Set(userIds)], 90).map((part) =>
+            db.select().from(schema.userNodeGroup).where(inArray(schema.userNodeGroup.userId, part)),
+          ),
+        )
+      ).flat()
+    : await db.select().from(schema.userNodeGroup);
+  const map = new Map<string, string[]>(userIds?.map((id) => [id, []]));
+  for (const r of rows) {
+    const list = map.get(r.userId);
+    if (list) list.push(r.groupId);
+    else map.set(r.userId, [r.groupId]);
+  }
   return map;
 }
 
 /** 只保留存在的节点组 */
 async function existingGroupIds(db: Db, ids: string[]) {
-  if (ids.length === 0) return [];
-  const rows = await db
-    .select({ id: schema.nodeGroup.id })
-    .from(schema.nodeGroup)
-    .where(inArray(schema.nodeGroup.id, [...new Set(ids)]));
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const rows = (
+    await Promise.all(
+      chunks(unique, 90).map((part) =>
+        db.select({ id: schema.nodeGroup.id }).from(schema.nodeGroup).where(inArray(schema.nodeGroup.id, part)),
+      ),
+    )
+  ).flat();
   return rows.map((r) => r.id);
 }
 
 async function existingNodeIds(db: Db, ids: string[]) {
-  if (ids.length === 0) return [];
-  const rows = await db
-    .select({ id: schema.node.id })
-    .from(schema.node)
-    .where(inArray(schema.node.id, [...new Set(ids)]));
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const rows = (
+    await Promise.all(
+      chunks(unique, 90).map((part) =>
+        db.select({ id: schema.node.id }).from(schema.node).where(inArray(schema.node.id, part)),
+      ),
+    )
+  ).flat();
   return rows.map((r) => r.id);
 }
 
@@ -96,9 +116,8 @@ export const userRoutes = new Hono<AppEnv>()
       db.select().from(schema.user).orderBy(asc(schema.user.createdAt)),
       readSettings(c.env.DB),
     ]);
-    const ids = users.map((u) => u.id);
     const now = Date.now();
-    const [usage, groups] = await Promise.all([usageOf(c.env.DB, users, settings.timezone, now), groupsOf(db, ids)]);
+    const [usage, groups] = await Promise.all([usageOf(c.env.DB, users, settings.timezone, now), groupsOf(db)]);
     return c.json(
       users.map((u) =>
         presentUser(u, {

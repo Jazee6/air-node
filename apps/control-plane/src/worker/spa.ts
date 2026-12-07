@@ -1,18 +1,31 @@
 import type { Context } from "hono";
-import { DEFAULT_ADMIN_PATH, underAdminPath } from "../shared/admin-path.ts";
+import { DEFAULT_ADMIN_PATH, isValidAdminPath, underAdminPath } from "../shared/admin-path.ts";
 import { readAdminPath } from "./settings.ts";
 import type { AppEnv } from "./types.ts";
+
+/** 允许直接由 Static Assets 返回的公开静态文件（避免任意路径穿透，也免查 D1） */
+const PUBLIC_STATIC_FILES = new Set([
+  "/favicon.svg",
+  "/robots.txt",
+  "/sw.js",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png",
+]);
 
 /** 未知路径、隐藏的 /admin 都返回同一个 404（ADR-0008） */
 export function notFound(c: Context<AppEnv>) {
   return c.text("Not Found", 404);
 }
 
-/** 页面不缓存、不被搜索引擎收录 */
+/** 页面不缓存、不被搜索引擎收录、禁止被嵌入 iframe */
 const PAGE_HEADERS = {
   "cache-control": "no-store",
   "x-robots-tag": "noindex, nofollow",
   "referrer-policy": "same-origin",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "content-security-policy": "frame-ancestors 'none'",
 };
 
 /**
@@ -59,16 +72,30 @@ function manifest(c: Context<AppEnv>, adminPath: string) {
   );
 }
 
-/** 其余 GET 请求：管理界面、用户门户、初始化页与静态文件 */
+/** 其余 GET 请求：管理界面、用户门户、初始化页与公开静态文件 */
 export async function serveSpa(c: Context<AppEnv>): Promise<Response> {
-  const path = new URL(c.req.url).pathname;
+  const rawPath = new URL(c.req.url).pathname;
+  let path: string;
+  try {
+    path = decodeURIComponent(rawPath);
+  } catch {
+    return notFound(c);
+  }
+  // 公开静态文件与不依赖管理路径的页面先匹配，免查 D1
+  if (PUBLIC_STATIC_FILES.has(path)) {
+    const asset = await c.env.ASSETS.fetch(c.req.raw);
+    return asset.status === 404 ? notFound(c) : asset;
+  }
+  if (path === "/setup" || /^\/u\/[^/]+\/?$/.test(path)) return page(c, null);
+  // 首段不可能是合法管理路径的请求（如扫描 .php / .env / %69ndex.html）直接 404，既不查 D1 也不穿透 ASSETS
+  if (path !== "/") {
+    const firstSegment = "/" + path.slice(1).split("/")[0];
+    if (!isValidAdminPath(firstSegment)) return notFound(c);
+  }
   const adminPath = await readAdminPath(c.env.DB);
   if (path === `${adminPath}/manifest.webmanifest`) return manifest(c, adminPath);
   if (underAdminPath(path, adminPath)) return page(c, adminPath);
-  if (path === "/setup" || /^\/u\/[^/]+\/?$/.test(path)) return page(c, null);
   // 只有未自定义管理路径时，根路径才跳转到管理界面
   if (path === "/") return adminPath === DEFAULT_ADMIN_PATH ? c.redirect(DEFAULT_ADMIN_PATH) : notFound(c);
-  if (path === "/index.html") return notFound(c);
-  const asset = await c.env.ASSETS.fetch(c.req.raw);
-  return asset.status === 404 ? notFound(c) : asset;
+  return notFound(c);
 }

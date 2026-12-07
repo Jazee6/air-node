@@ -6,6 +6,7 @@ import { useState } from "react";
 import { DataTable } from "@/components/data-table";
 import { CreateNodeDialog } from "@/components/node-dialogs";
 import { NodeStatusBadge } from "@/components/node-status-badge";
+import { QueryError } from "@/components/query-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -23,7 +24,7 @@ export const Route = createFileRoute("/admin/_app/nodes/")({
 });
 
 function NodesPage() {
-  const { data, isPending } = useQuery(nodesQuery);
+  const { data, isPending, isError, refetch } = useQuery(nodesQuery);
   const [creating, setCreating] = useState(false);
 
   const columns: ColumnDef<NodeListItem>[] = [
@@ -87,7 +88,9 @@ function NodesPage() {
           </Button>
         </div>
       )}
-      {isPending || !data ? (
+      {isError ? (
+        <QueryError onRetry={() => void refetch()} className="border" />
+      ) : isPending || !data ? (
         <Skeleton className="h-40 w-full" />
       ) : data.length === 0 ? (
         <Empty className="border">

@@ -48,12 +48,18 @@ function offsetAt(ts: number, timeZone: string): number {
   return asUtc - Math.floor(ts / 1000) * 1000;
 }
 
-/** 某时区某日 00:00 对应的时间戳 */
+/** 某时区某日 00:00 对应的时间戳；若该日 00:00 因夏令时向前跳变不存在，取该日最早时刻 */
 export function startOfZonedDay({ y, m, d }: YMD, timeZone: string): number {
   const guess = Date.UTC(y, m - 1, d);
-  // 两次迭代可覆盖夏令时切换
+  // 两次迭代可覆盖常规夏令时切换
   let ts = guess - offsetAt(guess, timeZone);
   ts = guess - offsetAt(ts, timeZone);
+  // 00:00 向前跳变（如 America/Havana）：二次迭代会落到前一日 23:00，补足跳变跨度进入目标日
+  const p = zonedParts(ts, timeZone);
+  if (p.year !== y || p.month !== m || p.day !== d) {
+    const gap = Date.UTC(y, m - 1, d) - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    if (gap > 0) ts += gap;
+  }
   return ts;
 }
 
@@ -101,6 +107,7 @@ export function currentPeriod(cycle: ResetCycle, anchor: number, now: number, ti
       return { start, end };
     }
     case "every": {
+      if (cycle.days <= 0) throw new RangeError("reset cycle days must be positive");
       const a = zonedDate(anchor, timeZone);
       const anchorDay = Date.UTC(a.y, a.m - 1, a.d);
       const t = zonedDate(now, timeZone);

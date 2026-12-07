@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -108,13 +109,21 @@ type record struct {
 
 const recordFile = "record.json"
 
-func (h *Helper) loadRecord() record {
+func (h *Helper) loadRecord() (record, error) {
 	var r record
 	raw, err := os.ReadFile(filepath.Join(h.statusDir(), recordFile))
-	if err == nil {
-		_ = json.Unmarshal(raw, &r)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return r, nil
+		}
+		h.logger().Error("read record", "err", err)
+		return r, fmt.Errorf("read %s: %w", recordFile, err)
 	}
-	return r
+	if err := json.Unmarshal(raw, &r); err != nil {
+		h.logger().Error("corrupt record", "err", err)
+		return record{}, fmt.Errorf("corrupt %s: %w", recordFile, err)
+	}
+	return r, nil
 }
 
 func (h *Helper) saveRecord(r record) error {
@@ -145,7 +154,15 @@ func (h *Helper) Apply(ctx context.Context) error {
 
 // applyUpgrade 处理升级请求，把结果写入 record 与 status.json（升级会重启 Agent，放在最后）
 func (h *Helper) applyUpgrade(ctx context.Context) error {
-	rec := h.loadRecord()
+	if h.UpgradePath == "" || h.Upgrader == nil {
+		return nil
+	}
+	rec, err := h.loadRecord()
+	if err != nil {
+		// record.json 损坏时拒绝执行升级且不覆盖记录；错误已由 loadRecord 记录并写入 status.json，
+		// 不让 oneshot 服务返回非零退出码触发 .path 限流。
+		return nil
+	}
 	res := h.upgrade(ctx, &rec)
 	if res == nil {
 		return nil
@@ -178,7 +195,9 @@ func (h *Helper) applyDesired(ctx context.Context) error {
 		if err != nil {
 			h.logger().Error("reject desired state", "err", err)
 			st := rejected(err, h.now())
-			st.Upgrade = h.loadRecord().Upgrade
+			if rec, rerr := h.loadRecord(); rerr == nil {
+				st.Upgrade = rec.Upgrade
+			}
 			return h.writeStatus(st)
 		}
 		if hash == lastHash {
@@ -205,7 +224,12 @@ func rejected(err error, now time.Time) protocol.HelperStatus {
 }
 
 func (h *Helper) apply(ctx context.Context, d Desired) protocol.HelperStatus {
-	rec := h.loadRecord()
+	rec, err := h.loadRecord()
+	if err != nil {
+		st := rejected(err, h.now())
+		st.Generation = d.Tuning.Generation
+		return st
+	}
 	st := protocol.HelperStatus{Generation: d.Tuning.Generation, Hops: []protocol.HopRule{}}
 	st.Items.Network = h.network(ctx, &rec, d.Tuning.Network)
 	st.Items.Resources = h.resources(ctx, &rec, d.Tuning.Resources)
@@ -238,7 +262,10 @@ func (h *Helper) writeStatus(st protocol.HelperStatus) error {
 
 // RevertAll 还原 helper 做过的所有改动（卸载时调用）：网络、资源上限与 swap、防火墙规则、端口跳跃转发。
 func (h *Helper) RevertAll(ctx context.Context) error {
-	rec := h.loadRecord()
+	rec, err := h.loadRecord()
+	if err != nil {
+		return err
+	}
 	var errs []string
 	if it := h.network(ctx, &rec, false); it.State == protocol.ItemFailed {
 		errs = append(errs, "network: "+it.Message)
@@ -264,7 +291,11 @@ func tail(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return "…" + s[len(s)-n:]
+	start := len(s) - n
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "…" + s[start:]
 }
 
 func on(msg string) protocol.HelperItem {

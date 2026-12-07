@@ -1,4 +1,5 @@
 import { fromBase64Url, toBase64Url } from "./crypto.ts";
+import { isPrivateIpv4, isPrivateIpv6, parseIpv4Bytes, parseIpv6Groups } from "./ip.ts";
 
 // Web Push（RFC 8291 消息加密 + RFC 8188 aes128gcm + RFC 8292 VAPID），仅依赖 WebCrypto
 
@@ -114,6 +115,38 @@ export async function vapidAuthorization(
   return `vapid t=${signingInput}.${toBase64Url(signature)}, k=${keys.publicKey}`;
 }
 
+const PUSH_TIMEOUT_MS = 10_000;
+
+/** 校验浏览器推送端点：必须为无认证信息的公网 HTTPS 地址，拒绝回环/私网/本地保留主机 */
+export function isSafePushEndpoint(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return false;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    !host.includes(".")
+  ) {
+    // 裸主机名（如内网服务名或无点号主机）与本地域名均拒绝；合法 IPv6 字面量带方括号
+    if (!host.startsWith("[")) return false;
+  }
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const groups = parseIpv6Groups(host.slice(1, -1));
+    return groups !== null && !isPrivateIpv6(groups);
+  }
+  const v4 = parseIpv4Bytes(host);
+  if (v4) return !isPrivateIpv4(v4);
+  return true;
+}
+
 /** 加密并投递一条推送；404/410 表示订阅已失效（gone），调用方应删除该订阅 */
 export async function sendPush(
   target: PushTarget,
@@ -122,12 +155,17 @@ export async function sendPush(
   subject: string,
   opts: { ttl?: number; urgency?: "very-low" | "low" | "normal" | "high" } = {},
 ): Promise<PushResult> {
+  if (!isSafePushEndpoint(target.endpoint)) {
+    return { ok: false, status: 400, gone: false, error: "invalid_push_endpoint" };
+  }
   const [body, authorization] = await Promise.all([
     encryptPayload(target, encoder.encode(payload)),
     vapidAuthorization(target.endpoint, keys, subject),
   ]);
   const res = await fetch(target.endpoint, {
     method: "POST",
+    redirect: "manual",
+    signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
     headers: {
       "Content-Encoding": "aes128gcm",
       "Content-Type": "application/octet-stream",
@@ -137,15 +175,12 @@ export async function sendPush(
     },
     body: body as Uint8Array<ArrayBuffer>,
   });
-  if (res.ok) {
-    await res.body?.cancel();
-    return { ok: true };
-  }
-  const text = await res.text().catch(() => "");
+  await res.body?.cancel().catch(() => {});
+  if (res.status >= 200 && res.status < 300) return { ok: true };
   return {
     ok: false,
     status: res.status,
     gone: res.status === 404 || res.status === 410,
-    error: text.slice(0, 500) || res.statusText || `HTTP ${res.status}`,
+    error: `HTTP ${res.status}`,
   };
 }

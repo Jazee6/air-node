@@ -1,6 +1,6 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
-import { readAcmeAccounts, writeAcmeAccount } from "./certificate-settings.ts";
+import { readAcmeAccount, saveAcmeAccountIfAbsent } from "./certificate-settings.ts";
 import { type CertificatePlan, certificatePlan, saveAcmeCertificate, syncNodeDns } from "./certificates.ts";
 import { nodeConnection } from "./desired-state.ts";
 import { AcmeClient, AcmeError, generateAccountKey, pemBlock } from "./lib/acme.ts";
@@ -32,7 +32,7 @@ function fatal(error: unknown): never {
  */
 export class CertificateWorkflow extends WorkflowEntrypoint<Env, CertificateParams> {
   private async client(directory: string): Promise<AcmeClient> {
-    const account = (await readAcmeAccounts(this.env.DB))[directory];
+    const account = await readAcmeAccount(this.env.DB, directory);
     if (!account) throw new Error("acme account missing");
     return new AcmeClient(directory, account.jwk, account.kid);
   }
@@ -63,10 +63,10 @@ export class CertificateWorkflow extends WorkflowEntrypoint<Env, CertificatePara
     await step.do("dns records", RETRY, () => syncNodeDns(this.env, nodeId));
 
     await step.do("account", RETRY, async () => {
-      if ((await readAcmeAccounts(this.env.DB))[plan.directory]) return;
+      if (await readAcmeAccount(this.env.DB, plan.directory)) return;
       const jwk = await generateAccountKey();
       const kid = await new AcmeClient(plan.directory, jwk).register().catch(fatal);
-      await writeAcmeAccount(this.env.DB, plan.directory, { jwk, kid });
+      await saveAcmeAccountIfAbsent(this.env.DB, plan.directory, { jwk, kid });
     });
 
     // 私钥由 Agent 生成并只保存在节点上；每次重试生成的私钥互不覆盖
@@ -85,19 +85,25 @@ export class CertificateWorkflow extends WorkflowEntrypoint<Env, CertificatePara
       const client = await this.client(plan.directory);
       const dns = this.dns(plan);
       const out: Challenge[] = [];
-      for (const authzUrl of order.authorizations) {
-        const authz = await client.authorization(authzUrl).catch(fatal);
-        if (authz.status === "valid") continue;
-        const challenge = authz.challenges.find((c) => c.type === "dns-01");
-        if (!challenge) throw new NonRetryableError(`no dns-01 challenge for ${authz.identifier.value}`);
-        const name = `_acme-challenge.${authz.identifier.value}`;
-        const content = await client.dns01Value(challenge.token);
-        // 重试时复用已创建的记录
-        const existing = (await dns.list(name, "TXT")).find((r) => r.content.replace(/"/g, "") === content);
-        const record = existing ?? (await dns.create({ type: "TXT", name, content }));
-        out.push({ name, url: challenge.url, recordId: record.id });
+      try {
+        for (const authzUrl of order.authorizations) {
+          const authz = await client.authorization(authzUrl).catch(fatal);
+          if (authz.status === "valid") continue;
+          const challenge = authz.challenges.find((c) => c.type === "dns-01");
+          if (!challenge) throw new NonRetryableError(`no dns-01 challenge for ${authz.identifier.value}`);
+          const name = `_acme-challenge.${authz.identifier.value}`;
+          const content = await client.dns01Value(challenge.token);
+          // 重试时复用已创建的记录
+          const existing = (await dns.list(name, "TXT")).find((r) => r.content.replace(/"/g, "") === content);
+          const record = existing ?? (await dns.create({ type: "TXT", name, content }));
+          out.push({ name, url: challenge.url, recordId: record.id });
+        }
+        return out;
+      } catch (err) {
+        // 多域名半失败时尽力清理已写入的 TXT 记录，避免残留
+        await Promise.allSettled(out.map((c) => dns.delete(c.recordId)));
+        throw err;
       }
-      return out;
     });
 
     try {

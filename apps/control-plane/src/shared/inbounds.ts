@@ -28,8 +28,13 @@ export function supportsCdn(kind: InboundKind): boolean {
   return kind === "vless-xhttp" || kind === "vless-ws";
 }
 
-const Name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64));
+const Name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64), v.regex(/^[^\r\n]+$/));
 const Port = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(65535));
+/** Hysteria2 端口跳跃范围下限为 1024，避免劫持主机特权 UDP 端口，且不得覆盖保留端口 10085 */
+export const HOP_PORT_MIN = 1024;
+export const HOP_PORT_MAX = 65535;
+const HOP_RESERVED_PORT = 10085;
+const HopPort = v.pipe(v.number(), v.integer(), v.minValue(HOP_PORT_MIN), v.maxValue(HOP_PORT_MAX));
 /** host:port */
 const Target = v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9.-]+:\d{1,5}$/), v.maxLength(255));
 const ServerName = v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9.-]+$/), v.maxLength(253));
@@ -38,12 +43,13 @@ export const HTTP_PATH_PATTERN = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{0,127}$/;
 const Path = v.pipe(v.string(), v.trim(), v.regex(HTTP_PATH_PATTERN));
 
 /**
- * Hysteria2 的 UDP 端口跳跃范围。M4a 只保存，不下发到节点、也不写入订阅：
- * 端口转发需要 root（M5 防火墙联动）完成后才会生效。
+ * Hysteria2 的 UDP 端口跳跃范围（1024–65535，排除保留端口 10085），由节点上的 helper 转发到入站端口，
+ * 转发生效后写入订阅。
  */
 export const HopPortsInput = v.pipe(
-  v.object({ start: Port, end: Port }),
+  v.object({ start: HopPort, end: HopPort }),
   v.check((r) => r.start < r.end, "start must be less than end"),
+  v.check((r) => r.end < HOP_RESERVED_PORT || r.start > HOP_RESERVED_PORT, "hop ports cannot include port 10085"),
 );
 export type HopPorts = v.InferOutput<typeof HopPortsInput>;
 

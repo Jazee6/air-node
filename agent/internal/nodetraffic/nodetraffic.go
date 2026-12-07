@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -173,6 +174,8 @@ type State struct {
 	TotalTx int64 `json:"totalTx"`
 	// CalibrationID 是最近一次应用的校准，避免重复应用
 	CalibrationID string `json:"calibrationId"`
+	// RolledLocally 为 true 表示断连期间已在本地触发周期切换且尚未从控制面同步新周期终点
+	RolledLocally bool `json:"rolledLocally,omitempty"`
 	// 上一次读到的原始计数
 	BootID    string `json:"bootId"`
 	Interface string `json:"interface"`
@@ -231,19 +234,23 @@ func (t *Tracker) Configure(cfg *protocol.NodeTraffic, now time.Time) {
 	switch {
 	case st.PeriodStart == 0:
 		st.PeriodStart, st.PeriodEnd = cfg.PeriodStart, cfg.PeriodEnd
+		st.RolledLocally = false
 	case cfg.PeriodStart != st.PeriodStart:
 		if cfg.PeriodEnd != nil && now.UnixMilli() >= *cfg.PeriodEnd {
 			// 过期的配置（例如断连期间本地已经换了周期，又按本地保存的旧状态启动）：保留本地周期
 			break
 		}
-		if st.PeriodEnd != nil && cfg.PeriodStart >= *st.PeriodEnd {
-			// 新的周期
+		if (st.PeriodEnd != nil && cfg.PeriodStart >= *st.PeriodEnd) ||
+			(st.RolledLocally && cfg.PeriodStart > st.PeriodStart) {
+			// 新的周期（包含离线跨过多个周期、本地换期后 PeriodEnd 已被置空的情况）
 			st.Rx, st.Tx, st.Offset = 0, 0, 0
 		}
 		// 否则是管理员修改了重置周期：沿用已统计的流量
 		st.PeriodStart, st.PeriodEnd = cfg.PeriodStart, cfg.PeriodEnd
+		st.RolledLocally = false
 	default:
 		st.PeriodEnd = cfg.PeriodEnd
+		st.RolledLocally = false
 	}
 	if c := cfg.Calibration; c != nil && c.ID != st.CalibrationID && c.PeriodStart == st.PeriodStart {
 		st.Offset = c.Bytes - Directed(st.Rx, st.Tx, cfg.Direction)
@@ -259,6 +266,7 @@ func (t *Tracker) rollLocked(now time.Time) bool {
 	for t.st.PeriodEnd != nil && now.UnixMilli() >= *t.st.PeriodEnd {
 		t.st.PeriodStart, t.st.PeriodEnd = *t.st.PeriodEnd, nil
 		t.st.Rx, t.st.Tx, t.st.Offset = 0, 0, 0
+		t.st.RolledLocally = true
 		rolled = true
 	}
 	return rolled
@@ -331,7 +339,7 @@ func (t *Tracker) Report() (*protocol.NodeTrafficReport, string) {
 		if t.lastErr == "" {
 			return nil, "not measured yet"
 		}
-		return nil, t.lastErr
+		return nil, truncateUTF8(t.lastErr, maxErrorLen)
 	}
 	st := t.st
 	return &protocol.NodeTrafficReport{
@@ -347,6 +355,25 @@ func (t *Tracker) Save() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.saveLocked(time.Now())
+}
+
+const maxErrorLen = 1000
+
+// truncateUTF8 将错误消息截断到不超过 maxBytes 字节且保持合法 UTF-8（协议上限 1024）。
+func truncateUTF8(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "…"
+	cut := maxBytes - len(ellipsis)
+	if cut < 0 {
+		cut = 0
+	}
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + ellipsis
 }
 
 func (t *Tracker) saveLocked(now time.Time) {

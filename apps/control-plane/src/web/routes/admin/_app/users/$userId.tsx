@@ -5,6 +5,7 @@ import { ArrowLeftIcon, ExternalLinkIcon, PencilIcon, RefreshCwIcon, UserXIcon }
 import { useState } from "react";
 import { DataTable } from "@/components/data-table";
 import { NodeStatusBadge } from "@/components/node-status-badge";
+import { QueryError } from "@/components/query-error";
 import { StatCard } from "@/components/stat-card";
 import { UsageTrendCard } from "@/components/usage-trend";
 import { UserDialog } from "@/components/user-dialogs";
@@ -28,7 +29,7 @@ export const Route = createFileRoute("/admin/_app/users/$userId")({
 
 function UserDetailPage() {
   const { userId } = Route.useParams();
-  const { data, error } = useQuery(userQuery(userId));
+  const { data, isError, error, refetch } = useQuery(userQuery(userId));
 
   if (error instanceof ApiError && error.status === 404) {
     return (
@@ -45,6 +46,7 @@ function UserDetailPage() {
       </Empty>
     );
   }
+  if (isError) return <QueryError onRetry={() => void refetch()} className="flex-1" />;
   if (!data) {
     return (
       <div className="flex flex-col gap-4">
@@ -117,7 +119,13 @@ function UserView({ user }: { user: UserItem }) {
             {m.refresh()}
           </Button>
         </div>
-        {live.data ? <LiveTable nodes={live.data.nodes} /> : <Skeleton className="h-24 w-full" />}
+        {live.isError ? (
+          <QueryError onRetry={() => void live.refetch()} className="border" />
+        ) : live.data ? (
+          <LiveTable nodes={live.data.nodes} />
+        ) : (
+          <Skeleton className="h-24 w-full" />
+        )}
       </section>
 
       <UsageTrendCard title={m.usage_trend_user()} scope={{ userId: user.id }} metric="billed" />

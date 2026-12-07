@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -49,10 +50,11 @@ type Manager struct {
 	bin           string
 	config        []byte
 	// base 是去掉用户后的配置：与新状态的 base 相同说明只有用户变化，可以热更新
-	base   []byte
-	users  []protocol.User
-	proc   *process
-	output ringBuffer
+	base     []byte
+	users    []protocol.User
+	proc     *process
+	ownedAPI *API
+	output   ringBuffer
 }
 
 // CertStore 安装控制面签发的证书（tlscert.ACME）。
@@ -207,9 +209,11 @@ func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err e
 		if bytes.Equal(m.base, base) {
 			err := m.alterUsersLocked(ctx, state)
 			if err == nil {
-				// 同步写入配置文件：进程意外退出后按最新的用户重启
+				// 同步写入配置文件：进程意外退出后按最新的用户重启；写盘失败时不更新 m.config/m.users，
+				// 确保下次 Apply 重新同步磁盘与内存状态
 				if err := identity.WriteFileAtomic(m.ConfigPath, cfg, 0o600); err != nil {
 					m.Log.Error("write xray config", "err", err)
+					return fmt.Errorf("write xray config: %w", err)
 				}
 				m.config, m.users = cfg, state.Users
 				m.Log.Info("xray users updated", "users", len(state.Users))
@@ -244,15 +248,22 @@ func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err e
 	return nil
 }
 
-func (m *Manager) api() (UserAPI, error) {
-	if m.API == nil {
+func (m *Manager) sharedAPILocked() (*API, error) {
+	if m.ownedAPI == nil {
 		a, err := DialAPI(APIListen)
 		if err != nil {
 			return nil, err
 		}
-		m.API = a
+		m.ownedAPI = a
 	}
-	return m.API, nil
+	return m.ownedAPI, nil
+}
+
+func (m *Manager) apiLocked() (UserAPI, error) {
+	if m.API != nil {
+		return m.API, nil
+	}
+	return m.sharedAPILocked()
 }
 
 // UserTraffic 读取并清零自上次读取以来各用户的流量；Xray 未运行时返回空。
@@ -281,21 +292,18 @@ func (m *Manager) statsAPI() (StatsAPI, error) {
 	if !m.aliveLocked() {
 		return nil, nil
 	}
-	if m.Stats == nil {
-		if a, ok := m.API.(*API); ok {
-			m.Stats = a
-		} else if a, err := DialAPI(APIListen); err == nil {
-			m.Stats = a
-		} else {
-			return nil, err
-		}
+	if m.Stats != nil {
+		return m.Stats, nil
 	}
-	return m.Stats, nil
+	if a, ok := m.API.(StatsAPI); ok {
+		return a, nil
+	}
+	return m.sharedAPILocked()
 }
 
 // alterUsersLocked 按用户 ID 对比当前与目标用户，在每个入站上先删后加（凭据变化也是先删后加）
 func (m *Manager) alterUsersLocked(ctx context.Context, state protocol.DesiredState) error {
-	api, err := m.api()
+	api, err := m.apiLocked()
 	if err != nil {
 		return err
 	}
@@ -345,11 +353,15 @@ func DiffUsers(current, next []protocol.User) (remove, add []protocol.User) {
 	return remove, add
 }
 
-// Stop 停止 Xray。
+// Stop 停止 Xray 并关闭内部维护的 gRPC 连接。
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopLocked()
+	if m.ownedAPI != nil {
+		_ = m.ownedAPI.Close()
+		m.ownedAPI = nil
+	}
 	m.version = ""
 }
 
@@ -478,7 +490,11 @@ func tail(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return "…" + s[len(s)-n:]
+	start := len(s) - n
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "…" + s[start:]
 }
 
 // ringBuffer 保留 Xray 最近的输出，用于在 ack 中报告启动失败的原因

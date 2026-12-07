@@ -3,6 +3,8 @@ import { and, asc, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
 import {
+  HOP_PORT_MAX,
+  HOP_PORT_MIN,
   type HopPorts,
   InboundInput,
   type InboundKind,
@@ -11,6 +13,7 @@ import {
   rangesOverlap,
 } from "../../shared/inbounds.ts";
 import { CDN_HTTPS_PORTS } from "../../shared/certificates.ts";
+import { NOTIFICATION_EVENT_TYPES } from "../../shared/notifications.ts";
 import { RoutingPolicyInput } from "../../shared/routing-policy.ts";
 import { TuningInput } from "../../shared/tuning.ts";
 import { NodeTrafficCalibrationInput, NodeTrafficInput } from "../../shared/node-traffic.ts";
@@ -32,7 +35,7 @@ import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
 
 const IdParam = v.object({ id: v.pipe(v.string(), v.minLength(1)) });
-const Name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64));
+const Name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64), v.regex(/^[^\r\n]+$/));
 const Port = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(65535));
 
 const NodeInput = v.object({
@@ -74,14 +77,7 @@ function presentNode(node: NodeRow, live: NodeLiveInfo, traffic: NodeTrafficView
 /** 节点流量趋势的天数 */
 const TRAFFIC_DAYS = 30;
 
-const NODE_EVENT_TYPES = [
-  "node.offline",
-  "node.online",
-  "node.over_cap",
-  "node.cap_restored",
-  "node.traffic_warning",
-  "certificate.failed",
-] as const;
+const NODE_EVENT_TYPES = NOTIFICATION_EVENT_TYPES;
 
 type Certificate = typeof schema.certificate.$inferSelect;
 
@@ -503,15 +499,20 @@ export const nodeRoutes = new Hono<AppEnv>()
     const cdnError = await checkCdn(c.env.DB, cdn, body.port);
     if (cdnError) return c.json({ error: cdnError }, 400);
     const id = ulid();
-    await db.insert(schema.inbound).values({
-      id,
-      nodeId,
-      name: body.name,
-      network: networkOf(body.kind),
-      port: body.port,
-      cdn,
-      ...(await inboundConfig(body)),
-    });
+    try {
+      await db.insert(schema.inbound).values({
+        id,
+        nodeId,
+        name: body.name,
+        network: networkOf(body.kind),
+        port: body.port,
+        cdn,
+        ...(await inboundConfig(body)),
+      });
+    } catch (err) {
+      if (String(err).includes("UNIQUE")) return c.json({ error: "port_conflict" }, 409);
+      throw err;
+    }
     await pushDesiredState(c.env, [nodeId]);
     reconcileLater(c, nodeId);
     return c.json({ id }, 201);
@@ -531,10 +532,15 @@ export const nodeRoutes = new Hono<AppEnv>()
     const cdn = (body.kind === "vless-ws" || body.kind === "vless-xhttp") && body.cdn;
     const cdnError = await checkCdn(c.env.DB, cdn, body.port);
     if (cdnError) return c.json({ error: cdnError }, 400);
-    await db
-      .update(schema.inbound)
-      .set({ name: body.name, port: body.port, cdn, ...(await inboundConfig(body, existing)) })
-      .where(eq(schema.inbound.id, id));
+    try {
+      await db
+        .update(schema.inbound)
+        .set({ name: body.name, port: body.port, cdn, ...(await inboundConfig(body, existing)) })
+        .where(eq(schema.inbound.id, id));
+    } catch (err) {
+      if (String(err).includes("UNIQUE")) return c.json({ error: "port_conflict" }, 409);
+      throw err;
+    }
     await pushDesiredState(c.env, [existing.nodeId]);
     reconcileLater(c, existing.nodeId);
     return c.json({ ok: true as const });
@@ -566,7 +572,14 @@ export const nodeRoutes = new Hono<AppEnv>()
     const hop = hopPortsOf(source.transport);
     const shift = body.port - source.port;
     const movedHop = hop ? { start: hop.start + shift, end: hop.end + shift } : null;
-    if (movedHop && (movedHop.start < 1 || movedHop.end > 65535)) return c.json({ error: "port_conflict" }, 409);
+    if (
+      movedHop &&
+      (movedHop.start < HOP_PORT_MIN ||
+        movedHop.end > HOP_PORT_MAX ||
+        (movedHop.start <= 10085 && 10085 <= movedHop.end))
+    ) {
+      return c.json({ error: "port_conflict" }, 409);
+    }
     const portError = await checkPorts(db, body.nodeId, kind, body.port, movedHop);
     if (portError) return c.json({ error: portError }, 409);
     const cdnError = await checkCdn(c.env.DB, source.cdn, body.port);
@@ -578,18 +591,23 @@ export const nodeRoutes = new Hono<AppEnv>()
         ? await newRealitySecurity(source.security.target, source.security.serverNames)
         : source.security;
     const newId = ulid();
-    await db.insert(schema.inbound).values({
-      id: newId,
-      nodeId: body.nodeId,
-      name: source.name,
-      protocol: source.protocol,
-      network: source.network,
-      port: body.port,
-      transport,
-      security,
-      flow: source.flow,
-      cdn: source.cdn,
-    });
+    try {
+      await db.insert(schema.inbound).values({
+        id: newId,
+        nodeId: body.nodeId,
+        name: source.name,
+        protocol: source.protocol,
+        network: source.network,
+        port: body.port,
+        transport,
+        security,
+        flow: source.flow,
+        cdn: source.cdn,
+      });
+    } catch (err) {
+      if (String(err).includes("UNIQUE")) return c.json({ error: "port_conflict" }, 409);
+      throw err;
+    }
     await pushDesiredState(c.env, [body.nodeId]);
     reconcileLater(c, body.nodeId);
     return c.json({ id: newId }, 201);

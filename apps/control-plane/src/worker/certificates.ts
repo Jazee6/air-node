@@ -1,10 +1,10 @@
 import { ulid } from "@airnode/domain";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { acmeDirectoryUrl, readCertificateSettings } from "./certificate-settings.ts";
 import { getDb, schema } from "./db/index.ts";
 import { pushDesiredState } from "./desired-state.ts";
 import { CloudflareDns } from "./lib/cloudflare.ts";
-import { certificateFingerprint } from "./lib/crypto.ts";
+import { certificateFingerprint, pemToDer } from "./lib/crypto.ts";
 import { certificateValidity, leafPem } from "./lib/x509.ts";
 
 const DAY_MS = 86_400_000;
@@ -105,9 +105,17 @@ export async function syncNodeDns(env: Env, nodeId: string): Promise<void> {
       .where(and(eq(schema.inbound.nodeId, nodeId), eq(schema.inbound.cdn, true)))
       .get(),
   ]);
-  if (!node?.key || !node.label || (!node.ipv4 && !node.ipv6)) return;
+  if (!node?.key || !node.label) return;
   const dns = new CloudflareDns(env.DNS_API_TOKEN, settings.zone.id);
   const hosts = nodeHostnames(node.label, settings.zone.name);
+  if (!node.ipv4 && !node.ipv6) {
+    // 双栈公网地址均已清空：删除过时的 A/AAAA 记录并清除同步标记
+    if (node.dnsSyncedZone === settings.zone.id) {
+      await Promise.all([dns.removeAddress(hosts.direct), dns.removeAddress(hosts.cdn)]);
+      await db.update(schema.node).set({ dnsSyncedZone: null }).where(eq(schema.node.id, nodeId));
+    }
+    return;
+  }
   const ips = { ipv4: node.ipv4, ipv6: node.ipv6 };
   await dns.setAddresses(hosts.direct, ips, false);
   if (cdn) await dns.setAddresses(hosts.cdn, ips, true);
@@ -156,17 +164,35 @@ export async function ensureCertificate(env: Env, nodeId: string, opts: { force?
     .from(schema.node)
     .where(eq(schema.node.id, nodeId))
     .get();
-  const job = await certificateJob(env, node?.jobId ?? null);
+  const prevJobId = node?.jobId ?? null;
+  const job = await certificateJob(env, prevJobId);
   if (job && ACTIVE.has(job.status)) return "in_progress" satisfies EnsureResult;
   if (!opts.force && job?.status === "errored" && now - (node?.jobAt?.getTime() ?? 0) < RETRY_AFTER_FAILURE_MS) {
     return "backoff" satisfies EnsureResult;
   }
-  const id = `${nodeId}-${now.toString(36)}`;
-  await env.CERTIFICATE_WORKFLOW.create({ id, params: { nodeId } });
-  await db
+  const id = `${nodeId}-${ulid(now).slice(-8)}`;
+  // CAS 占位：防止 onHello 与 /agent/v1/ip 并发为同一节点启动多个签发 Workflow
+  const claimed = await db
     .update(schema.node)
     .set({ certificateJobId: id, certificateJobAt: new Date(now) })
-    .where(eq(schema.node.id, nodeId));
+    .where(
+      and(
+        eq(schema.node.id, nodeId),
+        prevJobId === null ? isNull(schema.node.certificateJobId) : eq(schema.node.certificateJobId, prevJobId),
+      ),
+    )
+    .returning({ id: schema.node.id })
+    .get();
+  if (!claimed) return "in_progress" satisfies EnsureResult;
+  try {
+    await env.CERTIFICATE_WORKFLOW.create({ id, params: { nodeId } });
+  } catch (err) {
+    await db
+      .update(schema.node)
+      .set({ certificateJobId: prevJobId, certificateJobAt: node?.jobAt ?? null })
+      .where(and(eq(schema.node.id, nodeId), eq(schema.node.certificateJobId, id)));
+    throw err;
+  }
   return "started" satisfies EnsureResult;
 }
 
@@ -187,12 +213,22 @@ export async function reconcileCertificates(env: Env, nodeIds: Iterable<string>,
  * 续期时域名与 CA 环境不变，保留 deployedAt。
  */
 export async function saveAcmeCertificate(env: Env, plan: CertificatePlan, chain: string) {
+  // 再次核对当前 DNS Zone 与 CA 环境：若签发期间管理员切换或移除了 Zone，放弃写入旧证书
+  const current = await readCertificateSettings(env.DB);
+  if (current.zone?.id !== plan.zoneId || acmeDirectoryUrl(current.acmeEnvironment) !== plan.directory) return;
   const leaf = leafPem(chain);
+  const der = leaf ? pemToDer(leaf) : null;
   const fingerprint = leaf ? await certificateFingerprint(leaf) : null;
-  if (!leaf || !fingerprint) throw new Error("invalid certificate chain");
-  const der = Uint8Array.from(atob(leaf.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  if (!leaf || !der || !fingerprint) throw new Error("invalid certificate chain");
   const { notAfter } = certificateValidity(der);
   const existing = await acmeCertificateRow(env.DB, plan.nodeId);
+  // 节点可能已在签发期间被删除
+  const nodeExists = await getDb(env.DB)
+    .select({ id: schema.node.id })
+    .from(schema.node)
+    .where(eq(schema.node.id, plan.nodeId))
+    .get();
+  if (!nodeExists) return;
   // 同一张证书（重复保存）或续期（域名与 CA 环境不变）时保留生效时刻
   const keepDeployed =
     existing &&

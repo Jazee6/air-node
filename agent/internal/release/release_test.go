@@ -65,14 +65,16 @@ func TestParseManifestRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, raw := range map[string]string{
-		"unknown field": strings.Replace(good, `"version"`, `"url":"x","version"`, 1),
-		"bad version":   strings.Replace(good, "v1.0.0", "1.0.0", 1),
-		"name mismatch": strings.Replace(good, `"arch":"amd64"`, `"arch":"arm64"`, 1),
-		"not archive":   strings.Replace(good, "airnode-agent-linux-amd64.tar.gz", "airnode-agent-linux-amd64", 1),
-		"path name":     strings.Replace(good, "airnode-agent-linux-amd64.tar.gz", "../airnode-agent-linux-amd64.tar.gz", 1),
-		"bad digest":    strings.Replace(good, strings.Repeat("a", 64), "zz", 1),
-		"oversize":      strings.Replace(good, `"size":10`, `"size":999999999999`, 1),
-		"trailing":      good + "{}",
+		"unknown field":  strings.Replace(good, `"version"`, `"url":"x","version"`, 1),
+		"bad version":    strings.Replace(good, "v1.0.0", "1.0.0", 1),
+		"name mismatch":  strings.Replace(good, `"arch":"amd64"`, `"arch":"arm64"`, 1),
+		"not archive":    strings.Replace(good, "airnode-agent-linux-amd64.tar.gz", "airnode-agent-linux-amd64", 1),
+		"path name":      strings.Replace(good, "airnode-agent-linux-amd64.tar.gz", "../airnode-agent-linux-amd64.tar.gz", 1),
+		"bad digest":     strings.Replace(good, strings.Repeat("a", 64), "zz", 1),
+		"oversize":       strings.Replace(good, `"size":10`, `"size":999999999999`, 1),
+		"trailing obj":   good + "{}",
+		"trailing brace": good + "}",
+		"trailing brack": good + "]",
 	} {
 		if _, err := ParseManifest([]byte(raw)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -85,9 +87,16 @@ func TestCompareVersions(t *testing.T) {
 		a, b string
 		want int
 	}{{"v1.2.3", "v1.2.3", 0}, {"v1.10.0", "v1.9.9", 1}, {"v0.9.0", "v1.0.0", -1}} {
-		if got := CompareVersions(c.a, c.b); got != c.want {
-			t.Errorf("%s vs %s = %d", c.a, c.b, got)
+		got, err := CompareVersions(c.a, c.b)
+		if err != nil || got != c.want {
+			t.Errorf("%s vs %s = %d, %v", c.a, c.b, got, err)
 		}
+	}
+	if _, err := CompareVersions("dev", "v1.0.0"); err == nil {
+		t.Error("expected error for invalid version a")
+	}
+	if _, err := CompareVersions("v1.0.0", "bad"); err == nil {
+		t.Error("expected error for invalid version b")
 	}
 	for _, v := range []string{"dev", "v1.2", "v01.2.3", "v1.2.3-rc.1", "v1.2.3\n"} {
 		if ValidVersion(v) {

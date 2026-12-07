@@ -19,6 +19,8 @@ describe("管理路径（ADR-0008）", () => {
     const admin = await call("/admin/settings");
     expect(admin.status).toBe(200);
     expect(admin.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(admin.headers.get("x-frame-options")).toBe("DENY");
+    expect(admin.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await adminMeta(admin)).toBe("/admin");
 
     const portal = await call("/u/some-token");
@@ -28,6 +30,7 @@ describe("管理路径（ADR-0008）", () => {
     expect((await call("/favicon.svg")).status).toBe(200);
     expect((await call("/nope")).status).toBe(404);
     expect((await call("/index.html")).status).toBe(404);
+    expect((await call("/%69ndex.html")).status).toBe(404);
   });
 
   it("拒绝无效或与其他功能冲突的路径", async () => {

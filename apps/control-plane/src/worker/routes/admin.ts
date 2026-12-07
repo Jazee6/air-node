@@ -1,7 +1,7 @@
 import { generateRegistrationOptions, verifyRegistrationResponse } from "@simplewebauthn/server";
 import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import { isoBase64URL, isoUint8Array } from "@simplewebauthn/server/helpers";
-import { and, count, desc, eq, gt } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
 import { AdminPath } from "../../shared/admin-path.ts";
@@ -109,18 +109,23 @@ export const adminRoutes = new Hono<AppEnv>()
       }).catch(() => null);
       if (!result?.verified) return c.json({ error: "verification_failed" }, 400);
       const { credential, credentialDeviceType, credentialBackedUp } = result.registrationInfo;
-      await getDb(c.env.DB)
-        .insert(schema.passkey)
-        .values({
-          id: credential.id,
-          adminId: c.get("session").adminId,
-          name: body.name,
-          publicKey: isoBase64URL.fromBuffer(credential.publicKey),
-          counter: credential.counter,
-          transports: credential.transports ?? null,
-          deviceType: credentialDeviceType,
-          backedUp: credentialBackedUp,
-        });
+      try {
+        await getDb(c.env.DB)
+          .insert(schema.passkey)
+          .values({
+            id: credential.id,
+            adminId: c.get("session").adminId,
+            name: body.name,
+            publicKey: isoBase64URL.fromBuffer(credential.publicKey),
+            counter: credential.counter,
+            transports: credential.transports ?? null,
+            deviceType: credentialDeviceType,
+            backedUp: credentialBackedUp,
+          });
+      } catch (err) {
+        if (String(err).includes("UNIQUE")) return c.json({ error: "duplicate_passkey" }, 409);
+        throw err;
+      }
       return c.json({ ok: true as const });
     },
   )
@@ -128,15 +133,26 @@ export const adminRoutes = new Hono<AppEnv>()
     const { id } = c.req.valid("param");
     const { adminId } = c.get("session");
     const db = getDb(c.env.DB);
-    const total = await db.select({ n: count() }).from(schema.passkey).where(eq(schema.passkey.adminId, adminId)).get();
-    // 至少保留一个 Passkey，否则管理员将无法再登录
-    if ((total?.n ?? 0) <= 1) return c.json({ error: "last_passkey" }, 409);
+    // 原子校验至少保留一把 Passkey，避免并发删除最后两把时双双通过导致锁死
     const deleted = await db
       .delete(schema.passkey)
-      .where(and(eq(schema.passkey.id, id), eq(schema.passkey.adminId, adminId)))
+      .where(
+        and(
+          eq(schema.passkey.id, id),
+          eq(schema.passkey.adminId, adminId),
+          sql`(SELECT count(*) FROM ${schema.passkey} WHERE ${schema.passkey.adminId} = ${adminId}) > 1`,
+        ),
+      )
       .returning({ id: schema.passkey.id })
       .get();
-    if (!deleted) return c.json({ error: "not_found" }, 404);
+    if (!deleted) {
+      const exists = await db
+        .select({ id: schema.passkey.id })
+        .from(schema.passkey)
+        .where(and(eq(schema.passkey.id, id), eq(schema.passkey.adminId, adminId)))
+        .get();
+      return exists ? c.json({ error: "last_passkey" }, 409) : c.json({ error: "not_found" }, 404);
+    }
     return c.json({ ok: true as const });
   })
   // ---- 设置 ----

@@ -26,6 +26,14 @@ const api = new Hono<AppEnv>()
   .route("/portal", portalRoutes);
 
 export const app = new Hono<AppEnv>()
+  .onError((err, c) => {
+    console.error("unhandled error", err);
+    const path = new URL(c.req.url).pathname;
+    if (path.startsWith("/api/") || path.startsWith("/agent/")) {
+      return c.json({ error: "internal_error" }, 500);
+    }
+    return c.text("Internal Server Error", 500);
+  })
   .route("/api", api)
   .route("/agent", agentRoutes)
   .route("/s", subscriptionRoutes)

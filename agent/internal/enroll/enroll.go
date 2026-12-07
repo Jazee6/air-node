@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -42,7 +43,7 @@ func Run(ctx context.Context, opts Options) (*identity.Identity, error) {
 		Token:     opts.Token,
 		PublicKey: identity.PublicKeyString(key),
 		Hostname:  hostname,
-		OS:        opts.OS,
+		OS:        truncateUTF8(opts.OS, 64),
 		Arch:      runtime.GOARCH,
 		Tuning:    &opts.Tuning,
 	})
@@ -62,7 +63,10 @@ func Run(ctx context.Context, opts Options) (*identity.Identity, error) {
 		return nil, err
 	}
 	defer res.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	if err != nil {
+		return nil, fmt.Errorf("read enroll response: %w", err)
+	}
 	if res.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("enrollment token is invalid, expired or already used")
 	}
@@ -78,4 +82,16 @@ func Run(ctx context.Context, opts Options) (*identity.Identity, error) {
 		return nil, err
 	}
 	return id, nil
+}
+
+// truncateUTF8 将字符串截断到不超过 maxBytes 字节且不破坏 UTF-8 字符边界（协议 OS 上限为 64）。
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

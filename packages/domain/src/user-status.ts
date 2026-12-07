@@ -3,7 +3,7 @@ export type UserStatus = "active" | "disabled" | "expired" | "over_quota";
 
 export type UserStatusInput = {
   disabled: boolean;
-  /** 到期时间（毫秒时间戳），null 表示不过期 */
+  /** 到期时间（毫秒时间戳），null 表示永不到期 */
   expiresAt: number | null;
   /** 流量配额（字节），null 表示不限 */
   quotaBytes: number | null;

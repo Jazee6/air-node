@@ -68,12 +68,13 @@ type Ledger struct {
 }
 
 // Open 打开账本；文件损坏时改名保留并新建账本（新纪元）。
+// 权限不足、磁盘空间不足、锁超时等非损坏错误直接返回，避免误将正常账本改名丢弃。
 func Open(path string) (*Ledger, error) {
 	l, err := open(path)
 	if err == nil {
 		return l, nil
 	}
-	if errors.Is(err, bolt.ErrTimeout) {
+	if !isCorruptDB(err) {
 		return nil, err
 	}
 	corrupt := fmt.Sprintf("%s.corrupt-%d", path, time.Now().Unix())
@@ -81,6 +82,13 @@ func Open(path string) (*Ledger, error) {
 		return nil, fmt.Errorf("open ledger: %w (rename: %v)", err, renameErr)
 	}
 	return open(path)
+}
+
+func isCorruptDB(err error) bool {
+	return errors.Is(err, bolt.ErrInvalid) ||
+		errors.Is(err, bolt.ErrChecksum) ||
+		errors.Is(err, bolt.ErrVersionMismatch) ||
+		errors.Is(err, bolt.ErrInvalidMapping)
 }
 
 func open(path string) (*Ledger, error) {
@@ -251,23 +259,37 @@ func (l *Ledger) Confirm(epoch string, confirmed []Confirmed) error {
 // Prune 删除已全部确认、且不再是该用户当前周期的计数器。
 // 当前周期的计数器即使已确认也必须保留：同一纪元下累计值不能回退，否则后续流量会被当作乱序忽略。
 func (l *Ledger) Prune() error {
+	return l.PruneStale(nil, time.Time{})
+}
+
+// PruneStale 除执行 Prune 之外，还会清理不再属于 active、已全部确认且最近更新不晚于 cutoff 的已移除用户计数器及周期缓存。
+func (l *Ledger) PruneStale(active map[string]bool, cutoff time.Time) error {
 	return l.db.Update(func(tx *bolt.Tx) error {
 		cb := tx.Bucket(bucketCounters)
 		pb := tx.Bucket(bucketPeriods)
 		var stale [][]byte
+		remainingUsers := map[string]bool{}
 		err := cb.ForEach(func(k, v []byte) error {
 			key, ok := decodeKey(k)
 			if !ok {
 				return nil
 			}
 			var c Counter
-			if json.Unmarshal(v, &c) != nil || c.Unconfirmed() > 0 {
+			if json.Unmarshal(v, &c) != nil {
+				remainingUsers[key.UserID] = true
 				return nil
 			}
-			raw := pb.Get([]byte(key.UserID))
-			if len(raw) == 8 && int64(binary.BigEndian.Uint64(raw)) != key.PeriodStart {
-				stale = append(stale, append([]byte(nil), k...))
+			if c.Unconfirmed() == 0 {
+				raw := pb.Get([]byte(key.UserID))
+				periodChanged := len(raw) == 8 && int64(binary.BigEndian.Uint64(raw)) != key.PeriodStart
+				removedStale := active != nil && !active[key.UserID] &&
+					(cutoff.IsZero() || (c.UpdatedAt > 0 && c.UpdatedAt <= cutoff.UnixMilli()))
+				if periodChanged || removedStale {
+					stale = append(stale, append([]byte(nil), k...))
+					return nil
+				}
 			}
+			remainingUsers[key.UserID] = true
 			return nil
 		})
 		if err != nil {
@@ -276,6 +298,24 @@ func (l *Ledger) Prune() error {
 		for _, k := range stale {
 			if err := cb.Delete(k); err != nil {
 				return err
+			}
+		}
+		if active != nil {
+			var stalePeriods [][]byte
+			err = pb.ForEach(func(k, _ []byte) error {
+				uid := string(k)
+				if !active[uid] && !remainingUsers[uid] {
+					stalePeriods = append(stalePeriods, append([]byte(nil), k...))
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			for _, k := range stalePeriods {
+				if err := pb.Delete(k); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

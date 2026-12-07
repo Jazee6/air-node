@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { CalendarClockIcon, GaugeIcon, ServerIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { QueryError } from "@/components/query-error";
 import { StatCard } from "@/components/stat-card";
 import { UsageTrendCard } from "@/components/usage-trend";
 import { Button } from "@/components/ui/button";
@@ -30,8 +31,9 @@ function OverviewPage() {
 }
 
 function OverviewContent() {
-  const { data } = useQuery(overviewQuery);
+  const { data, isError, refetch } = useQuery(overviewQuery);
 
+  if (isError) return <QueryError onRetry={() => void refetch()} className="flex-1" />;
   if (!data) {
     return (
       <div className="flex flex-col gap-4">

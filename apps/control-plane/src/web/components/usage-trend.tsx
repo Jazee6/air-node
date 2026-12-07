@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { UsageChart } from "@/components/usage-chart";
+import { LazyUsageChart } from "@/components/lazy-usage-chart";
+import { QueryError } from "@/components/query-error";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -18,7 +19,7 @@ export function UsageTrendCard({
   metric: "billed" | "raw";
 }) {
   const [range, setRange] = useState<TrendRange>("30d");
-  const { data } = useQuery(trendQuery(scope, range));
+  const { data, isError, refetch } = useQuery(trendQuery(scope, range));
   const ranges: [TrendRange, string][] = [
     ["24h", m.usage_range_24h()],
     ["30d", m.usage_range_30d()],
@@ -40,8 +41,10 @@ export function UsageTrendCard({
         </CardAction>
       </CardHeader>
       <CardContent>
-        {data ? (
-          <UsageChart
+        {isError ? (
+          <QueryError onRetry={() => void refetch()} />
+        ) : data ? (
+          <LazyUsageChart
             points={data.points.map((p) => ({ at: p.at, bytes: metric === "billed" ? p.billedBytes : p.rawBytes }))}
             timeZone={data.timezone}
             granularity={range === "24h" ? "hour" : "day"}

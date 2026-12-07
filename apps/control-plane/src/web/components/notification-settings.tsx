@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import * as v from "valibot";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
+import { QueryError } from "@/components/query-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,12 +57,17 @@ const EVENT_LABELS: Record<NotificationEventType, () => string> = {
 /** 本浏览器是否支持推送（iOS 需先添加到主屏幕） */
 const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
-/** 本浏览器当前的推送订阅地址 */
-async function currentEndpoint(): Promise<string | null> {
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** 本浏览器当前的推送订阅地址哈希（与服务端返回的 endpointHash 比对） */
+async function currentEndpointHash(): Promise<string | null> {
   if (!pushSupported()) return null;
   const registration = await navigator.serviceWorker.getRegistration("/");
   const subscription = await registration?.pushManager.getSubscription();
-  return subscription?.endpoint ?? null;
+  return subscription?.endpoint ? sha256Hex(subscription.endpoint) : null;
 }
 
 function decodeKey(base64url: string): Uint8Array<ArrayBuffer> {
@@ -70,7 +76,8 @@ function decodeKey(base64url: string): Uint8Array<ArrayBuffer> {
 }
 
 export function NotificationSection() {
-  const { data, isPending } = useQuery(notificationsQuery);
+  const { data, isPending, isError, refetch } = useQuery(notificationsQuery);
+  if (isError) return <QueryError onRetry={() => void refetch()} className="border" />;
   if (isPending || !data) {
     return (
       <div className="flex flex-col gap-3">
@@ -294,15 +301,22 @@ function EmailChannel({ enabled, failure }: { enabled: boolean; failure: Channel
 
 function PushChannel({ view }: { view: NotificationView }) {
   const queryClient = useQueryClient();
-  const [endpoint, setEndpoint] = useState<string | null>(null);
+  const [endpointHash, setEndpointHash] = useState<string | null>(null);
+  const [permission, setPermission] = useState<NotificationPermission | null>(() =>
+    pushSupported() ? Notification.permission : null,
+  );
   useEffect(() => {
-    void currentEndpoint().then(setEndpoint);
+    void currentEndpointHash()
+      .then(setEndpointHash)
+      .catch(() => setEndpointHash(null));
   }, [view.devices.length]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: notificationsQuery.queryKey });
 
   const enable = useMutation({
     mutationFn: async () => {
-      if ((await Notification.requestPermission()) !== "granted") throw new Error("permission_denied");
+      const nextPerm = await Notification.requestPermission();
+      setPermission(nextPerm);
+      if (nextPerm !== "granted") throw new Error("permission_denied");
       const { publicKey } = await unwrap(api.admin.notifications.vapid.$post());
       const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       await navigator.serviceWorker.ready;
@@ -322,7 +336,7 @@ function PushChannel({ view }: { view: NotificationView }) {
       await unwrap(
         api.admin.notifications["push-devices"].$post({ json: { endpoint: json.endpoint, keys: json.keys } }),
       );
-      setEndpoint(json.endpoint);
+      setEndpointHash(await sha256Hex(json.endpoint));
     },
     onSuccess: async () => {
       toast.add({ type: "success", title: m.notify_push_enabled() });
@@ -339,10 +353,10 @@ function PushChannel({ view }: { view: NotificationView }) {
   const remove = useMutation({
     mutationFn: async (row: DeviceRow) => {
       await unwrap(api.admin.notifications["push-devices"][":id"].$delete({ param: { id: row.id } }));
-      if (row.endpoint === endpoint) {
+      if (row.endpointHash === endpointHash) {
         const registration = await navigator.serviceWorker.getRegistration("/");
         await (await registration?.pushManager.getSubscription())?.unsubscribe();
-        setEndpoint(null);
+        setEndpointHash(null);
       }
     },
     onSuccess: async () => {
@@ -354,7 +368,9 @@ function PushChannel({ view }: { view: NotificationView }) {
 
   if (!view.settings.push.enabled && view.devices.length === 0 && !view.status.push) return null;
 
-  const registered = endpoint !== null && view.devices.some((d) => d.endpoint === endpoint);
+  const supported = pushSupported();
+  const blocked = supported && permission === "denied";
+  const registered = endpointHash !== null && view.devices.some((d) => d.endpointHash === endpointHash);
   const columns: ColumnDef<DeviceRow>[] = [
     {
       id: "device",
@@ -362,7 +378,9 @@ function PushChannel({ view }: { view: NotificationView }) {
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
           {describeUserAgent(row.original.userAgent) ?? m.unknown_device()}
-          {row.original.endpoint === endpoint && <Badge variant="secondary">{m.notify_push_this_device()}</Badge>}
+          {row.original.endpointHash === endpointHash && (
+            <Badge variant="secondary">{m.notify_push_this_device()}</Badge>
+          )}
         </div>
       ),
     },
@@ -401,7 +419,7 @@ function PushChannel({ view }: { view: NotificationView }) {
           <Button
             variant="outline"
             className="w-fit"
-            disabled={!pushSupported() || !view.settings.push.enabled || enable.isPending}
+            disabled={!supported || blocked || !view.settings.push.enabled || enable.isPending}
             onClick={() => enable.mutate()}
           >
             {enable.isPending ? <Spinner /> : <BellRingIcon />}
@@ -410,7 +428,8 @@ function PushChannel({ view }: { view: NotificationView }) {
         )}
         <TestButton channel="push" disabled={!view.settings.push.enabled || view.devices.length === 0} />
       </div>
-      {!pushSupported() && <FieldDescription>{m.notify_push_unsupported()}</FieldDescription>}
+      {!supported && <FieldDescription>{m.notify_push_unsupported()}</FieldDescription>}
+      {blocked && <FieldDescription>{m.notify_push_permission_blocked()}</FieldDescription>}
     </FieldSet>
   );
 }

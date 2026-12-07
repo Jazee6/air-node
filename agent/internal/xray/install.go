@@ -17,11 +17,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
-// DefaultReleaseBase 是 Xray 官方发布地址。
-const DefaultReleaseBase = "https://github.com/XTLS/Xray-core/releases/download"
+const (
+	// DefaultReleaseBase 是 Xray 官方发布地址。
+	DefaultReleaseBase = "https://github.com/XTLS/Xray-core/releases/download"
+
+	maxArchiveSize   = 200 << 20
+	maxExtractedSize = 200 << 20
+)
 
 // 从压缩包中提取的文件
 var bundleFiles = []string{"xray", "geoip.dat", "geosite.dat"}
@@ -76,9 +82,10 @@ func (in *Installer) Ensure(ctx context.Context, version string) (string, error)
 	if base == "" {
 		base = DefaultReleaseBase
 	}
+	requireHTTPS := strings.HasPrefix(base, "https://")
 	url := fmt.Sprintf("%s/%s/%s", strings.TrimRight(base, "/"), version, asset)
 
-	dgst, err := in.fetch(ctx, url+".dgst", 1<<20)
+	dgst, err := in.fetch(ctx, url+".dgst", 1<<20, requireHTTPS)
 	if err != nil {
 		return "", fmt.Errorf("download digest: %w", err)
 	}
@@ -86,15 +93,18 @@ func (in *Installer) Ensure(ctx context.Context, version string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	archive, err := in.fetch(ctx, url, 200<<20)
+	if err := os.MkdirAll(in.Dir, 0o755); err != nil {
+		return "", err
+	}
+	archivePath, got, err := in.downloadToFile(ctx, url, maxArchiveSize, requireHTTPS)
 	if err != nil {
 		return "", fmt.Errorf("download xray: %w", err)
 	}
-	sum := sha256.Sum256(archive)
-	if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, want) {
+	defer os.Remove(archivePath)
+	if !strings.EqualFold(got, want) {
 		return "", fmt.Errorf("xray %s checksum mismatch: got %s, want %s", version, got, want)
 	}
-	if err := in.extract(archive, version); err != nil {
+	if err := in.extractFromFile(archivePath, version); err != nil {
 		return "", err
 	}
 	return bin, nil
@@ -126,7 +136,7 @@ func (in *Installer) MarkGood(version string) error {
 	if err := os.MkdirAll(in.Dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(in.Dir, lastGoodFile), []byte(version+"\n"), 0o644)
+	return identity.WriteFileAtomic(filepath.Join(in.Dir, lastGoodFile), []byte(version+"\n"), 0o644)
 }
 
 // Prune 删除 keep 以外的已安装版本。
@@ -146,18 +156,37 @@ func (in *Installer) Prune(keep ...string) {
 	}
 }
 
-func (in *Installer) fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
+func (in *Installer) httpClient(requireHTTPS bool) *http.Client {
+	var c http.Client
+	if in.Client != nil {
+		c = *in.Client
+	}
+	if requireHTTPS {
+		prev := c.CheckRedirect
+		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing redirect to non-https URL: %s", req.URL.Scheme)
+			}
+			if prev != nil {
+				return prev(req, via)
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}
+	}
+	return &c
+}
+
+func (in *Installer) fetch(ctx context.Context, url string, limit int64, requireHTTPS bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	client := in.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	res, err := client.Do(req)
+	res, err := in.httpClient(requireHTTPS).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +204,47 @@ func (in *Installer) fetch(ctx context.Context, url string, limit int64) ([]byte
 	return data, nil
 }
 
+// downloadToFile 把压缩包流式下载到临时文件并同时计算 SHA-256，避免将大文件整体缓存在内存中。
+func (in *Installer) downloadToFile(ctx context.Context, url string, limit int64, requireHTTPS bool) (string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", "", err
+	}
+	res, err := in.httpClient(requireHTTPS).Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("GET %s: HTTP %d", url, res.StatusCode)
+	}
+	tf, err := os.CreateTemp(in.Dir, ".xray-archive-*")
+	if err != nil {
+		return "", "", err
+	}
+	tmpPath := tf.Name()
+	cleanup := func(err error) (string, string, error) {
+		tf.Close()
+		_ = os.Remove(tmpPath)
+		return "", "", err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tf, h), io.LimitReader(res.Body, limit+1))
+	if err != nil {
+		return cleanup(err)
+	}
+	if n > limit {
+		return cleanup(fmt.Errorf("GET %s: response too large", url))
+	}
+	if err := tf.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", "", err
+	}
+	return tmpPath, hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // ParseDigest 从官方 .dgst 文件中取出 SHA2-256 值。
 func ParseDigest(dgst []byte) (string, error) {
 	sc := bufio.NewScanner(bytes.NewReader(dgst))
@@ -190,11 +260,12 @@ func ParseDigest(dgst []byte) (string, error) {
 	return "", errors.New("SHA2-256 not found in digest file")
 }
 
-func (in *Installer) extract(archive []byte, version string) error {
-	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+func (in *Installer) extractFromFile(archivePath, version string) error {
+	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return fmt.Errorf("open xray archive: %w", err)
 	}
+	defer zr.Close()
 	if err := os.MkdirAll(in.Dir, 0o755); err != nil {
 		return err
 	}
@@ -213,7 +284,7 @@ func (in *Installer) extract(archive []byte, version string) error {
 		if name == "xray" {
 			mode = 0o755
 		}
-		if err := extractFile(f, filepath.Join(tmp, name), mode); err != nil {
+		if err := extractFile(f, filepath.Join(tmp, name), mode, maxExtractedSize); err != nil {
 			return err
 		}
 		found[name] = true
@@ -226,7 +297,7 @@ func (in *Installer) extract(archive []byte, version string) error {
 	return os.Rename(tmp, dst)
 }
 
-func extractFile(f *zip.File, dst string, mode os.FileMode) error {
+func extractFile(f *zip.File, dst string, mode os.FileMode, limit int64) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
@@ -236,9 +307,15 @@ func extractFile(f *zip.File, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, io.LimitReader(rc, 200<<20)); err != nil {
+	n, err := io.Copy(out, io.LimitReader(rc, limit+1))
+	if err != nil {
 		out.Close()
 		return err
+	}
+	if n > limit {
+		out.Close()
+		_ = os.Remove(dst)
+		return fmt.Errorf("extracted file %s exceeds size limit (%d bytes)", f.Name, limit)
 	}
 	return out.Close()
 }

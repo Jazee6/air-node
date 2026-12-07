@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 	"github.com/Jazee6/air-node/agent/internal/tlscert"
@@ -217,19 +220,112 @@ func TestRender(t *testing.T) {
 		t.Errorf("reality = %v", reality)
 	}
 	rules := got["routing"].(map[string]any)["rules"].([]any)
-	if len(rules) != 1 {
-		t.Errorf("rules = %v, want only private block", rules)
+	if len(rules) != 2 {
+		t.Errorf("rules = %v, want api block + private block", rules)
+	}
+	privateRule := rules[1].(map[string]any)["ip"].([]any)
+	var privateIPs []string
+	for _, v := range privateRule {
+		privateIPs = append(privateIPs, v.(string))
+	}
+	for _, wantCIDR := range []string{"::ffff:0:0/96", "64:ff9b::/96", "fec0::/10"} {
+		if !slices.Contains(privateIPs, wantCIDR) {
+			t.Errorf("privateCIDRs missing %s: %v", wantCIDR, privateIPs)
+		}
 	}
 
 	msg.State.Routing = protocol.RoutingPolicy{BlockPrivate: false, BlockBittorrent: true}
-	cfg, _ = Render(msg.State, Options{})
+	cfg, err = Render(msg.State, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(string(cfg), `"bittorrent"`) || !strings.Contains(string(cfg), `"action": "allow"`) {
 		t.Errorf("routing not rendered: %s", cfg)
+	}
+	// BlockPrivate=false 时依然无条件屏蔽本机 Xray gRPC API（routing.rules 与 freedom finalRules 均置于 allow 之前）
+	var openCfg map[string]any
+	if err := json.Unmarshal(cfg, &openCfg); err != nil {
+		t.Fatal(err)
+	}
+	openRules := openCfg["routing"].(map[string]any)["rules"].([]any)
+	if len(openRules) < 2 {
+		t.Fatalf("open rules = %v", openRules)
+	}
+	apiRoute := openRules[0].(map[string]any)
+	if apiRoute["port"] != "10085" || apiRoute["outboundTag"] != "block" {
+		t.Fatalf("first routing rule must block api port 10085: %v", apiRoute)
+	}
+	outbounds := openCfg["outbounds"].([]any)
+	directSettings := outbounds[0].(map[string]any)["settings"].(map[string]any)
+	finalRules := directSettings["finalRules"].([]any)
+	if len(finalRules) != 2 {
+		t.Fatalf("finalRules = %v, want api block then allow", finalRules)
+	}
+	apiFinal := finalRules[0].(map[string]any)
+	allowFinal := finalRules[1].(map[string]any)
+	if apiFinal["action"] != "block" || apiFinal["port"] != "10085" || allowFinal["action"] != "allow" {
+		t.Fatalf("finalRules order/content invalid: %v", finalRules)
+	}
+	var apiIPs []string
+	for _, v := range apiFinal["ip"].([]any) {
+		apiIPs = append(apiIPs, v.(string))
+	}
+	for _, wantCIDR := range []string{"127.0.0.0/8", "::1/128", "::ffff:127.0.0.0/104"} {
+		if !slices.Contains(apiIPs, wantCIDR) {
+			t.Errorf("api finalRule missing %s: %v", wantCIDR, apiIPs)
+		}
 	}
 
 	msg.State.Inbounds[0].Security.Type = "tls"
 	if _, err := Render(msg.State, Options{}); err == nil {
 		t.Error("expected unsupported security error")
+	}
+}
+
+func TestInstallerRejectsNonHTTPSRedirectAndExtractOverflow(t *testing.T) {
+	in := &Installer{Dir: t.TempDir()}
+	client := in.httpClient(true)
+	req := &http.Request{URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/xray.zip"}}
+	if err := client.CheckRedirect(req, []*http.Request{{}}); err == nil || !strings.Contains(err.Error(), "non-https") {
+		t.Fatalf("expected non-https redirect error, got %v", err)
+	}
+	httpsReq := &http.Request{URL: &url.URL{Scheme: "https", Host: "objects.githubusercontent.com", Path: "/xray.zip"}}
+	if err := client.CheckRedirect(httpsReq, []*http.Request{{}}); err != nil {
+		t.Fatalf("unexpected error for https redirect: %v", err)
+	}
+
+	// extractFile 严格拒绝超过上限的文件
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("xray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("1234567890")); err != nil {
+		t.Fatal(err)
+	}
+	_ = zw.Close()
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "xray")
+	if err := extractFile(zr.File[0], dst, 0o755, 5); err == nil || !strings.Contains(err.Error(), "exceeds size limit") {
+		t.Fatalf("expected size limit error, got %v", err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("oversized extracted file should be removed, stat err = %v", err)
+	}
+}
+
+func TestTailUTF8Safe(t *testing.T) {
+	s := "错误信息：你好世界中文测试"
+	got := tail(s, 7)
+	if !utf8.ValidString(got) {
+		t.Fatalf("tail produced invalid UTF-8: %q", got)
+	}
+	if !strings.HasPrefix(got, "…") {
+		t.Fatalf("expected ellipsis prefix: %q", got)
 	}
 }
 

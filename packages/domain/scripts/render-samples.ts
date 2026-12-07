@@ -79,6 +79,16 @@ const tlsCases: SubscriptionProxy[] = [
     security: pinned,
   },
   {
+    name: "东京 XHTTP CDN",
+    host: "tokyo-cdn.example.com",
+    port: 443,
+    protocol: "vless",
+    credential: credential(1),
+    flow: "",
+    transport: { type: "xhttp", path: "/xhttp", mode: "packet-up" },
+    security: { type: "tls", serverName: "tokyo-cdn.example.com", pin: null },
+  },
+  {
     name: "香港 WS",
     host: "2001:db8::1",
     port: 2053,
@@ -100,7 +110,7 @@ const cases: Record<string, SubscriptionProxy[]> = {
   // 自签证书的 TLS 入站（按指纹或内联 PEM 固定）
   tls: [reality("东京 Reality", "203.0.113.10", 1), ...tlsCases],
   // 用户不可用时的占位节点
-  placeholder: [placeholderProxy("流量已用尽")],
+  placeholder: [placeholderProxy("已超额")],
 };
 
 const only = (proxies: SubscriptionProxy[], format: SubscriptionFormat) => filterForFormat(proxies, format);

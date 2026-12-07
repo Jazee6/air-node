@@ -18,7 +18,7 @@ import { nodeHostnames } from "./certificates.ts";
 import { leafPem } from "./lib/x509.ts";
 import { readSettings } from "./settings.ts";
 import { overCapNodeIds } from "./node-traffic.ts";
-import { usageOf } from "./usage.ts";
+import { chunks, usageOf } from "./usage.ts";
 
 type UserRow = typeof schema.user.$inferSelect;
 
@@ -30,8 +30,13 @@ export async function userByToken(d1: D1Database, token: string): Promise<UserRo
 }
 
 /** 用户的当前状态与周期信息（门户与订阅共用） */
-export async function userView(d1: D1Database, user: UserRow, now = Date.now()) {
-  const settings = await readSettings(d1);
+export async function userView(
+  d1: D1Database,
+  user: UserRow,
+  now = Date.now(),
+  prefetchedSettings?: Awaited<ReturnType<typeof readSettings>>,
+) {
+  const settings = prefetchedSettings ?? (await readSettings(d1));
   const usage = await usageOf(d1, [user], settings.timezone, now);
   const usageBytes = usage.get(user.id) ?? 0;
   const expiresAt = user.expiresAt?.getTime() ?? null;
@@ -187,7 +192,12 @@ export type UserProxies = {
 };
 
 /** 用户经节点组可用的全部入站，按节点与入站顺序排列；节点尚无公网 IP 时跳过，超限的节点隐藏 */
-export async function userProxies(d1: D1Database, user: UserRow, now = Date.now()): Promise<UserProxies> {
+export async function userProxies(
+  d1: D1Database,
+  user: UserRow,
+  now = Date.now(),
+  prefetchedTimezone?: string,
+): Promise<UserProxies> {
   const db = getDb(d1);
   const [rows, { zone }] = await Promise.all([
     db
@@ -217,8 +227,14 @@ export async function userProxies(d1: D1Database, user: UserRow, now = Date.now(
     nodeIds.length === 0
       ? [[], new Set<string>()]
       : await Promise.all([
-          db.select().from(schema.certificate).where(inArray(schema.certificate.nodeId, nodeIds)),
-          readSettings(d1).then((s) => overCapNodeIds(d1, s.timezone, now, nodeIds)),
+          Promise.all(
+            chunks(nodeIds, 90).map((part) =>
+              db.select().from(schema.certificate).where(inArray(schema.certificate.nodeId, part)),
+            ),
+          ).then((r) => r.flat()),
+          (prefetchedTimezone ? Promise.resolve(prefetchedTimezone) : readSettings(d1).then((s) => s.timezone)).then(
+            (tz) => overCapNodeIds(d1, tz, now, nodeIds),
+          ),
         ]);
   const certsOf = (nodeId: string): NodeCertificates => ({
     selfSigned: certRows.find((c) => c.nodeId === nodeId && c.source === "self-signed") ?? null,
@@ -252,16 +268,16 @@ export async function userProxies(d1: D1Database, user: UserRow, now = Date.now(
 
 const REASONS: Record<Locale, Record<Exclude<UserStatus, "active"> | "no_nodes" | "node_over_cap", string>> = {
   zh: {
-    disabled: "⚠️ 账号已禁用",
+    disabled: "⚠️ 用户已禁用",
     expired: "⚠️ 已到期",
-    over_quota: "⚠️ 流量已用尽",
+    over_quota: "⚠️ 已超额",
     no_nodes: "⚠️ 暂无可用节点",
     node_over_cap: "⚠️ 节点流量已达上限",
   },
   en: {
-    disabled: "⚠️ Account disabled",
+    disabled: "⚠️ User disabled",
     expired: "⚠️ Expired",
-    over_quota: "⚠️ Quota exceeded",
+    over_quota: "⚠️ Over quota",
     no_nodes: "⚠️ No nodes available",
     node_over_cap: "⚠️ Node traffic cap reached",
   },

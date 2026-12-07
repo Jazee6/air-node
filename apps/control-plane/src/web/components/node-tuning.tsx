@@ -166,17 +166,16 @@ function NodeEventBadge({ type }: { type: string }) {
   }
 }
 
-const eventColumns: ColumnDef<NodeEvent>[] = [
-  {
-    id: "event",
-    header: m.node_event(),
-    cell: ({ row }) => <NodeEventBadge type={row.original.type} />,
-  },
-  { id: "time", header: m.node_event_time(), cell: ({ row }) => formatDateTime(row.original.createdAt) },
-];
-
 export function NodeEventsSection({ nodeId }: { nodeId: string }) {
   const { data } = useQuery(nodeEventsQuery(nodeId));
+  const eventColumns: ColumnDef<NodeEvent>[] = [
+    {
+      id: "event",
+      header: m.node_event(),
+      cell: ({ row }) => <NodeEventBadge type={row.original.type} />,
+    },
+    { id: "time", header: m.node_event_time(), cell: ({ row }) => formatDateTime(row.original.createdAt) },
+  ];
   return (
     <section className="flex min-w-0 flex-col gap-3">
       <h2 className="font-heading text-base font-semibold">{m.node_events()}</h2>

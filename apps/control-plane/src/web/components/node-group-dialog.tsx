@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { api, unwrap } from "@/lib/api";
-import { nodesQuery } from "@/lib/nodes";
+import { nodesOptionsQuery } from "@/lib/nodes";
 import type { NodeGroupItem } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
 
@@ -31,7 +31,7 @@ export function NodeGroupDialog({
 
 function NodeGroupForm({ group, onDone }: { group?: NodeGroupItem; onDone: () => void }) {
   const queryClient = useQueryClient();
-  const nodes = useQuery(nodesQuery);
+  const nodes = useQuery(nodesOptionsQuery);
   const form = useForm({
     defaultValues: { name: group?.name ?? "", nodeIds: group?.nodeIds ?? [] },
     validators: {

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ConfirmAction } from "@/components/confirm-action";
 import { CopyButton } from "@/components/copy-field";
 import { DataTable } from "@/components/data-table";
+import { QueryError } from "@/components/query-error";
 import { UserDialog } from "@/components/user-dialogs";
 import { UserStatusBadge } from "@/components/user-status-badge";
 import { Button } from "@/components/ui/button";
@@ -27,7 +28,7 @@ export const Route = createFileRoute("/admin/_app/users/")({
 
 function UsersPage() {
   const queryClient = useQueryClient();
-  const { data, isPending } = useQuery(usersQuery);
+  const { data, isPending, isError, refetch } = useQuery(usersQuery);
   const groups = useQuery(nodeGroupsQuery);
   const [creating, setCreating] = useState(false);
   const editing = useDialog<UserItem>();
@@ -125,7 +126,9 @@ function UsersPage() {
           </Button>
         </div>
       )}
-      {isPending || !data ? (
+      {isError ? (
+        <QueryError onRetry={() => void refetch()} className="border" />
+      ) : isPending || !data ? (
         <Skeleton className="h-40 w-full" />
       ) : data.length === 0 ? (
         <Empty className="border">

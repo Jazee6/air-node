@@ -1,5 +1,6 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { getDb, schema } from "../src/worker/db/index.ts";
 import { SoftAuthenticator } from "./soft-authenticator.ts";
 
 const ORIGIN = "https://airnode.test";
@@ -19,18 +20,31 @@ function call(path: string, init: { method?: string; body?: unknown; cookie?: st
   );
 }
 
-function sessionCookie(res: Response): string {
+function extractCookie(res: Response, name: string): string {
   const raw = res.headers.get("set-cookie") ?? "";
-  const match = raw.match(/airnode_session=([^;]+)/);
-  if (!match) throw new Error("no session cookie in " + raw);
-  return `airnode_session=${match[1]}`;
+  const match = raw.match(new RegExp(`${name}=([^;]+)`));
+  if (!match) throw new Error(`no ${name} cookie in ` + raw);
+  return `${name}=${match[1]}`;
+}
+
+function sessionCookie(res: Response): string {
+  return extractCookie(res, "airnode_session");
+}
+
+async function loginOptions() {
+  const res = await call("/api/auth/login/options", { method: "POST" });
+  return {
+    opts: (await res.json()) as any,
+    challengeCookie: extractCookie(res, "airnode_login_challenge"),
+  };
 }
 
 async function login(auth: SoftAuthenticator) {
-  const opts = (await (await call("/api/auth/login/options", { method: "POST" })).json()) as any;
+  const { opts, challengeCookie } = await loginOptions();
   const response = await auth.authenticate(opts.options, ORIGIN);
   const res = await call("/api/auth/login/verify", {
     method: "POST",
+    cookie: challengeCookie,
     body: { challengeId: opts.challengeId, response },
   });
   return res;
@@ -80,17 +94,22 @@ describe("管理员认证", () => {
     expect(res.status).toBe(404);
   });
 
-  it("挑战只能使用一次", async () => {
-    const opts = (await (await call("/api/auth/login/options", { method: "POST" })).json()) as any;
+  it("未认证的 login/options 不写入 D1，挑战只能使用一次", async () => {
+    const before = (await getDb(env.DB).select().from(schema.authChallenge)).length;
+    const { opts, challengeCookie } = await loginOptions();
+    expect((await getDb(env.DB).select().from(schema.authChallenge)).length).toBe(before);
     const response = await passkey.authenticate(opts.options, ORIGIN);
     const body = { challengeId: opts.challengeId, response };
-    expect((await call("/api/auth/login/verify", { method: "POST", body })).status).toBe(200);
+    // 缺少签名 Cookie 时被拒绝
     expect((await call("/api/auth/login/verify", { method: "POST", body })).status).toBe(400);
+    expect((await call("/api/auth/login/verify", { method: "POST", cookie: challengeCookie, body })).status).toBe(200);
+    // 重放同一签名挑战与 Cookie 被拒绝
+    expect((await call("/api/auth/login/verify", { method: "POST", cookie: challengeCookie, body })).status).toBe(400);
   });
 
   it("未知的 Passkey 无法登录", async () => {
     const stranger = new SoftAuthenticator();
-    const opts = (await (await call("/api/auth/login/options", { method: "POST" })).json()) as any;
+    const { opts, challengeCookie } = await loginOptions();
     await stranger.register(
       {
         rp: { id: "airnode.test", name: "x" },
@@ -103,6 +122,7 @@ describe("管理员认证", () => {
     const response = await stranger.authenticate(opts.options, ORIGIN);
     const res = await call("/api/auth/login/verify", {
       method: "POST",
+      cookie: challengeCookie,
       body: { challengeId: opts.challengeId, response },
     });
     expect(res.status).toBe(401);

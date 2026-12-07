@@ -83,13 +83,17 @@ export function filterForFormat(proxies: readonly SubscriptionProxy[], format: S
   return proxies.filter((p) => supports(format, requiredCapabilities(p)));
 }
 
-/** 同名代理在多数客户端中冲突：追加序号去重 */
-function uniqueNames(proxies: readonly SubscriptionProxy[]): SubscriptionProxy[] {
-  const seen = new Map<string, number>();
+/** 同名代理（或与模板中已有名称/tag 冲突时）在多数客户端中报错：追加序号去重 */
+function uniqueNames(proxies: readonly SubscriptionProxy[], reserved?: ReadonlySet<string>): SubscriptionProxy[] {
+  const used = new Set(reserved);
   return proxies.map((p) => {
-    const n = (seen.get(p.name) ?? 0) + 1;
-    seen.set(p.name, n);
-    return n === 1 ? p : { ...p, name: `${p.name} ${n}` };
+    let candidate = p.name;
+    let n = 2;
+    while (used.has(candidate)) {
+      candidate = `${p.name} ${n++}`;
+    }
+    used.add(candidate);
+    return candidate === p.name ? p : { ...p, name: candidate };
   });
 }
 
@@ -187,7 +191,14 @@ function mihomoProxy(p: SubscriptionProxy) {
 export function renderMihomo(proxies: readonly SubscriptionProxy[], template: string): string {
   const doc = parse(template) as Record<string, unknown>;
   const existing = Array.isArray(doc.proxies) ? doc.proxies : [];
-  doc.proxies = [...existing, ...uniqueNames(proxies).map(mihomoProxy)];
+  const groups = Array.isArray(doc["proxy-groups"]) ? doc["proxy-groups"] : [];
+  const reserved = new Set<string>();
+  for (const item of [...existing, ...groups]) {
+    if (item && typeof item === "object" && typeof (item as Json).name === "string") {
+      reserved.add((item as Json).name as string);
+    }
+  }
+  doc.proxies = [...existing, ...uniqueNames(proxies, reserved).map(mihomoProxy)];
   return stringify(doc, { lineWidth: 0 });
 }
 
@@ -223,7 +234,8 @@ function singBoxOutbound(p: SubscriptionProxy) {
       },
     };
   }
-  // 官方 sing-box 不支持 XHTTP，已按能力矩阵剔除
+  // 官方 sing-box 不支持 XHTTP，按能力矩阵过滤后不应进入此分支
+  if (p.transport.type === "xhttp") throw new Error("sing-box does not support xhttp");
   const path = p.transport.type === "raw" ? "/" : p.transport.path;
   return {
     type: "vless",
@@ -241,9 +253,15 @@ type Json = Record<string, unknown>;
  */
 export function renderSingBox(proxies: readonly SubscriptionProxy[], template: string): string {
   const config = JSON.parse(template) as Json;
-  const list = uniqueNames(proxies);
+  const outbounds = (Array.isArray(config.outbounds) ? config.outbounds : []).filter(
+    (o): o is Json => o !== null && typeof o === "object" && !Array.isArray(o),
+  );
+  const reserved = new Set<string>();
+  for (const o of outbounds) {
+    if (typeof o.tag === "string") reserved.add(o.tag);
+  }
+  const list = uniqueNames(proxies, reserved);
   const tags = list.map((p) => p.name);
-  const outbounds = (Array.isArray(config.outbounds) ? config.outbounds : []) as Json[];
   config.outbounds = [
     ...outbounds.map((o) =>
       Array.isArray(o.outbounds) && o.outbounds.includes(SING_BOX_ALL)
@@ -391,13 +409,14 @@ export function validateTemplate(format: TemplateFormat, body: string): string |
     if (!value || typeof value !== "object" || Array.isArray(value)) return "invalid_json";
     const config = value as Json;
     if (!Array.isArray(config.outbounds)) return "invalid_template";
+    const items = config.outbounds as unknown[];
+    if (items.some((o) => o === null || typeof o !== "object" || Array.isArray(o))) return "invalid_template";
+    const outbounds = items as Json[];
     if (format === "sing-box") {
-      const hasAll = (config.outbounds as Json[]).some(
-        (o) => Array.isArray(o?.outbounds) && o.outbounds.includes(SING_BOX_ALL),
-      );
+      const hasAll = outbounds.some((o) => Array.isArray(o.outbounds) && o.outbounds.includes(SING_BOX_ALL));
       if (!hasAll) return "missing_all_placeholder";
     }
-    if (format === "xray" && (config.outbounds as Json[]).some((o) => o?.tag === "proxy")) return "proxy_tag_reserved";
+    if (format === "xray" && outbounds.some((o) => o.tag === "proxy")) return "proxy_tag_reserved";
     return null;
   } catch {
     return format === "mihomo" ? "invalid_yaml" : "invalid_json";

@@ -46,20 +46,26 @@ var (
 // ValidVersion 报告 v 是否是发布版本号（vMAJOR.MINOR.PATCH）。
 func ValidVersion(v string) bool { return versionRe.MatchString(v) }
 
-// CompareVersions 比较两个合法的版本号。
-func CompareVersions(a, b string) int {
+// CompareVersions 比较两个合法的版本号，返回 -1、0 或 1；任一版本号非法时返回错误。
+func CompareVersions(a, b string) (int, error) {
 	pa, pb := versionRe.FindStringSubmatch(a), versionRe.FindStringSubmatch(b)
+	if pa == nil {
+		return 0, fmt.Errorf("invalid version %q", a)
+	}
+	if pb == nil {
+		return 0, fmt.Errorf("invalid version %q", b)
+	}
 	for i := 1; i <= 3; i++ {
 		x, _ := strconv.Atoi(pa[i])
 		y, _ := strconv.Atoi(pb[i])
 		if x != y {
 			if x < y {
-				return -1
+				return -1, nil
 			}
-			return 1
+			return 1, nil
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 // Artifact 是清单中的一个二进制。
@@ -104,7 +110,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("invalid manifest: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("invalid manifest: trailing data")
 	}
 	if !ValidVersion(m.Version) {

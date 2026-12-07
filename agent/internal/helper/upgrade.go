@@ -19,7 +19,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -59,7 +58,7 @@ func ParseUpgrade(raw []byte) (*UpgradeRequest, error) {
 	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("invalid upgrade.json: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("invalid upgrade.json: trailing data")
 	}
 	if !release.ValidVersion(r.Version) {
@@ -69,30 +68,6 @@ func ParseUpgrade(raw []byte) (*UpgradeRequest, error) {
 		return nil, errors.New("invalid upgrade.json: id")
 	}
 	return &r, nil
-}
-
-// readUntrusted 读取 airnode 所有目录中的小文件：不跟随符号链接，只接受普通文件，限制大小。
-func readUntrusted(path string, limit int64) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > limit {
-		return nil, fmt.Errorf("%s is too large", filepath.Base(path))
-	}
-	return raw, nil
 }
 
 // Upgrader 下载、验签并安装 Agent 的新版本。
@@ -186,7 +161,11 @@ func (u *Upgrader) install(ctx context.Context, run Runner, version string) erro
 		if !release.ValidVersion(u.CurrentVersion) {
 			return fmt.Errorf("installed version %q cannot be compared", u.CurrentVersion)
 		}
-		if release.CompareVersions(version, u.CurrentVersion) <= 0 {
+		cmp, err := release.CompareVersions(version, u.CurrentVersion)
+		if err != nil {
+			return fmt.Errorf("compare versions: %w", err)
+		}
+		if cmp <= 0 {
 			return fmt.Errorf("%s is not newer than the installed %s (downgrades are refused)", version, u.CurrentVersion)
 		}
 	}
@@ -256,7 +235,8 @@ func (u *Upgrader) install(ctx context.Context, run Runner, version string) erro
 		before := restarts(ctx, run)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			// 健康检查未完成前被中断：回滚到旧二进制，避免磁盘上残留未验证的新版本与失败状态不一致
+			return u.rollback(ctx, run, old, fmt.Errorf("upgrade interrupted during health check: %w", ctx.Err()))
 		case <-time.After(u.HealthDelay):
 		}
 		_, err := run.Run(ctx, nil, "systemctl", "is-active", "--quiet", AgentUnit)
@@ -276,22 +256,40 @@ func restarts(ctx context.Context, run Runner) string {
 	return strings.TrimSpace(out)
 }
 
-// rollback 换回旧二进制并重启
+// rollback 换回旧二进制并重启（使用脱离父取消信号的短超时上下文，确保取消时也能完成回滚）
 func (u *Upgrader) rollback(ctx context.Context, run Runner, old string, cause error) error {
 	if err := os.Rename(old, u.Binary); err != nil {
 		return fmt.Errorf("%w; rollback failed: %v", cause, err)
 	}
-	if _, err := run.Run(ctx, nil, "systemctl", "restart", AgentUnit); err != nil {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := run.Run(rbCtx, nil, "systemctl", "restart", AgentUnit); err != nil {
 		return fmt.Errorf("%w; rolled back, restart failed: %v", cause, err)
 	}
 	return fmt.Errorf("%w; rolled back", cause)
 }
 
 func (u *Upgrader) client() *http.Client {
+	var c http.Client
 	if u.Client != nil {
-		return u.Client
+		c = *u.Client
+	} else {
+		c.Timeout = 10 * time.Minute
 	}
-	return &http.Client{Timeout: 10 * time.Minute}
+	prev := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing redirect to non-https URL: %s", req.URL.Scheme)
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &c
 }
 
 func (u *Upgrader) get(ctx context.Context, url string) (*http.Response, error) {

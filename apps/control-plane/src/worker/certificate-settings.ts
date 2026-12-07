@@ -11,10 +11,13 @@ export type CertificateSettings = {
   acmeEnvironment: AcmeEnvironmentName;
 };
 
-/** 各 ACME 目录下的账户：私钥（JWK）与账户 URL */
-export type AcmeAccounts = Record<string, { jwk: JsonWebKey; kid: string }>;
+export type AcmeAccount = { jwk: JsonWebKey; kid: string };
 
-const KEYS = { zone: "dnsZone", acmeEnvironment: "acmeEnvironment", accounts: "acmeAccounts" } as const;
+/** 旧版汇总存储格式（v0.7.0 兼容读取） */
+export type AcmeAccounts = Record<string, AcmeAccount>;
+
+const KEYS = { zone: "dnsZone", acmeEnvironment: "acmeEnvironment", legacyAccounts: "acmeAccounts" } as const;
+const accountKey = (directory: string) => `acmeAccount:${directory}`;
 
 export async function readCertificateSettings(d1: D1Database): Promise<CertificateSettings> {
   const rows = await getDb(d1)
@@ -46,19 +49,29 @@ export function isStagingDirectory(url: string | null): boolean {
   return url === ACME_DIRECTORIES.staging;
 }
 
-export async function readAcmeAccounts(d1: D1Database): Promise<AcmeAccounts> {
-  const row = await getDb(d1)
+/** 读取指定 ACME 目录的账户：优先读独立 key，兼容旧版汇总 key（acmeAccounts） */
+export async function readAcmeAccount(d1: D1Database, directory: string): Promise<AcmeAccount | null> {
+  const key = accountKey(directory);
+  const rows = await getDb(d1)
     .select()
     .from(schema.setting)
-    .where(inArray(schema.setting.key, [KEYS.accounts]))
-    .get();
-  return (row?.value as AcmeAccounts | undefined) ?? {};
+    .where(inArray(schema.setting.key, [key, KEYS.legacyAccounts]));
+  const byKey = new Map(rows.map((r) => [r.key, r.value]));
+  const direct = byKey.get(key) as AcmeAccount | undefined;
+  if (direct) return direct;
+  const legacy = byKey.get(KEYS.legacyAccounts) as AcmeAccounts | undefined;
+  return legacy?.[directory] ?? null;
 }
 
-export async function writeAcmeAccount(d1: D1Database, directory: string, account: { jwk: JsonWebKey; kid: string }) {
-  const accounts = { ...(await readAcmeAccounts(d1)), [directory]: account };
+/** 原子写入指定目录的 ACME 账户：并发注册时以先写入的为准，避免互相覆盖私钥/kid */
+export async function saveAcmeAccountIfAbsent(
+  d1: D1Database,
+  directory: string,
+  account: AcmeAccount,
+): Promise<AcmeAccount> {
   await getDb(d1)
     .insert(schema.setting)
-    .values({ key: KEYS.accounts, value: accounts })
-    .onConflictDoUpdate({ target: schema.setting.key, set: { value: accounts } });
+    .values({ key: accountKey(directory), value: account })
+    .onConflictDoNothing();
+  return (await readAcmeAccount(d1, directory)) ?? account;
 }

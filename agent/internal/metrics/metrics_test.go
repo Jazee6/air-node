@@ -60,4 +60,13 @@ func TestSampler(t *testing.T) {
 	if second.RxBps != 1000 || second.TxBps != 2000 {
 		t.Fatalf("net = %v/%v", second.RxBps, second.TxBps)
 	}
+
+	// busy 计数回退（但 all 增大）时不得出现 uint64 下溢
+	writeProc(t, root, map[string]string{
+		"stat": "cpu  100 0 100 1200 0 0 0 0 0 0\n",
+	})
+	third := s.Sample(t0.Add(20 * time.Second))
+	if third.CPU != 0 {
+		t.Fatalf("cpu underflow: got %v, want 0", third.CPU)
+	}
 }

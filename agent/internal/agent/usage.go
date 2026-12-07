@@ -16,6 +16,8 @@ const (
 	hourlyFlush = time.Hour
 	// maxFlushEntries 是单条 usage_flush 消息携带的最多条目数
 	maxFlushEntries = 1000
+	// removedUserRetention 是已移除用户在已全部确认后的本地账本保留时长（超过最长月度周期，避免短时禁用再启用后累计值回退）
+	removedUserRetention = 35 * 24 * time.Hour
 )
 
 // TrafficSource 读取并清零自上次读取以来各用户的流量。
@@ -88,15 +90,18 @@ func (a *Agent) usageLoop(ctx context.Context) {
 			case ev.connected:
 				// 重连后补报全部未确认的累计值（重发是幂等的）
 				clear(sent)
-				if entries, err := a.Ledger.Entries(); err == nil {
-					var pending []ledger.Entry
-					for _, e := range entries {
-						if e.Unconfirmed() > 0 {
-							pending = append(pending, e)
-						}
-					}
-					a.sendFlush(ctx, protocol.FlushReconnect, pending, sent)
+				entries, err := a.Ledger.Entries()
+				if err != nil {
+					a.Log.Error("read ledger on reconnect", "err", err)
+					continue
 				}
+				var pending []ledger.Entry
+				for _, e := range entries {
+					if e.Unconfirmed() > 0 {
+						pending = append(pending, e)
+					}
+				}
+				a.sendFlush(ctx, protocol.FlushReconnect, pending, sent)
 			case ev.ack != nil:
 				confirmed := make([]ledger.Confirmed, 0, len(ev.ack.Entries))
 				for _, e := range ev.ack.Entries {
@@ -137,8 +142,18 @@ func (a *Agent) usageLoop(ctx context.Context) {
 				a.sendFlush(ctx, reason, list, sent)
 			}
 			if hourly {
-				if err := a.Ledger.Prune(); err != nil {
-					a.Log.Warn("prune ledger", "err", err)
+				var pruneErr error
+				if a.hasAppliedState() {
+					active := make(map[string]bool, len(users))
+					for id := range users {
+						active[id] = true
+					}
+					pruneErr = a.Ledger.PruneStale(active, now.Add(-removedUserRetention))
+				} else {
+					pruneErr = a.Ledger.Prune()
+				}
+				if pruneErr != nil {
+					a.Log.Warn("prune ledger", "err", pruneErr)
 				}
 			}
 		}
@@ -167,6 +182,13 @@ func (a *Agent) liveUsage(req *protocol.RequestLiveUsage) protocol.LiveUsage {
 		})
 	}
 	return msg
+}
+
+// hasAppliedState 报告是否已应用过期望状态（首次同步前不按空集合清理已移除用户）。
+func (a *Agent) hasAppliedState() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.applied.State != nil
 }
 
 // appliedUsers 返回已应用期望状态中的全部用户（含已在本地到期的用户：其周期仍有效）。

@@ -35,7 +35,7 @@ export function agentUpgradable(current: string | null, latest: string | null | 
   return cmp === null || cmp > 0;
 }
 
-/** Xray 目标版本：vMAJOR.MINOR.PATCH，且不低于最低版本（verification.md §1） */
+/** Xray 目标版本：vMAJOR.MINOR.PATCH，且不低于最低版本 */
 export const XrayVersion = v.pipe(
   v.string(),
   v.trim(),

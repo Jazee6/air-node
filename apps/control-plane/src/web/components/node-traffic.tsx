@@ -3,8 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GaugeIcon, PencilIcon, ServerCrashIcon } from "lucide-react";
 import { useState } from "react";
 import * as v from "valibot";
+import { LazyUsageChart } from "@/components/lazy-usage-chart";
+import { QueryError } from "@/components/query-error";
 import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
-import { UsageChart } from "@/components/usage-chart";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -41,7 +42,7 @@ function directed(rx: number, tx: number, direction: Direction): number {
 export function NodeTrafficSection({ node }: { node: NodeDetail }) {
   const [editing, setEditing] = useState(false);
   const [calibrating, setCalibrating] = useState(false);
-  const { data } = useQuery(nodeTrafficDailyQuery(node.id));
+  const { data, isError, refetch } = useQuery(nodeTrafficDailyQuery(node.id));
   const t = node.traffic;
   const status = node.live.online ? node.live.status : null;
   const percent = t.capBytes === null ? null : Math.min(100, (t.bytes / Math.max(t.capBytes, 1)) * 100);
@@ -106,8 +107,10 @@ export function NodeTrafficSection({ node }: { node: NodeDetail }) {
           <CardTitle>{m.node_traffic_daily()}</CardTitle>
         </CardHeader>
         <CardContent>
-          {data ? (
-            <UsageChart
+          {isError ? (
+            <QueryError onRetry={() => void refetch()} />
+          ) : data ? (
+            <LazyUsageChart
               points={data.points.map((p) => ({ at: p.at, bytes: directed(p.rx, p.tx, t.direction) }))}
               timeZone={data.timezone}
               granularity="day"

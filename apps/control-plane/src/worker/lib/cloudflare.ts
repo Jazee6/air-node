@@ -18,9 +18,12 @@ export class CloudflareError extends Error {
 
 type Envelope<T> = { success: boolean; result: T; errors?: { code: number; message: string }[] };
 
+const CF_FETCH_TIMEOUT_MS = 15_000;
+
 async function request<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API}${path}`, {
     ...init,
+    signal: init.signal ?? AbortSignal.timeout(CF_FETCH_TIMEOUT_MS),
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init.headers },
   });
   const body = (await res.json().catch(() => null)) as Envelope<T> | null;

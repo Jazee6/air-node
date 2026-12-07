@@ -5,6 +5,8 @@ import type { AppEnv } from "../types.ts";
 
 /** 用户门户 API：凭订阅令牌访问，只读 */
 export const portalRoutes = new Hono<AppEnv>().get("/:token", async (c) => {
+  c.header("cache-control", "no-store");
+  c.header("x-robots-tag", "noindex, nofollow");
   const user = await userByToken(c.env.DB, c.req.param("token"));
   if (!user) return c.json({ error: "not_found" }, 404);
   const view = await userView(c.env.DB, user);

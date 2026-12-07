@@ -127,7 +127,7 @@ describe("订阅与用户门户", () => {
     await call(`/api/admin/users/${userId}`, { method: "PUT", cookie, body: userBody([groupId], { disabled: true }) });
     const doc = parse(await (await call(`/s/${token}?format=mihomo`)).text()) as any;
     expect(doc.proxies).toHaveLength(1);
-    expect(doc.proxies[0].name).toBe("⚠️ 账号已禁用");
+    expect(doc.proxies[0].name).toBe("⚠️ 用户已禁用");
     expect(doc.proxies[0].server).toBe("127.0.0.1");
 
     const expire = Date.now() - 1000;
@@ -140,7 +140,10 @@ describe("订阅与用户门户", () => {
     expect(decodeLinks(await res.text())[0]).toContain(encodeURIComponent("⚠️ 已到期"));
     expect(res.headers.get("subscription-userinfo")).toContain(`expire=${Math.floor(expire / 1000)}`);
 
-    const portal = (await (await call(`/api/portal/${token}`)).json()) as any;
+    const portalRes = await call(`/api/portal/${token}`);
+    expect(portalRes.headers.get("cache-control")).toBe("no-store");
+    expect(portalRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    const portal = (await portalRes.json()) as any;
     expect(portal).toMatchObject({ name: "Bob", status: "expired", usageBytes: 0, quotaBytes: 1024 ** 3 });
 
     // 有效但没有授权任何节点组：占位节点

@@ -99,8 +99,10 @@ describe("双栈公网地址、DNS 与订阅（ADR-0010）", () => {
   it("验真端点校验签名与 cf-connecting-ip，双栈后纯 IP 订阅拆为 IPv4/IPv6 两条", async () => {
     // 无签名拒绝
     expect((await call("/agent/v1/ip", { method: "POST", headers: { "cf-connecting-ip": IPV6 } })).status).toBe(401);
-    // 无效 IP 拒绝
+    // 无效或 IPv4 映射的 IP 拒绝
     expect((await agent.reportIp("not-an-ip")).status).toBe(400);
+    expect((await agent.reportIp("::::")).status).toBe(400);
+    expect((await agent.reportIp("::ffff:203.0.113.1")).status).toBe(400);
 
     // 上报 IPv6：写入 publicIpv6，保留 publicIpv4
     const r6 = await agent.reportIp(IPV6);
@@ -188,6 +190,9 @@ describe("双栈公网地址、DNS 与订阅（ADR-0010）", () => {
   });
 
   it("清理缺失协议族：禁止用同协议族清理自身；清理后删除对应 DNS 记录并退回单栈命名", async () => {
+    // 缺少 cf-connecting-ip 时 fail-closed 返回 400
+    const { upgrade: _, ...clearHeaders } = await agent.signedHeaders("/agent/v1/ip/ipv6");
+    expect((await call("/agent/v1/ip/ipv6", { method: "DELETE", headers: clearHeaders })).status).toBe(400);
     // 通过 IPv6 请求清理 IPv6 被拒绝
     expect((await agent.clearIp("ipv6", IPV6)).status).toBe(409);
 

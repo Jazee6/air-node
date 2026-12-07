@@ -14,8 +14,9 @@ export const CRON_DAILY = "0 3 * * *";
 
 const WINDOW_MS = 5 * 60_000;
 const DAY_MS = 86_400_000;
-/** 小时数据保留期 */
+/** 小时数据与领域事件保留期（90 天） */
 export const HOURLY_RETENTION_MS = 90 * DAY_MS;
+export const EVENTS_RETENTION_MS = 90 * DAY_MS;
 
 /** Cron 入口 */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
@@ -35,7 +36,7 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
         // DNS 记录与证书续期（剩余不足 30 天）
         reconcileCertificates(env, nodes),
         rollupDaily(env.DB, Date.now()),
-        pruneHourly(env.DB, Date.now()),
+        pruneStaleRecords(env.DB, Date.now()),
       ]);
       return;
     }
@@ -113,9 +114,19 @@ export async function checkNodePeriods(env: Env, windowEnd: number) {
   const capped = candidates.filter((n) => n.trafficCapBytes !== null);
   if (capped.length > 0) {
     const after = await nodeTrafficViews(env.DB, capped, settings.timezone, windowEnd);
+    // 按新周期起点分组批量查询旧周期状态，避免逐节点 N+1 查询
+    const byStart = new Map<number, typeof capped>();
     for (const n of capped) {
       const start = after.get(n.id)!.period.start;
-      const before = await nodeTrafficViews(env.DB, [n], settings.timezone, start - 1);
+      const group = byStart.get(start) ?? [];
+      group.push(n);
+      byStart.set(start, group);
+    }
+    const beforeGroups = await Promise.all(
+      [...byStart.entries()].map(([start, group]) => nodeTrafficViews(env.DB, group, settings.timezone, start - 1)),
+    );
+    const before = new Map(beforeGroups.flatMap((m) => [...m.entries()]));
+    for (const n of capped) {
       const event = capEvent(n.id, before.get(n.id)!.overCap, after.get(n.id)!.overCap);
       if (event) events.push(event);
     }
@@ -152,4 +163,17 @@ export async function pruneHourly(d1: D1Database, now: number) {
   await getDb(d1)
     .delete(schema.usageHourly)
     .where(lt(schema.usageHourly.hour, now - HOURLY_RETENTION_MS));
+}
+
+/** 每日清理：超过 90 天的小时流量与领域事件，以及已过期的会话、接入令牌与挑战记录 */
+export async function pruneStaleRecords(d1: D1Database, now: number) {
+  const db = getDb(d1);
+  const cutoff = new Date(now);
+  await db.batch([
+    db.delete(schema.usageHourly).where(lt(schema.usageHourly.hour, now - HOURLY_RETENTION_MS)),
+    db.delete(schema.events).where(lt(schema.events.createdAt, new Date(now - EVENTS_RETENTION_MS))),
+    db.delete(schema.session).where(lt(schema.session.expiresAt, cutoff)),
+    db.delete(schema.enrollmentToken).where(lt(schema.enrollmentToken.expiresAt, cutoff)),
+    db.delete(schema.authChallenge).where(lt(schema.authChallenge.expiresAt, cutoff)),
+  ]);
 }

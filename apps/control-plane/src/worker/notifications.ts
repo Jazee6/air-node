@@ -1,4 +1,4 @@
-import { eq, inArray, lt } from "drizzle-orm";
+import { eq, gt, inArray, lt, or } from "drizzle-orm";
 import { ulid } from "@airnode/domain";
 import {
   NOTIFICATION_EVENT_TYPES,
@@ -59,12 +59,21 @@ async function deliveryTargets(d1: D1Database, settings: NotificationSettings): 
   return targets;
 }
 
+/** 新入队通知的首次投递宽限期：避免 Cron 与 publishEvents 的异步首次投递重叠导致重复发送 */
+const RETRY_GRACE_MS = 30_000;
+/** 单次 Cron 最多重试条数，控制外部子请求数在 Workers 免费套餐 50 次上限以内 */
+const RETRY_BATCH_LIMIT = 25;
+
 /** Cron：放弃超过 1 小时仍未送达的通知，重试其余的 */
 export async function retryNotifications(env: Env, now = Date.now()) {
   const db = getDb(env.DB);
   const d = schema.notificationDelivery;
   await db.delete(d).where(lt(d.createdAt, new Date(now - DELIVERY_GIVE_UP_MS)));
-  const pending = await db.select({ id: d.id }).from(d);
+  const pending = await db
+    .select({ id: d.id })
+    .from(d)
+    .where(or(gt(d.attempts, 0), lt(d.createdAt, new Date(now - RETRY_GRACE_MS))))
+    .limit(RETRY_BATCH_LIMIT);
   if (pending.length > 0)
     await deliver(
       env,
@@ -124,9 +133,13 @@ async function deliver(env: Env, ids: string[]) {
           ? await pushTo(device, vapid, ctx.origin, message)
           : { ok: false, error: "device_removed", gone: true };
       if (!result.ok && result.gone) {
-        // 推送服务已注销该订阅，或设备已被移除：不再重试
-        if (device) await removePushDevice(env.DB, device.id);
-        await db.delete(d).where(eq(d.id, delivery.id));
+        // 推送服务已注销该订阅，或设备已被移除：不再重试，并同步从内存 Map 移除避免同批重复尝试
+        if (device) {
+          deviceById.delete(device.id);
+          await removePushDevice(env.DB, device.id);
+        } else {
+          await db.delete(d).where(eq(d.id, delivery.id));
+        }
         continue;
       }
     }
@@ -282,10 +295,14 @@ async function messageContext(d1: D1Database, payloads: { nodeId?: string }[]): 
     readAdminPath(d1),
     nodeIds.length === 0
       ? []
-      : getDb(d1)
-          .select({ id: schema.node.id, name: schema.node.name })
-          .from(schema.node)
-          .where(inArray(schema.node.id, nodeIds)),
+      : Promise.all(
+          chunks(nodeIds, 90).map((part) =>
+            getDb(d1)
+              .select({ id: schema.node.id, name: schema.node.name })
+              .from(schema.node)
+              .where(inArray(schema.node.id, part)),
+          ),
+        ).then((r) => r.flat()),
   ]);
   return {
     locale: settings.defaultLocale,
@@ -340,6 +357,6 @@ function renderTestMessage(ctx: MessageContext): NotificationMessage {
   return {
     title: ctx.locale === "zh" ? "AirNode 测试通知" : "AirNode test notification",
     body: formatTime(Date.now(), ctx),
-    url: adminUrl(ctx, "/settings"),
+    url: adminUrl(ctx, "/settings/notifications"),
   };
 }

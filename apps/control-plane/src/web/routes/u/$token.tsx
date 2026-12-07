@@ -5,7 +5,9 @@ import { UserIcon, WaypointsIcon } from "lucide-react";
 import { useMemo } from "react";
 import { CopyField } from "@/components/copy-field";
 import { LanguageSwitcher } from "@/components/language-switcher";
-import { UsageChart } from "@/components/usage-chart";
+import { LazyUsageChart } from "@/components/lazy-usage-chart";
+import { QueryError } from "@/components/query-error";
+import { ThemeSwitcher } from "@/components/theme-switcher";
 import { UserStatusBadge } from "@/components/user-status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -14,7 +16,7 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empt
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, unwrap } from "@/lib/api";
+import { ApiError, api, unwrap } from "@/lib/api";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { importLinks, subscriptionUrl } from "@/lib/users";
 import { pageTitle } from "@/lib/title";
@@ -28,23 +30,26 @@ export const Route = createFileRoute("/u/$token")({
 
 function PortalPage() {
   const { token } = Route.useParams();
-  const { data, isPending, isError } = useQuery({
+  const { data, isPending, isError, error, refetch } = useQuery({
     queryKey: ["portal", token],
     queryFn: () => unwrap(api.portal[":token"].$get({ param: { token } })),
     retry: false,
   });
 
   if (isError) {
-    return (
-      <Empty className="min-h-svh">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <UserIcon />
-          </EmptyMedia>
-          <EmptyTitle>{m.portal_not_found()}</EmptyTitle>
-        </EmptyHeader>
-      </Empty>
-    );
+    if (error instanceof ApiError && error.status === 404) {
+      return (
+        <Empty className="min-h-svh">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <UserIcon />
+            </EmptyMedia>
+            <EmptyTitle>{m.portal_not_found()}</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      );
+    }
+    return <QueryError onRetry={() => void refetch()} className="min-h-svh" />;
   }
 
   return (
@@ -54,7 +59,10 @@ function PortalPage() {
           <WaypointsIcon className="size-5" />
           {m.portal_title()}
         </h1>
-        <LanguageSwitcher />
+        <div className="flex items-center gap-1">
+          <LanguageSwitcher />
+          <ThemeSwitcher />
+        </div>
       </div>
       {isPending || !data ? (
         <>
@@ -89,7 +97,7 @@ function PortalPage() {
                 />
               </dl>
               {data.trend.length > 1 && (
-                <UsageChart
+                <LazyUsageChart
                   points={data.trend}
                   granularity="day"
                   timeZone={data.timezone}

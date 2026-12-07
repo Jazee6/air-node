@@ -81,7 +81,7 @@ func (a *API) AddHysteriaUser(ctx context.Context, tag, email, auth string) erro
 	return nil
 }
 
-// RemoveUser 从入站 tag 删除用户。已建立的连接不会被断开（docs/verification.md §2）。
+// RemoveUser 从入站 tag 删除用户。已建立的连接不会被断开。
 func (a *API) RemoveUser(ctx context.Context, tag, email string) error {
 	op := typedMessage(typeRemoveUser, removeUserOperation(email))
 	if _, err := a.invoke(ctx, handlerService+"AlterInbound", alterInboundRequest(tag, op)); err != nil {

@@ -13,7 +13,7 @@ import { NEAR_EXPIRY_MS, NEAR_QUOTA_RATIO } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
 import { nodeConnection, reachableNodeIds } from "./desired-state.ts";
 import { readSettings } from "./settings.ts";
-import { usageOf } from "./usage.ts";
+import { chunks, usageOf } from "./usage.ts";
 
 /** 趋势的范围：最近 24 小时（按小时）或最近 30 天（按实例时区的自然日） */
 export const TREND_RANGES = ["24h", "30d"] as const;
@@ -165,11 +165,18 @@ export async function userLive(
   const periodStart = currentPeriod(user.resetCycle, user.periodAnchor.getTime(), now, timezone).start;
   const ids = [...(await reachableNodeIds(env.DB, [user.id]))];
   if (ids.length === 0) return { nodes: [] as UserNodeLive[], liveBytes: 0 };
-  const nodes = await getDb(env.DB)
-    .select({ id: schema.node.id, name: schema.node.name, multiplier: schema.node.trafficMultiplier })
-    .from(schema.node)
-    .where(inArray(schema.node.id, ids))
-    .orderBy(asc(schema.node.name));
+  const nodes = (
+    await Promise.all(
+      chunks(ids, 90).map((part) =>
+        getDb(env.DB)
+          .select({ id: schema.node.id, name: schema.node.name, multiplier: schema.node.trafficMultiplier })
+          .from(schema.node)
+          .where(inArray(schema.node.id, part)),
+      ),
+    )
+  )
+    .flat()
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const result = await Promise.all(
     nodes.map(async (n): Promise<UserNodeLive> => {
       const stub = nodeConnection(env, n.id);

@@ -147,8 +147,23 @@ describe("通知（ADR-0009）", () => {
     expect(view.status.push).toBeNull();
   });
 
-  it("移除推送设备", async () => {
+  it("移除推送设备，且列表不暴露原始 endpoint、拒绝非公网推送端点", async () => {
     const id = await addDevice("/ok");
+    const view = (await (await call("/api/admin/settings/notifications", { cookie })).json()) as any;
+    expect(view.devices).toHaveLength(1);
+    expect(view.devices[0].endpoint).toBeUndefined();
+    expect(view.devices[0].endpointHash).toMatch(/^[0-9a-f]{64}$/);
+
+    const base = await subscription("/ok");
+    for (const badEndpoint of ["https://127.0.0.1/push", "https://localhost/push", "https://[::1]/push"]) {
+      const bad = await call("/api/admin/notifications/push-devices", {
+        method: "POST",
+        body: { ...base, endpoint: badEndpoint },
+        cookie,
+      });
+      expect(bad.status, badEndpoint).toBe(400);
+    }
+
     expect((await call(`/api/admin/notifications/push-devices/${id}`, { method: "DELETE", cookie })).status).toBe(200);
     expect((await call(`/api/admin/notifications/push-devices/${id}`, { method: "DELETE", cookie })).status).toBe(404);
   });

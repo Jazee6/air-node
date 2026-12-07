@@ -6,7 +6,7 @@ import { readRoutingPolicy } from "./routing-policy.ts";
 import { readSettings } from "./settings.ts";
 import { TUNING_OFF } from "../shared/tuning.ts";
 import { desiredNodeTraffic, nodeTrafficColumns, overCapNodeIds } from "./node-traffic.ts";
-import { usageOf } from "./usage.ts";
+import { chunks, usageOf } from "./usage.ts";
 
 /** 经节点组被授权使用某节点的用户（不考虑用户状态） */
 async function grantedUsers(db: Db, nodeId: string) {
@@ -35,6 +35,18 @@ async function reachableNodeCounts(db: Db, nodeId: string, overCap: ReadonlySet<
     .from(ung)
     .innerJoin(m, eq(m.groupId, ung.groupId))
     .where(eq(m.nodeId, nodeId));
+  if (overCap.size > 80) {
+    const rows = await db
+      .selectDistinct({ userId: ung.userId, nodeId: m.nodeId })
+      .from(ung)
+      .innerJoin(m, eq(m.groupId, ung.groupId))
+      .where(inArray(ung.userId, granted));
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      if (!overCap.has(r.nodeId)) counts.set(r.userId, (counts.get(r.userId) ?? 0) + 1);
+    }
+    return counts;
+  }
   const rows = await db
     .select({ userId: ung.userId, k: sql<number>`count(distinct ${m.nodeId})` })
     .from(ung)
@@ -187,12 +199,20 @@ export async function enrolledNodeIds(d1: D1Database): Promise<string[]> {
 
 /** 用户经节点组可达的节点（不考虑用户状态）；用于在变更前后计算受影响节点 */
 export async function reachableNodeIds(d1: D1Database, userIds: readonly string[]): Promise<Set<string>> {
-  if (userIds.length === 0) return new Set();
-  const rows = await getDb(d1)
-    .selectDistinct({ nodeId: schema.nodeGroupMember.nodeId })
-    .from(schema.userNodeGroup)
-    .innerJoin(schema.nodeGroupMember, eq(schema.nodeGroupMember.groupId, schema.userNodeGroup.groupId))
-    .where(inArray(schema.userNodeGroup.userId, [...userIds]));
+  const unique = [...new Set(userIds)];
+  if (unique.length === 0) return new Set();
+  const db = getDb(d1);
+  const rows = (
+    await Promise.all(
+      chunks(unique, 90).map((part) =>
+        db
+          .selectDistinct({ nodeId: schema.nodeGroupMember.nodeId })
+          .from(schema.userNodeGroup)
+          .innerJoin(schema.nodeGroupMember, eq(schema.nodeGroupMember.groupId, schema.userNodeGroup.groupId))
+          .where(inArray(schema.userNodeGroup.userId, part)),
+      ),
+    )
+  ).flat();
   return new Set(rows.map((r) => r.nodeId));
 }
 

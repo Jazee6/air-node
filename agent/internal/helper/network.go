@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
@@ -138,14 +139,10 @@ func (h *Helper) revertNetwork(rec *record) protocol.HelperItem {
 	return off()
 }
 
-// writeManaged 写入 root 管理的配置文件
+// writeManaged 原子且 fsync 地写入 root 管理的配置文件
 func writeManaged(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".airnode-tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return identity.WriteFileAtomic(path, []byte(content), 0o644)
 }

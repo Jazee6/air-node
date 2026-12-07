@@ -47,6 +47,7 @@ import { describeUserAgent, formatDateTime } from "@/lib/format";
 import { certificateSettingsQuery, routingPolicyQuery } from "@/lib/nodes";
 import { templatesQuery } from "@/lib/users";
 import { passkeyErrorMessage } from "@/lib/passkey";
+import { type Theme, setTheme, useTheme } from "@/lib/theme";
 import { m } from "@/paraglide/messages.js";
 import { isValidAdminPath, randomAdminPath } from "../../shared/admin-path.ts";
 import { ACME_ENVIRONMENTS, type AcmeEnvironmentName, ZONE_PATTERN } from "../../shared/certificates.ts";
@@ -325,6 +326,40 @@ export function LanguageSection() {
           </SelectContent>
         </Select>
         <FieldDescription>{m.settings_language_description()}</FieldDescription>
+      </Field>
+    </FieldSet>
+  );
+}
+
+// ---------------- 主题 ----------------
+
+/** 当前浏览器的浅色 / 深色 / 跟随系统主题 */
+export function ThemeSection() {
+  const theme = useTheme();
+  const options: { value: Theme; label: string }[] = [
+    { value: "light", label: m.theme_light() },
+    { value: "dark", label: m.theme_dark() },
+    { value: "system", label: m.theme_system() },
+  ];
+  return (
+    <FieldSet className="min-w-0">
+      <FieldLegend>{m.theme_label()}</FieldLegend>
+      <Field>
+        <FieldLabel htmlFor="settings-theme" className="sr-only">
+          {m.theme_label()}
+        </FieldLabel>
+        <Select items={options} value={theme} onValueChange={(value) => value && setTheme(value as Theme)}>
+          <SelectTrigger id="settings-theme" className="w-full sm:w-72">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </Field>
     </FieldSet>
   );

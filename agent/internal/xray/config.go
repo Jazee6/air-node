@@ -7,14 +7,24 @@ import (
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
-// APIListen 是 Xray gRPC API 的监听地址，只绑定回环。
-const APIListen = "127.0.0.1:10085"
+const (
+	// APIListen 是 Xray gRPC API 的监听地址，只绑定回环。
+	APIListen = "127.0.0.1:10085"
+	apiPort   = "10085"
+)
+
+// apiLoopbackCIDRs 是本机回环地址（含 IPv4 映射的 IPv6 回环）；无论是否开启“屏蔽内网”，
+// 代理流量都必须被禁止访问本机未认证的 Xray gRPC API。
+var apiLoopbackCIDRs = []string{
+	"127.0.0.0/8", "::1/128", "::ffff:127.0.0.0/104",
+}
 
 // privateCIDRs 是路由策略“屏蔽内网”时阻止的目的地址。
 var privateCIDRs = []string{
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
 	"172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4",
-	"240.0.0.0/4", "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+	"240.0.0.0/4", "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7",
+	"fe80::/10", "fec0::/10", "ff00::/8",
 }
 
 // UserEmail 是用户在 Xray 中的标识，按用户统计流量时用到。
@@ -46,15 +56,20 @@ func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 		inbounds = append(inbounds, inbound)
 	}
 
-	// freedom 默认对 vless 等入站屏蔽私网地址；关闭“屏蔽内网”时需显式放行
+	// 无条件禁止代理流量访问本机未认证的 Xray gRPC API（置于 allow 之前，
+	// 同时配置在 routing.rules 与 freedom finalRules 以覆盖直接 IP 与 DNS 解析后的回环目标）
+	apiFinalBlock := obj{"action": "block", "ip": apiLoopbackCIDRs, "port": apiPort}
+	// freedom 默认对 vless 等入站屏蔽私网地址；关闭“屏蔽内网”时需显式放行（API 端口仍禁止）
 	var finalRules []any
 	if state.Routing.BlockPrivate {
-		finalRules = []any{obj{"action": "block", "ip": privateCIDRs}}
+		finalRules = []any{apiFinalBlock, obj{"action": "block", "ip": privateCIDRs}}
 	} else {
-		finalRules = []any{obj{"action": "allow", "ip": []string{"0.0.0.0/0", "::/0"}}}
+		finalRules = []any{apiFinalBlock, obj{"action": "allow", "ip": []string{"0.0.0.0/0", "::/0"}}}
 	}
 
-	rules := []any{}
+	rules := []any{
+		obj{"ip": apiLoopbackCIDRs, "port": apiPort, "outboundTag": "block"},
+	}
 	if state.Routing.BlockPrivate {
 		rules = append(rules, obj{"ip": privateCIDRs, "outboundTag": "block"})
 	}

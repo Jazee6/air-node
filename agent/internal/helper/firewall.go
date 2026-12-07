@@ -166,15 +166,20 @@ func (h *Helper) syncFirewalld(ctx context.Context, rec *record, want portSet) e
 	changed := false
 	if len(wanted) == 0 {
 		if !exists {
+			rec.FirewalldZone = ""
 			return nil
 		}
-		zone := rec.FirewalldZone
-		if zone == "" {
-			if z, err := fw("--get-default-zone"); err == nil {
-				zone = strings.TrimSpace(z)
+		var zones []string
+		if rec.FirewalldZone != "" && validZone.MatchString(rec.FirewalldZone) {
+			zones = append(zones, rec.FirewalldZone)
+		}
+		if z, err := fw("--get-default-zone"); err == nil {
+			z = strings.TrimSpace(z)
+			if validZone.MatchString(z) && !slices.Contains(zones, z) {
+				zones = append(zones, z)
 			}
 		}
-		if zone != "" {
+		for _, zone := range zones {
 			if in, _ := h.firewalldQuery(ctx, "--permanent", "--zone="+zone, "--query-service="+mark); in {
 				if _, err := fw("--permanent", "--zone="+zone, "--remove-service="+mark); err != nil {
 					return err
@@ -222,6 +227,14 @@ func (h *Helper) syncFirewalld(ctx context.Context, rec *record, want portSet) e
 	zone := strings.TrimSpace(zoneOut)
 	if !validZone.MatchString(zone) {
 		return fmt.Errorf("unexpected default zone %q", zone)
+	}
+	if oldZone := rec.FirewalldZone; oldZone != "" && oldZone != zone && validZone.MatchString(oldZone) {
+		if in, err := h.firewalldQuery(ctx, "--permanent", "--zone="+oldZone, "--query-service="+mark); err == nil && in {
+			if _, err := fw("--permanent", "--zone="+oldZone, "--remove-service="+mark); err != nil {
+				return err
+			}
+			changed = true
+		}
 	}
 	if in, err := h.firewalldQuery(ctx, "--permanent", "--zone="+zone, "--query-service="+mark); err != nil {
 		return err
@@ -373,7 +386,7 @@ func joinPorts(ports []int) string {
 func (h *Helper) syncNft(ctx context.Context, rec *record, rs *nftRuleset, want portSet) error {
 	empty := len(want.tcp) == 0 && len(want.udp) == 0
 	fingerprint := nftFingerprint(rs, want)
-	if fingerprint != "" && rec.Nft == fingerprint && rs.inSync() {
+	if fingerprint != "" && rec.Nft == fingerprint && rs.inSync(want) {
 		return nil
 	}
 	var script strings.Builder
@@ -439,17 +452,30 @@ func nftFingerprint(rs *nftRuleset, want portSet) string {
 	return b.String()
 }
 
-// inSync 报告每个 input chain 恰有一条 airnode jump，且对应的表中有 AirNode chain
-// （管理员重新加载规则后它们会消失，需要重新写入）
-func (rs *nftRuleset) inSync() bool {
+// inSync 报告每个 input chain 恰有一条 airnode jump，且对应的表中有 AirNode chain 及其期望数量的放行规则
+// （管理员重新加载或清空 chain 后它们会消失，需要重新写入）
+func (rs *nftRuleset) inSync(want portSet) bool {
+	wantRules := 0
+	if len(want.tcp) > 0 {
+		wantRules++
+	}
+	if len(want.udp) > 0 {
+		wantRules++
+	}
 	for _, c := range rs.inputChains() {
 		jumps := 0
+		chainRules := 0
 		for _, r := range rs.rules {
-			if r.Family == c.Family && r.Table == c.Table && r.Chain == c.Name && r.Comment == mark {
+			if r.Family != c.Family || r.Table != c.Table {
+				continue
+			}
+			if r.Chain == c.Name && r.Comment == mark {
 				jumps++
+			} else if r.Chain == nftChain {
+				chainRules++
 			}
 		}
-		if jumps != 1 || !rs.hasChain(c.Family, c.Table, nftChain) {
+		if jumps != 1 || !rs.hasChain(c.Family, c.Table, nftChain) || chainRules != wantRules {
 			return false
 		}
 	}
@@ -462,6 +488,13 @@ func (rs *nftRuleset) inSync() bool {
 // prerouting，防火墙看到的是转发后的端口，因此只需放行入站端口本身。与防火墙开关无关：没有转发，
 // 订阅中的端口跳跃就不能工作。
 func (h *Helper) hops(ctx context.Context, hops []protocol.HopRule) ([]protocol.HopRule, error) {
+	if len(hops) == 0 {
+		// 没有端口跳跃且 inet airnode 表不存在（或容器无 nf_tables / 无 nft）时无需执行 nft -f，
+		// 避免在无 nf_tables 的环境中持续报错
+		if _, err := h.Run.Run(ctx, nil, "nft", "list", "table", "inet", hopTable); err != nil {
+			return []protocol.HopRule{}, nil
+		}
+	}
 	var script strings.Builder
 	// 先确保表存在再删除：nft -f 中 delete 不存在的表会失败
 	fmt.Fprintf(&script, "table inet %s\ndelete table inet %s\n", hopTable, hopTable)

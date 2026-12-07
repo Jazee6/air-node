@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"syscall"
 
@@ -29,9 +30,11 @@ const (
 	StatusDir  = "/var/lib/airnode-helper"
 	StatusFile = "status.json"
 
-	maxDesiredSize = 64 << 10
-	maxPorts       = 256
-	maxHops        = 16
+	maxDesiredSize  = 64 << 10
+	maxPorts        = 256
+	maxHops         = 16
+	minHopPort      = 1024
+	reservedAPIPort = 10085
 )
 
 // Desired 是 Agent 写给 helper 的期望状态。
@@ -100,8 +103,11 @@ func (d *Desired) Validate() error {
 		return fmt.Errorf("hops: too many rules (%d)", len(d.Hops))
 	}
 	for i, h := range d.Hops {
-		if !validPort(h.Start) || !validPort(h.End) || h.Start >= h.End {
+		if h.Start < minHopPort || !validPort(h.End) || h.Start >= h.End {
 			return fmt.Errorf("hops: invalid range %d-%d", h.Start, h.End)
+		}
+		if h.Start <= reservedAPIPort && reservedAPIPort <= h.End {
+			return fmt.Errorf("hops: range %d-%d covers reserved port %d", h.Start, h.End, reservedAPIPort)
 		}
 		if !slices.Contains(d.UDPPorts, h.Port) {
 			return fmt.Errorf("hops: target port %d is not a udp inbound", h.Port)
@@ -127,30 +133,83 @@ func (d Desired) Encode() []byte {
 	return append(raw, '\n')
 }
 
-// ReadDesired 读取并校验 desired.json，返回内容与其 SHA-256。
-// 文件所在目录归 airnode 所有：不跟随符号链接，只接受普通文件，限制大小。
-func ReadDesired(path string) (*Desired, string, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// readUntrusted 读取 airnode 所有目录中的小文件：使用 os.OpenRoot 限制在父级目录之内，
+// 拒绝父目录组件与目标文件的符号链接，只接受普通文件并限制大小。
+func readUntrusted(path string, limit int64) ([]byte, error) {
+	clean := filepath.Clean(path)
+	dir := filepath.Dir(clean)
+	base := filepath.Dir(dir)
+	dirName := filepath.Base(dir)
+	fileName := filepath.Base(clean)
+
+	baseRoot, err := os.OpenRoot(base)
 	if err != nil {
-		return nil, "", err
+		return nil, err
+	}
+	defer baseRoot.Close()
+
+	subRoot := baseRoot
+	if dir != base {
+		fi, err := baseRoot.Lstat(dirName)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s: parent directory is a symlink", fileName)
+		}
+		if !fi.IsDir() {
+			return nil, fmt.Errorf("%s: parent is not a directory", fileName)
+		}
+		sr, err := baseRoot.OpenRoot(dirName)
+		if err != nil {
+			return nil, err
+		}
+		defer sr.Close()
+		fiAfter, err := baseRoot.Lstat(dirName)
+		if err != nil {
+			return nil, err
+		}
+		srInfo, err := sr.Stat(".")
+		if err != nil {
+			return nil, err
+		}
+		if fiAfter.Mode()&os.ModeSymlink != 0 || !os.SameFile(fiAfter, srInfo) {
+			return nil, fmt.Errorf("%s: parent directory changed during open", fileName)
+		}
+		subRoot = sr
+	}
+
+	f, err := subRoot.OpenFile(fileName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, "", errors.New("desired.json is not a regular file")
+		return nil, fmt.Errorf("%s is not a regular file", fileName)
 	}
-	if info.Size() > maxDesiredSize {
-		return nil, "", errors.New("desired.json is too large")
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%s is too large", fileName)
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxDesiredSize+1))
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("%s is too large", fileName)
+	}
+	return raw, nil
+}
+
+// ReadDesired 读取并校验 desired.json，返回内容与其 SHA-256。
+// 文件所在目录归 airnode 所有：不跟随符号链接，只接受普通文件，限制大小。
+func ReadDesired(path string) (*Desired, string, error) {
+	raw, err := readUntrusted(path, maxDesiredSize)
 	if err != nil {
 		return nil, "", err
-	}
-	if len(raw) > maxDesiredSize {
-		return nil, "", errors.New("desired.json is too large")
 	}
 	d, err := ParseDesired(raw)
 	if err != nil {
@@ -168,7 +227,7 @@ func ParseDesired(raw []byte) (*Desired, error) {
 	if err := dec.Decode(&d); err != nil {
 		return nil, fmt.Errorf("invalid desired.json: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("invalid desired.json: trailing data")
 	}
 	if d.TCPPorts == nil || d.UDPPorts == nil || d.Hops == nil {

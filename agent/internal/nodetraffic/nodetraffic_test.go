@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
@@ -198,5 +200,61 @@ func TestNoConfigNoReport(t *testing.T) {
 	}
 	if tr.OverCap() {
 		t.Fatal("over cap without config")
+	}
+}
+
+func TestMultiPeriodOfflineRolloverAndReconnect(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nt.json")
+	m := &fakeMeter{s: Sample{Interface: "eth0", BootID: "b1", Rx: 0, Tx: 0}}
+	tr := Open(path, m, discard())
+
+	// 周期 1: [start, start+30d)
+	p1 := cfg(ptr(int64(1000)), ptr(start+30*day))
+	tr.Configure(p1, at(start+1))
+	_ = tr.Observe(at(start + 2))
+	m.s.Tx = 500
+	_ = tr.Observe(at(start + 3))
+
+	// 节点离线，跨过周期 1 终点进入周期 2，本地换期后 PeriodEnd 变为 nil
+	m.s.Tx = 900
+	_ = tr.Observe(at(start + 30*day + 10))
+	if r, _ := tr.Report(); r.PeriodStart != start+30*day || r.Tx != 400 {
+		t.Fatalf("period 2 after local roll = %+v", r)
+	}
+	// 周期 2 期间继续产生流量并落盘重启（验证 RolledLocally 持久化）
+	m.s.Rx, m.s.Tx = 200, 1500
+	_ = tr.Observe(at(start + 45*day))
+	tr.Save()
+
+	// 离线跨越周期 2 终点（start+60d），重启并在周期 3 重连
+	tr2 := Open(path, m, discard())
+	// 模拟重启先加载旧的本地 applied.json（p1）：过期配置不得覆盖本地状态或清掉 RolledLocally
+	tr2.Configure(p1, at(start+65*day))
+	// 重连后控制面下发周期 3 配置: [start+60d, start+90d)
+	p3 := &protocol.NodeTraffic{
+		CapBytes: ptr(int64(1000)), Direction: protocol.DirectionOut,
+		PeriodStart: start + 60*day, PeriodEnd: ptr(start + 90*day),
+	}
+	tr2.Configure(p3, at(start+65*day+1))
+	_ = tr2.Observe(at(start + 65*day + 2))
+	r, _ := tr2.Report()
+	if r.PeriodStart != start+60*day || r.Rx != 0 || r.Tx != 0 || r.Offset != 0 || r.OverCap {
+		t.Fatalf("period 3 should zero stale counters, got %+v", r)
+	}
+	// 跨周期累计值 TotalRx/TotalTx 保持单调递增
+	if r.TotalTx != 1500 || r.TotalRx != 200 {
+		t.Fatalf("totals should be preserved: %+v", r)
+	}
+}
+
+func TestNodeTrafficErrorTruncatedUTF8(t *testing.T) {
+	longErr := strings.Repeat("错误消息", 400) // > 1000 字节
+	m := &fakeMeter{err: errors.New(longErr)}
+	tr := Open(filepath.Join(t.TempDir(), "nt.json"), m, discard())
+	tr.Configure(cfg(nil, nil), at(start+1))
+	_ = tr.Observe(at(start + 2))
+	_, msg := tr.Report()
+	if len(msg) > maxErrorLen || !utf8.ValidString(msg) || !strings.HasSuffix(msg, "…") {
+		t.Fatalf("unexpected truncated error: len=%d valid=%v", len(msg), utf8.ValidString(msg))
 	}
 }

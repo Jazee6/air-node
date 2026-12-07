@@ -21,6 +21,7 @@ import { EditNodeDialog, ReinstallDialog } from "@/components/node-dialogs";
 import { NodeStatusBadge } from "@/components/node-status-badge";
 import { NodeTrafficSection } from "@/components/node-traffic";
 import { NodeEventsSection, TuningSection } from "@/components/node-tuning";
+import { QueryError } from "@/components/query-error";
 import { StatCard } from "@/components/stat-card";
 import { UsageTrendCard } from "@/components/usage-trend";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -45,7 +46,7 @@ export const Route = createFileRoute("/admin/_app/nodes/$nodeId")({
 
 function NodeDetailPage() {
   const { nodeId } = Route.useParams();
-  const { data, isPending, error } = useQuery(nodeQuery(nodeId));
+  const { data, isPending, isError, error, refetch } = useQuery(nodeQuery(nodeId));
 
   if (error instanceof ApiError && error.status === 404) {
     return (
@@ -62,6 +63,7 @@ function NodeDetailPage() {
       </Empty>
     );
   }
+  if (isError) return <QueryError onRetry={() => void refetch()} className="flex-1" />;
   if (isPending || !data) {
     return (
       <div className="flex flex-col gap-4">
@@ -202,29 +204,43 @@ function NodeView({ node }: { node: NodeDetail }) {
 
 function NodeOverview({ node }: { node: NodeDetail }) {
   const s = node.live.online ? node.live.status : null;
-  const info: { label: string; value: string; mono?: boolean; tooltip?: boolean }[] = [
-    { label: m.node_ipv4(), value: node.publicIpv4 ?? "—", mono: node.publicIpv4 !== null },
+  const info: { key: string; label: string; value: string; mono?: boolean; tooltip?: boolean }[] = [
+    { key: "ipv4", label: m.node_ipv4(), value: node.publicIpv4 ?? "—", mono: node.publicIpv4 !== null },
     {
+      key: "ipv6",
       label: m.node_ipv6(),
       value: node.publicIpv6 ?? "—",
       mono: node.publicIpv6 !== null,
       tooltip: node.publicIpv6 !== null,
     },
-    { label: m.node_hostname(), value: node.hostname ?? "—" },
-    { label: m.node_os(), value: [node.os, node.arch].filter(Boolean).join(" · ") || "—" },
-    { label: m.node_agent_version(), value: node.agentVersion ?? "—" },
-    { label: m.node_xray_version(), value: xrayVersionSummary(node, s) },
+    { key: "hostname", label: m.node_hostname(), value: node.hostname ?? "—" },
+    { key: "os", label: m.node_os(), value: [node.os, node.arch].filter(Boolean).join(" · ") || "—" },
+    { key: "agent", label: m.node_agent_version(), value: node.agentVersion ?? "—" },
+    { key: "xray", label: m.node_xray_version(), value: xrayVersionSummary(node, s) },
     {
+      key: "onlineIps",
       label: m.node_online_ips(),
       value: s ? String(Object.values(s.onlineIps ?? {}).reduce((a, b) => a + b, 0)) : "—",
     },
-    { label: m.node_traffic_multiplier(), value: `×${node.trafficMultiplier}` },
-    { label: m.node_revision(), value: `${node.live.appliedRevision ?? "—"} / ${node.live.desiredRevision}` },
-    { label: m.node_last_seen(), value: node.lastSeenAt ? formatDateTime(node.lastSeenAt) : m.never() },
-    ...(node.dns ? [{ label: m.node_dns_hostname(), value: node.dns.hostname }] : []),
-    ...(node.dns?.cdnHostname ? [{ label: m.node_cdn_hostname(), value: node.dns.cdnHostname }] : []),
-    ...(node.acmeCertificate ? [{ label: m.node_acme_certificate(), value: acmeSummary(node.acmeCertificate) }] : []),
-    ...(node.certificate ? [{ label: m.node_certificate(), value: node.certificate.fingerprintSha256 }] : []),
+    { key: "multiplier", label: m.node_traffic_multiplier(), value: `×${node.trafficMultiplier}` },
+    {
+      key: "revision",
+      label: m.node_revision(),
+      value: `${node.live.appliedRevision ?? "—"} / ${node.live.desiredRevision}`,
+    },
+    {
+      key: "lastSeen",
+      label: m.node_last_seen(),
+      value: node.lastSeenAt ? formatDateTime(node.lastSeenAt) : m.never(),
+    },
+    ...(node.dns ? [{ key: "dnsHost", label: m.node_dns_hostname(), value: node.dns.hostname }] : []),
+    ...(node.dns?.cdnHostname ? [{ key: "cdnHost", label: m.node_cdn_hostname(), value: node.dns.cdnHostname }] : []),
+    ...(node.acmeCertificate
+      ? [{ key: "acme", label: m.node_acme_certificate(), value: acmeSummary(node.acmeCertificate) }]
+      : []),
+    ...(node.certificate
+      ? [{ key: "selfSigned", label: m.node_certificate(), value: node.certificate.fingerprintSha256 }]
+      : []),
   ];
   return (
     <section className="flex flex-col gap-4">
@@ -243,8 +259,8 @@ function NodeOverview({ node }: { node: NodeDetail }) {
         />
       </div>
       <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
-        {info.map(({ label, value, mono, tooltip }) => (
-          <div key={label} className="flex min-w-0 justify-between gap-4 border-b py-1.5">
+        {info.map(({ key, label, value, mono, tooltip }) => (
+          <div key={key} className="flex min-w-0 justify-between gap-4 border-b py-1.5">
             <dt className="shrink-0 text-muted-foreground">{label}</dt>
             <dd className={`truncate text-right${mono ? " font-mono" : ""}`}>
               {tooltip ? (

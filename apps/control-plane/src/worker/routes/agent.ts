@@ -53,26 +53,29 @@ export const agentRoutes = new Hono<AppEnv>()
       .get();
     if (!consumed) return c.json({ error: "invalid_token" }, 401);
 
-    await db
-      .update(schema.node)
-      .set({
-        agentPublicKey: body.publicKey,
-        enrolledAt: now,
-        hostname: body.hostname,
-        os: body.os,
-        arch: body.arch,
-        // 调优开关以安装时的选择为初始值（--no-tune 为 false），之后只由管理界面修改
-        tuning: body.tuning ? TUNING_ON : TUNING_OFF,
-        activeHops: [],
-        // 重新接入可能是迁移或重装到新 VPS：清空旧的双栈地址与 DNS 同步状态，等待新 Agent 验真写入
-        publicIpv4: null,
-        publicIpv6: null,
-        dnsSyncedZone: null,
-      })
-      .where(eq(schema.node.id, consumed.nodeId));
-    // 重新接入（例如节点重装）：节点上的证书私钥已不存在，删除旧证书；新的 Agent 会上报自签证书，
-    // 控制面随后重新签发
-    await db.delete(schema.certificate).where(eq(schema.certificate.nodeId, consumed.nodeId));
+    // 原子更新节点并清理旧证书与旧签发任务（避免重装后继承 24 小时签发失败退避）
+    await db.batch([
+      db
+        .update(schema.node)
+        .set({
+          agentPublicKey: body.publicKey,
+          enrolledAt: now,
+          hostname: body.hostname,
+          os: body.os,
+          arch: body.arch,
+          // 调优开关以安装时的选择为初始值（--no-tune 为 false），之后只由管理界面修改
+          tuning: body.tuning ? TUNING_ON : TUNING_OFF,
+          activeHops: [],
+          // 重新接入可能是迁移或重装到新 VPS：清空旧的双栈地址、DNS 同步状态与签发任务记录
+          publicIpv4: null,
+          publicIpv6: null,
+          dnsSyncedZone: null,
+          certificateJobId: null,
+          certificateJobAt: null,
+        })
+        .where(eq(schema.node.id, consumed.nodeId)),
+      db.delete(schema.certificate).where(eq(schema.certificate.nodeId, consumed.nodeId)),
+    ]);
     // 断开用旧密钥建立的连接
     await nodeConnection(c.env, consumed.nodeId).disconnect();
     return c.json({ nodeId: consumed.nodeId });
@@ -121,7 +124,8 @@ export const agentRoutes = new Hono<AppEnv>()
     if (!nodeId) return c.json({ error: "unauthorized" }, 401);
     const { family } = c.req.valid("param");
     const caller = parseClientIp(c.req.header("cf-connecting-ip"));
-    if (caller?.family === family) return c.json({ error: "family_in_use" }, 409);
+    if (!caller) return c.json({ error: "client_ip_unavailable" }, 400);
+    if (caller.family === family) return c.json({ error: "family_in_use" }, 409);
     const db = getDb(c.env.DB);
     const node = await db
       .select({ ipv4: schema.node.publicIpv4, ipv6: schema.node.publicIpv6 })
@@ -136,7 +140,7 @@ export const agentRoutes = new Hono<AppEnv>()
         .update(schema.node)
         .set(family === "ipv4" ? { publicIpv4: null } : { publicIpv6: null })
         .where(eq(schema.node.id, nodeId));
-      c.executionCtx.waitUntil(syncNodeDns(c.env, nodeId));
+      c.executionCtx.waitUntil(syncNodeDns(c.env, nodeId).catch((err) => console.error("sync dns failed", err)));
     }
     return c.json({ family, cleared });
   });

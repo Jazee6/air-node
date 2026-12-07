@@ -56,8 +56,8 @@ func (s *Sampler) Sample(now time.Time) Snapshot {
 	busy, all := parseCPU(s.read("stat"))
 	rx, tx := parseNetDev(s.read("net/dev"))
 	if !s.prevAt.IsZero() {
-		if d := all - s.prevAll; all > s.prevAll && d > 0 {
-			snap.CPU = float64(busy-s.prevBusy) / float64(d) * 100
+		if all > s.prevAll && busy >= s.prevBusy {
+			snap.CPU = min(100, float64(busy-s.prevBusy)/float64(all-s.prevAll)*100)
 		}
 		if secs := now.Sub(s.prevAt).Seconds(); secs > 0 {
 			if rx >= s.prevRx {

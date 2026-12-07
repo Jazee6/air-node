@@ -287,3 +287,39 @@ func TestManagerRestartsOnRenewedCertificate(t *testing.T) {
 		t.Fatal("expected error without cert store")
 	}
 }
+
+func TestManagerHotUpdateWriteFailureDoesNotCommitState(t *testing.T) {
+	m := newTestManager(t)
+	api := &fakeAPI{}
+	m.API = api
+	ctx := context.Background()
+	s := stateWithPort(443)
+	s.Users = []protocol.User{{ID: "u1", Credential: "c1"}}
+	if err := m.Apply(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	// 让配置目录不可写，模拟热更新后写盘失败
+	cfgDir := filepath.Dir(m.ConfigPath)
+	if err := os.Chmod(cfgDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cfgDir, 0o755) })
+	next := stateWithPort(443)
+	next.Users = []protocol.User{{ID: "u1", Credential: "c1"}, {ID: "u2", Credential: "c2"}}
+	if err := m.Apply(ctx, next); err == nil {
+		t.Fatal("expected config write failure")
+	}
+	if len(m.users) != 1 || m.users[0].ID != "u1" {
+		t.Fatalf("m.users mutated on write failure: %+v", m.users)
+	}
+	// 恢复目录权限后再次 Apply 应成功写盘并更新状态
+	if err := os.Chmod(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Apply(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.users) != 2 {
+		t.Fatalf("m.users = %+v, want 2", m.users)
+	}
+}

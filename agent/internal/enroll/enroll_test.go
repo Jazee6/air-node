@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -41,5 +43,17 @@ func TestRun(t *testing.T) {
 	loaded, err := identity.Load(dir)
 	if err != nil || loaded.Server != srv.URL {
 		t.Fatalf("load: %v %+v", err, loaded)
+	}
+}
+
+func TestTruncateOS(t *testing.T) {
+	longASCII := strings.Repeat("a", 80)
+	if got := truncateUTF8(longASCII, 64); len(got) != 64 {
+		t.Fatalf("len = %d, want 64", len(got))
+	}
+	longUTF8 := strings.Repeat("中", 30) // 90 bytes
+	got := truncateUTF8(longUTF8, 64)
+	if len(got) > 64 || !utf8.ValidString(got) {
+		t.Fatalf("invalid truncated utf8: len=%d valid=%v", len(got), utf8.ValidString(got))
 	}
 }

@@ -8,7 +8,14 @@ import { api, unwrap } from "./api.ts";
 export const nodesQuery = queryOptions({
   queryKey: ["admin", "nodes"],
   queryFn: () => unwrap(api.admin.nodes.$get()),
-  refetchInterval: 15_000,
+  refetchInterval: 60_000,
+});
+
+/** 仅用于节点名称选择器的查询：复用缓存，不开启后台轮询，避免无谓消耗 DO 请求 */
+export const nodesOptionsQuery = queryOptions({
+  ...nodesQuery,
+  refetchInterval: false,
+  staleTime: 60_000,
 });
 
 export const nodeTrafficDailyQuery = (id: string) =>
@@ -22,7 +29,7 @@ export const nodeQuery = (id: string) =>
   queryOptions({
     queryKey: ["admin", "nodes", id],
     queryFn: () => unwrap(api.admin.nodes[":id"].$get({ param: { id } })),
-    refetchInterval: 10_000,
+    refetchInterval: 30_000,
   });
 
 export const routingPolicyQuery = queryOptions({

@@ -6,13 +6,14 @@ import { useState } from "react";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
 import { NodeGroupDialog } from "@/components/node-group-dialog";
+import { QueryError } from "@/components/query-error";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { useDialog } from "@/hooks/use-dialog";
 import { api, unwrap } from "@/lib/api";
-import { nodesQuery } from "@/lib/nodes";
+import { nodesOptionsQuery } from "@/lib/nodes";
 import { type NodeGroupItem, nodeGroupsQuery } from "@/lib/users";
 import { m } from "@/paraglide/messages.js";
 import { pageTitle } from "@/lib/title";
@@ -25,8 +26,8 @@ export const Route = createFileRoute("/admin/_app/node-groups")({
 
 function NodeGroupsPage() {
   const queryClient = useQueryClient();
-  const { data, isPending } = useQuery(nodeGroupsQuery);
-  const nodes = useQuery(nodesQuery);
+  const { data, isPending, isError, refetch } = useQuery(nodeGroupsQuery);
+  const nodes = useQuery(nodesOptionsQuery);
   const [creating, setCreating] = useState(false);
   const editing = useDialog<NodeGroupItem>();
   const nodeNames = new Map((nodes.data ?? []).map((n) => [n.id, n.name]));
@@ -91,7 +92,9 @@ function NodeGroupsPage() {
           </Button>
         </div>
       )}
-      {isPending || !data ? (
+      {isError ? (
+        <QueryError onRetry={() => void refetch()} className="border" />
+      ) : isPending || !data ? (
         <Skeleton className="h-40 w-full" />
       ) : data.length === 0 ? (
         <Empty className="border">

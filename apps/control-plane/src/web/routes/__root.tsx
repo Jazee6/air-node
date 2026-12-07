@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { HeadContent, Link, Outlet, createRootRouteWithContext } from "@tanstack/react-router";
 import { FileQuestionIcon } from "lucide-react";
+import { QueryError } from "@/components/query-error";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { adminPath } from "@/lib/admin-path";
@@ -11,7 +12,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({ meta: [{ title: pageTitle() }] }),
   component: Root,
   notFoundComponent: NotFound,
+  errorComponent: RootError,
 });
+
+function RootError({ reset }: { reset: () => void }) {
+  return <QueryError onRetry={() => reset()} className="min-h-svh" />;
+}
 
 function Root() {
   return (

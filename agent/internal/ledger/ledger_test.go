@@ -151,3 +151,73 @@ func TestConfirmAndPrune(t *testing.T) {
 		t.Fatalf("stale counter not pruned: %v", got)
 	}
 }
+
+func TestOpenDoesNotRenameOnPermissionError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file mode permissions")
+	}
+	l, path := openTemp(t)
+	_ = l.Close()
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+	if _, err := Open(path); err == nil {
+		t.Fatal("expected permission error")
+	}
+	matches, _ := filepath.Glob(path + ".corrupt-*")
+	if len(matches) != 0 {
+		t.Fatalf("permission error must not rename db to corrupt: %v", matches)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("original db missing: %v", err)
+	}
+}
+
+func TestPruneStaleRemovedUsers(t *testing.T) {
+	l, _ := openTemp(t)
+	old := time.Unix(1000, 0)
+	recent := old.Add(40 * 24 * time.Hour)
+	cutoff := recent.Add(-35 * 24 * time.Hour)
+
+	periods := map[string]int64{
+		"active-old":      100,
+		"removed-old":     100,
+		"removed-unacked": 100,
+		"removed-recent":  100,
+	}
+	_, _ = l.Add(periods, []Delta{
+		{"active-old", 1, 10},
+		{"removed-old", 2, 20},
+		{"removed-unacked", 3, 30},
+	}, old)
+	_, _ = l.Add(periods, []Delta{{"removed-recent", 4, 40}}, recent)
+
+	_ = l.Confirm(l.Epoch(), []Confirmed{
+		{Key{"active-old", 100}, 1, 10},
+		{Key{"removed-old", 100}, 2, 20},
+		{Key{"removed-recent", 100}, 4, 40},
+	})
+
+	if err := l.PruneStale(map[string]bool{"active-old": true}, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	got := entries(t, l)
+	if _, ok := got[Key{"removed-old", 100}]; ok {
+		t.Fatalf("stale removed user not pruned: %v", got)
+	}
+	for _, keep := range []string{"active-old", "removed-unacked", "removed-recent"} {
+		if _, ok := got[Key{keep, 100}]; !ok {
+			t.Fatalf("%s should be kept: %v", keep, got)
+		}
+	}
+	// removed-old 的周期缓存也应被清理，再次收到其残留流量时视为未知用户
+	unknown, err := l.Add(map[string]int64{"active-old": 100}, []Delta{{"removed-old", 1, 1}}, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unknown) != 1 || unknown[0] != "removed-old" {
+		t.Fatalf("expected removed-old period to be pruned, unknown=%v", unknown)
+	}
+}

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 
+	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
@@ -98,7 +100,6 @@ func (h *Helper) ensureSwap(ctx context.Context, rec *record) (string, error) {
 		}
 	}
 	if err := h.createSwap(ctx, size); err != nil {
-		_ = os.Remove(path)
 		return "", err
 	}
 	rec.Swapfile = true
@@ -109,28 +110,73 @@ func (h *Helper) createSwap(ctx context.Context, size int64) error {
 	path := h.path(swapfile)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
+		// 文件已存在或其他打开错误：不要误删可能原本就存在的文件
 		return err
 	}
 	f.Close()
-	if _, err := h.Run.Run(ctx, nil, "fallocate", "-l", strconv.FormatInt(size, 10), swapfile); err != nil {
-		// 部分文件系统不支持 fallocate 创建的 swapfile：改用写零
+
+	swappedOn := false
+	cleanup := func() {
+		if swappedOn {
+			_, _ = h.Run.Run(ctx, nil, "swapoff", swapfile)
+		}
+		_ = os.Remove(path)
+	}
+
+	writeZeroAndEnable := func() error {
 		if _, err := h.Run.Run(ctx, nil, "dd", "if=/dev/zero", "of="+swapfile, "bs=1M",
 			"count="+strconv.FormatInt(size>>20, 10), "status=none"); err != nil {
 			return err
 		}
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
+		if err := os.Chmod(path, 0o600); err != nil {
+			return err
+		}
+		if _, err := h.Run.Run(ctx, nil, "mkswap", swapfile); err != nil {
+			return err
+		}
+		_, err := h.Run.Run(ctx, nil, "swapon", swapfile)
 		return err
 	}
-	if _, err := h.Run.Run(ctx, nil, "mkswap", swapfile); err != nil {
-		return err
+
+	if _, err := h.Run.Run(ctx, nil, "fallocate", "-l", strconv.FormatInt(size, 10), swapfile); err == nil {
+		if err := os.Chmod(path, 0o600); err != nil {
+			cleanup()
+			return err
+		}
+		if _, err := h.Run.Run(ctx, nil, "mkswap", swapfile); err != nil {
+			cleanup()
+			return err
+		}
+		if _, err := h.Run.Run(ctx, nil, "swapon", swapfile); err != nil {
+			// Btrfs/XFS 等文件系统上 fallocate 可能成功但 swapon 拒绝带空洞的文件：
+			// 删除后改用 dd 写零并重试 mkswap + swapon
+			_ = os.Remove(path)
+			f2, createErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if createErr != nil {
+				return fmt.Errorf("swapon after fallocate failed (%v); recreate swapfile: %w", err, createErr)
+			}
+			f2.Close()
+			if ddErr := writeZeroAndEnable(); ddErr != nil {
+				cleanup()
+				return ddErr
+			}
+		}
+	} else {
+		// 部分文件系统不支持 fallocate：改用写零
+		if err := writeZeroAndEnable(); err != nil {
+			cleanup()
+			return err
+		}
 	}
-	if _, err := h.Run.Run(ctx, nil, "swapon", swapfile); err != nil {
-		return err
-	}
-	return h.editFstab(func(lines []string) []string {
+	swappedOn = true
+
+	if err := h.editFstab(func(lines []string) []string {
 		return append(lines, swapfile+" none swap sw 0 0 # airnode")
-	})
+	}); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 func (h *Helper) revertResources(ctx context.Context, rec *record) protocol.HelperItem {
@@ -183,11 +229,10 @@ func (h *Helper) editFstab(fn func([]string) []string) error {
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	tmp := path + ".airnode-tmp"
-	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")+"\n"), mode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return identity.WriteFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), mode)
 }
 
 func (h *Helper) memTotal() (int64, error) {

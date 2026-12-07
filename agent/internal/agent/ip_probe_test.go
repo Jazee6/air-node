@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -176,4 +178,125 @@ func TestProcHasDefaultRoute(t *testing.T) {
 	if known, has := procHasDefaultRoute(dir, familyIPv6); !known || has {
 		t.Fatalf("expected no ipv6 default route, got known=%v has=%v", known, has)
 	}
+}
+
+func TestIPProbeStartupSLAACDebounceAndQuickRetry(t *testing.T) {
+	var pub ed25519.PublicKey
+	var mu sync.Mutex
+	var calls []string
+	var v6Ready bool
+
+	okResp := func() *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}
+	}
+
+	a := newTestProbeAgent(t, "https://panel.example.com", &pub)
+	a.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		return okResp(), nil
+	})}
+	a.HasDefaultRoute = func(family string) (bool, bool) {
+		if family == familyIPv6 {
+			mu.Lock()
+			ready := v6Ready
+			mu.Unlock()
+			return true, ready
+		}
+		return true, true
+	}
+	a.IPProbeClient = func(network string) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			ready := v6Ready
+			mu.Unlock()
+			if network == "tcp6" && !ready {
+				return nil, errors.New("slaac pending")
+			}
+			mu.Lock()
+			calls = append(calls, r.Method+" "+r.URL.Path+" "+network)
+			mu.Unlock()
+			return okResp(), nil
+		})}
+	}
+
+	// 启动首次探测：IPv6 尚未通过 SLAAC 获得默认路由，不应立即发 DELETE，且返回 needsRetry=true
+	if retry := a.probeIPsOnce(context.Background()); !retry {
+		t.Fatal("expected needsRetry=true on startup ipv6 absence")
+	}
+	mu.Lock()
+	got := append([]string(nil), calls...)
+	calls = nil
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "POST /agent/v1/ip tcp4" {
+		t.Fatalf("startup probe should not prematurely DELETE ipv6, got %v", got)
+	}
+
+	// SLAAC 完成前如果依然缺失，第 2 次探测确认后才发送 DELETE
+	if retry := a.probeIPsOnce(context.Background()); retry {
+		t.Fatal("expected needsRetry=false after ipv6 cleared")
+	}
+	mu.Lock()
+	got = append([]string(nil), calls...)
+	calls = nil
+	mu.Unlock()
+	if len(got) != 2 || got[1] != "DELETE /agent/v1/ip/ipv6" {
+		t.Fatalf("2nd consecutive absent startup probe should DELETE ipv6, got %v", got)
+	}
+
+	// 验证 ipProbeLoop 在启动失败后会按 IPProbeRetryDelay 快速重试，在 SLAAC 就绪后不发 DELETE 直接上报 IPv6
+	a2 := newTestProbeAgent(t, "https://panel.example.com", &pub)
+	a2.IPProbeInterval = time.Hour
+	a2.IPProbeRetryDelay = 15 * time.Millisecond
+	var attempts int
+	a2.HTTPClient = a.HTTPClient
+	a2.HasDefaultRoute = func(family string) (bool, bool) {
+		if family == familyIPv6 {
+			mu.Lock()
+			ready := attempts >= 2
+			mu.Unlock()
+			return true, ready
+		}
+		return true, true
+	}
+	a2.IPProbeClient = func(network string) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if network == "tcp6" {
+				attempts++
+				if attempts < 2 {
+					return nil, errors.New("slaac pending")
+				}
+			}
+			calls = append(calls, r.Method+" "+r.URL.Path+" "+network)
+			return okResp(), nil
+		})}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a2.ipProbeLoop(ctx)
+	}()
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range calls {
+			if c == "POST /agent/v1/ip tcp6" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	<-done
+	mu.Lock()
+	for _, c := range calls {
+		if strings.HasPrefix(c, "DELETE ") {
+			t.Fatalf("unexpected DELETE during startup SLAAC recovery: %v", calls)
+		}
+	}
+	mu.Unlock()
 }

@@ -17,7 +17,7 @@ export function signingPayload(nodeId: string, timestamp: number, path: string):
   return `${nodeId}|${timestamp}|${path}`;
 }
 
-/** Xray 的最低版本（verification.md §1） */
+/** Xray 的最低版本 */
 export const MIN_XRAY_VERSION = "v26.4.15";
 
 /** 所有消息共用的 JSON 信封：带 `type` 与 `id`。 */

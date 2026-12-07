@@ -25,7 +25,7 @@ export function vlessRealityLink(input: {
     type: "tcp",
   });
   if (!input.flow) params.delete("flow");
-  return `vless://${input.credential}@${hostPart(input.host)}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
+  return `vless://${encodeURIComponent(input.credential)}@${hostPart(input.host)}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
 }
 
 /**
@@ -53,7 +53,7 @@ export function vlessTlsLink(input: {
   });
   if (input.transport.type === "xhttp") params.set("mode", input.transport.mode ?? "auto");
   if (input.pinSha256) params.set("pcs", input.pinSha256);
-  return `vless://${input.credential}@${hostPart(input.host)}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
+  return `vless://${encodeURIComponent(input.credential)}@${hostPart(input.host)}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
 }
 
 /**

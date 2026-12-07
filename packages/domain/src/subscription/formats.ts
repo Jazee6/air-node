@@ -50,7 +50,7 @@ export function isBrowserRequest(
 export type Capability = "vless-reality" | "vless-ws" | "vless-xhttp" | "hysteria2" | "pin-vless" | "pin-hysteria2";
 
 /**
- * 客户端能力矩阵（docs/verification.md §3）：
+ * 客户端能力矩阵：
  * - mihomo：fingerprint（叶子证书 SHA-256 hex）
  * - sing-box：官方上游不支持 XHTTP；证书固定用内联 PEM（tls.certificate，全版本可用）
  * - 分享链接：hysteria2:// 的 pinSHA256 可用；vless:// 的 pcs 支持有限，剔除自签证书的 VLESS 入站

@@ -3,10 +3,12 @@ package helper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
@@ -100,6 +102,12 @@ func TestParseDesiredRejectsInvalidInput(t *testing.T) {
 		"hop range": func(d map[string]any) {
 			d["hops"] = []map[string]int{{"start": 30000, "end": 20000, "port": 443}}
 		},
+		"hop privileged port": func(d map[string]any) {
+			d["hops"] = []map[string]int{{"start": 80, "end": 2000, "port": 443}}
+		},
+		"hop covers api port": func(d map[string]any) {
+			d["hops"] = []map[string]int{{"start": 10000, "end": 10100, "port": 443}}
+		},
 		"hop hijacks udp port": func(d map[string]any) {
 			d["udpPorts"] = []int{443, 25000}
 		},
@@ -122,8 +130,10 @@ func TestParseDesiredRejectsInvalidInput(t *testing.T) {
 			}
 		})
 	}
-	if _, err := ParseDesired(append(good, []byte(`{"version":1}`)...)); err == nil {
-		t.Fatal("accepted trailing data")
+	for _, suffix := range []string{`{"version":1}`, `}`, `]`} {
+		if _, err := ParseDesired(append(append([]byte(nil), good...), []byte(suffix)...)); err == nil {
+			t.Fatalf("accepted trailing data %q", suffix)
+		}
 	}
 }
 
@@ -138,6 +148,28 @@ func TestReadDesiredRefusesSymlinksAndLargeFiles(t *testing.T) {
 	if _, _, err := ReadDesired(link); err == nil {
 		t.Fatal("followed a symlink")
 	}
+	// 父目录本身是符号链接（指向外部目录或同级目录）：必须拒绝
+	secretDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(secretDir, "desired.json"), validDesired().Encode(), 0o600)
+	stateDir := t.TempDir()
+	parentLink := filepath.Join(stateDir, "helper")
+	if err := os.Symlink(secretDir, parentLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadDesired(filepath.Join(parentLink, "desired.json")); err == nil {
+		t.Fatal("followed an external parent directory symlink")
+	}
+	_ = os.Remove(parentLink)
+	realSub := filepath.Join(stateDir, "real")
+	_ = os.Mkdir(realSub, 0o755)
+	_ = os.WriteFile(filepath.Join(realSub, "desired.json"), validDesired().Encode(), 0o600)
+	if err := os.Symlink("real", parentLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadDesired(filepath.Join(parentLink, "desired.json")); err == nil {
+		t.Fatal("followed a relative parent directory symlink")
+	}
+
 	big := filepath.Join(dir, "big.json")
 	_ = os.WriteFile(big, make([]byte, maxDesiredSize+1), 0o600)
 	if _, _, err := ReadDesired(big); err == nil {
@@ -407,9 +439,30 @@ func TestFirewalld(t *testing.T) {
 	if rec.FirewalldZone != "public" {
 		t.Fatal(rec.FirewalldZone)
 	}
-	// 关闭：从 zone 移除并删除 service
+	// 默认 zone 从 public 变为 dmz：从旧 zone 移除并加入新 zone
 	run.responses["firewall-cmd --permanent --get-services"] = fakeResponse{out: "ssh airnode\n"}
+	run.responses["firewall-cmd --permanent --service=airnode --get-ports"] = fakeResponse{out: "443/tcp 8443/tcp 443/udp\n"}
+	run.responses["firewall-cmd --get-default-zone"] = fakeResponse{out: "dmz\n"}
 	run.responses["firewall-cmd --permanent --zone=public --query-service=airnode"] = fakeResponse{out: "yes\n"}
+	run.responses["firewall-cmd --permanent --zone=dmz --query-service=airnode"] = notFound
+	run.calls = nil
+	if _, it := h.firewall(context.Background(), &rec, validDesired()); it.State != protocol.ItemOn {
+		t.Fatalf("%+v %v", it, run.calls)
+	}
+	for _, c := range []string{
+		"firewall-cmd --permanent --zone=public --remove-service=airnode",
+		"firewall-cmd --permanent --zone=dmz --add-service=airnode",
+		"firewall-cmd --reload",
+	} {
+		if !run.called(c) {
+			t.Fatalf("missing %q in %v", c, run.calls)
+		}
+	}
+	if rec.FirewalldZone != "dmz" {
+		t.Fatalf("zone = %q, want dmz", rec.FirewalldZone)
+	}
+	// 关闭：从 zone 移除并删除 service
+	run.responses["firewall-cmd --permanent --zone=dmz --query-service=airnode"] = fakeResponse{out: "yes\n"}
 	run.calls = nil
 	d := validDesired()
 	d.Tuning.Firewall = false
@@ -417,7 +470,7 @@ func TestFirewalld(t *testing.T) {
 		t.Fatalf("%+v", it)
 	}
 	for _, c := range []string{
-		"firewall-cmd --permanent --zone=public --remove-service=airnode",
+		"firewall-cmd --permanent --zone=dmz --remove-service=airnode",
 		"firewall-cmd --permanent --delete-service=airnode",
 		"firewall-cmd --reload",
 	} {
@@ -515,7 +568,9 @@ func TestNftablesSkipsWhenInSync(t *testing.T) {
 	synced := `{"nftables":[
  {"chain":{"family":"inet","table":"filter","name":"input","handle":1,"type":"filter","hook":"input","prio":0,"policy":"drop"}},
  {"chain":{"family":"inet","table":"filter","name":"airnode","handle":5}},
- {"rule":{"family":"inet","table":"filter","chain":"input","handle":9,"comment":"airnode","expr":[]}}
+ {"rule":{"family":"inet","table":"filter","chain":"input","handle":9,"comment":"airnode","expr":[]}},
+ {"rule":{"family":"inet","table":"filter","chain":"airnode","handle":11,"expr":[]}},
+ {"rule":{"family":"inet","table":"filter","chain":"airnode","handle":12,"expr":[]}}
 ]}`
 	run := &fakeRunner{responses: map[string]fakeResponse{
 		"ufw status":           {err: os.ErrNotExist},
@@ -531,15 +586,24 @@ func TestNftablesSkipsWhenInSync(t *testing.T) {
 	if _, it := h.firewall(context.Background(), &rec, validDesired()); it.State != protocol.ItemOn || len(run.stdins) != 1 {
 		t.Fatalf("%+v %v", it, run.stdins)
 	}
-	// 管理员重新加载规则后 jump 消失：重新写入
+	// chain airnode 被清空但 jump 仍在：检测到不同步并重新写入
 	run.responses["nft -j list ruleset"] = fakeResponse{out: `{"nftables":[
- {"chain":{"family":"inet","table":"filter","name":"input","handle":1,"type":"filter","hook":"input","prio":0,"policy":"drop"}}
+ {"chain":{"family":"inet","table":"filter","name":"input","handle":1,"type":"filter","hook":"input","prio":0,"policy":"drop"}},
+ {"chain":{"family":"inet","table":"filter","name":"airnode","handle":5}},
+ {"rule":{"family":"inet","table":"filter","chain":"input","handle":9,"comment":"airnode","expr":[]}}
 ]}`}
 	if _, it := h.firewall(context.Background(), &rec, validDesired()); it.State != protocol.ItemOn || len(run.stdins) != 2 {
 		t.Fatalf("%+v %v", it, run.stdins)
 	}
-	if !strings.Contains(run.stdins[1], "add chain inet filter airnode") {
-		t.Fatal(run.stdins[1])
+	// 管理员重新加载规则后 jump 消失：重新写入
+	run.responses["nft -j list ruleset"] = fakeResponse{out: `{"nftables":[
+ {"chain":{"family":"inet","table":"filter","name":"input","handle":1,"type":"filter","hook":"input","prio":0,"policy":"drop"}}
+]}`}
+	if _, it := h.firewall(context.Background(), &rec, validDesired()); it.State != protocol.ItemOn || len(run.stdins) != 3 {
+		t.Fatalf("%+v %v", it, run.stdins)
+	}
+	if !strings.Contains(run.stdins[2], "add chain inet filter airnode") {
+		t.Fatal(run.stdins[2])
 	}
 }
 
@@ -573,6 +637,17 @@ func TestHops(t *testing.T) {
 		"\t\ttype nat hook prerouting priority dstnat; policy accept;\n\t\tudp dport 20000-30000 redirect to :443\n\t}\n}\n"
 	if run.stdins[0] != want {
 		t.Fatalf("%q", run.stdins[0])
+	}
+	// 没有端口跳跃且表不存在（或容器无 nf_tables）：跳过 nft -f - 不报错
+	run = &fakeRunner{responses: map[string]fakeResponse{
+		"nft list table inet airnode": {err: &ExitError{Code: 1, Output: "No such file or directory"}},
+		"nft -f -":                    {err: &ExitError{Code: 1, Output: "Operation not permitted"}},
+	}}
+	if got, err := (&Helper{Run: run}).hops(context.Background(), nil); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty hops without table: got=%v err=%v", got, err)
+	}
+	if run.called("nft -f -") {
+		t.Fatalf("unexpected nft -f - when table absent: %v", run.calls)
 	}
 	// 没有端口跳跃：只删除表；没有 nft 时视为无需清理
 	run = &fakeRunner{responses: map[string]fakeResponse{"nft -f -": {err: os.ErrNotExist}}}
@@ -647,5 +722,123 @@ func TestApplyWithoutDesiredDoesNothing(t *testing.T) {
 	}
 	if len(run.calls) != 0 {
 		t.Fatal(run.calls)
+	}
+}
+
+// sequenceRunner 对同一命令按调用次数返回不同结果，便于测试 swapon 首次失败后回退 dd 重试。
+type sequenceRunner struct {
+	fakeRunner
+	seq map[string][]fakeResponse
+}
+
+func (r *sequenceRunner) Run(ctx context.Context, stdin []byte, name string, args ...string) (string, error) {
+	cmd := strings.Join(append([]string{name}, args...), " ")
+	if list := r.seq[cmd]; len(list) > 0 {
+		r.calls = append(r.calls, cmd)
+		resp := list[0]
+		r.seq[cmd] = list[1:]
+		return resp.out, resp.err
+	}
+	return r.fakeRunner.Run(ctx, stdin, name, args...)
+}
+
+func TestResourcesSwapFallocateFallbackAndCleanup(t *testing.T) {
+	// 1. fallocate 成功但首次 swapon 失败（Btrfs/XFS）：回退到 dd 并重试 mkswap + swapon
+	root := newRoot(t, 1<<20, "")
+	run := &sequenceRunner{
+		fakeRunner: fakeRunner{responses: map[string]fakeResponse{
+			"systemd-detect-virt --container": {out: "none\n", err: &ExitError{Code: 1}},
+		}},
+		seq: map[string][]fakeResponse{
+			"swapon " + swapfile: {{err: errors.New("Invalid argument")}, {}},
+		},
+	}
+	h := &Helper{Root: root, Run: run}
+	_ = h.ensureStatusDir()
+	rec := record{}
+	it := h.resources(context.Background(), &rec, true)
+	if it.State != protocol.ItemOn || !rec.Swapfile {
+		t.Fatalf("fallback failed: %+v calls=%v", it, run.calls)
+	}
+	if !run.called("dd if=/dev/zero of=" + swapfile + " bs=1M count=1024 status=none") {
+		t.Fatalf("did not fall back to dd: %v", run.calls)
+	}
+
+	// 2. editFstab 在 swapon 成功后失败：必须先 swapoff 再删除 swapfile
+	root2 := newRoot(t, 1<<20, "")
+	// 把 /etc/fstab 替换成目录使 editFstab 失败
+	_ = os.Remove(filepath.Join(root2, fstab))
+	_ = os.Mkdir(filepath.Join(root2, fstab), 0o755)
+	run2 := &fakeRunner{responses: map[string]fakeResponse{
+		"systemd-detect-virt --container": {out: "none\n", err: &ExitError{Code: 1}},
+	}}
+	h2 := &Helper{Root: root2, Run: run2}
+	_ = h2.ensureStatusDir()
+	rec2 := record{}
+	if it := h2.resources(context.Background(), &rec2, true); it.State != protocol.ItemFailed {
+		t.Fatalf("expected failure when fstab fails: %+v", it)
+	}
+	if !run2.called("swapoff " + swapfile) {
+		t.Fatalf("swapoff not called before removing swapfile: %v", run2.calls)
+	}
+	if _, err := os.Stat(filepath.Join(root2, swapfile)); !os.IsNotExist(err) {
+		t.Fatalf("swapfile not removed on cleanup: %v", err)
+	}
+
+	// 3. swapfile 已存在（O_EXCL 失败）：不得误删已有文件
+	root3 := newRoot(t, 1<<20, "")
+	run3 := &fakeRunner{responses: map[string]fakeResponse{
+		"systemd-detect-virt --container": {out: "none\n", err: &ExitError{Code: 1}},
+	}}
+	h3 := &Helper{Root: root3, Run: run3}
+	_ = h3.ensureStatusDir()
+	existing := filepath.Join(root3, swapfile)
+	_ = os.WriteFile(existing, []byte("preexisting"), 0o600)
+	rec3 := record{}
+	if it := h3.resources(context.Background(), &rec3, true); it.State != protocol.ItemFailed {
+		t.Fatalf("expected failure for preexisting swapfile: %+v", it)
+	}
+	if got := readFile(t, existing); got != "preexisting" {
+		t.Fatalf("preexisting swapfile was modified/removed: %q", got)
+	}
+}
+
+func TestCorruptRecordIsNotWiped(t *testing.T) {
+	root := newRoot(t, 4<<20, "")
+	desired := "/var/lib/airnode/helper/desired.json"
+	_ = os.MkdirAll(filepath.Join(root, filepath.Dir(desired)), 0o755)
+	_ = os.WriteFile(filepath.Join(root, desired), validDesired().Encode(), 0o644)
+	h := &Helper{Root: root, DesiredPath: desired, Run: &fakeRunner{}}
+	_ = h.ensureStatusDir()
+	recPath := filepath.Join(h.statusDir(), recordFile)
+	corruptContent := `{"sysctlBackup":`
+	_ = os.WriteFile(recPath, []byte(corruptContent), 0o600)
+
+	if err := h.Apply(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, recPath); got != corruptContent {
+		t.Fatalf("corrupt record.json was overwritten: %q", got)
+	}
+	st, err := ReadStatus(filepath.Join(h.statusDir(), StatusFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Items.Network.State != protocol.ItemFailed || !strings.Contains(st.Items.Network.Message, "corrupt record.json") {
+		t.Fatalf("expected corrupt record failure in status, got %+v", st)
+	}
+	if err := h.RevertAll(context.Background()); err == nil {
+		t.Fatal("expected RevertAll to fail on corrupt record.json")
+	}
+}
+
+func TestTailUTF8Safe(t *testing.T) {
+	s := "测试错误信息：多字节字符截断验证"
+	got := tail(s, 7)
+	if !utf8.ValidString(got) {
+		t.Fatalf("invalid UTF-8: %q", got)
+	}
+	if !strings.HasPrefix(got, "…") {
+		t.Fatalf("expected ellipsis prefix: %q", got)
 	}
 }

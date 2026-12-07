@@ -112,8 +112,9 @@ export const setupRoutes = new Hono<AppEnv>()
           db.insert(schema.events).values({ id: ulid(), type: "admin.initialized", payload: {} }),
           writeSettingStatement(c.env.DB, "origin", origin),
         ]);
-      } catch {
-        return c.json({ error: "not_found" }, 404);
+      } catch (err) {
+        if (String(err).includes("UNIQUE")) return c.json({ error: "not_found" }, 404);
+        throw err;
       }
       setSessionCookie(c, session.token, session.expiresAt);
       return c.json({ ok: true as const });
