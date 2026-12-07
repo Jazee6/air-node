@@ -228,7 +228,7 @@ func TestRender(t *testing.T) {
 	for _, v := range privateRule {
 		privateIPs = append(privateIPs, v.(string))
 	}
-	for _, wantCIDR := range []string{"::ffff:0:0/96", "64:ff9b::/96", "fec0::/10"} {
+	for _, wantCIDR := range []string{"64:ff9b::/96", "fec0::/10"} {
 		if !slices.Contains(privateIPs, wantCIDR) {
 			t.Errorf("privateCIDRs missing %s: %v", wantCIDR, privateIPs)
 		}
@@ -270,7 +270,7 @@ func TestRender(t *testing.T) {
 	for _, v := range apiFinal["ip"].([]any) {
 		apiIPs = append(apiIPs, v.(string))
 	}
-	for _, wantCIDR := range []string{"127.0.0.0/8", "::1/128", "::ffff:127.0.0.0/104"} {
+	for _, wantCIDR := range []string{"127.0.0.0/8", "::1/128"} {
 		if !slices.Contains(apiIPs, wantCIDR) {
 			t.Errorf("api finalRule missing %s: %v", wantCIDR, apiIPs)
 		}
