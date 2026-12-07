@@ -458,7 +458,7 @@ export function OutboundDialog({
   const isEdit = Boolean(outbound);
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={isEdit ? m.outbound_edit() : m.outbound_add()}>
-      {open && <OutboundForm key={outbound?.id ?? "new"} outbound={outbound} onSaved={() => onOpenChange(false)} />}
+      <OutboundForm key={outbound?.id ?? "new"} outbound={outbound} onSaved={() => onOpenChange(false)} />
     </ResponsiveDialog>
   );
 }
@@ -520,172 +520,96 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
 
   return (
     <form
-      className="flex max-h-[75vh] flex-col gap-4 overflow-y-auto pr-1"
+      className="flex min-h-0 flex-1 flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
       }}
     >
-      <FieldGroup>
-        <form.Field name="name">
-          {(field) => {
-            const invalid = !field.state.meta.isValid;
-            return (
-              <Field data-invalid={invalid}>
-                <FieldLabel htmlFor="outbound-name">{m.name()}</FieldLabel>
-                <Input
-                  id="outbound-name"
+      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 py-0.5 sm:max-h-[60vh]">
+        <FieldGroup>
+          <form.Field name="name">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="outbound-name">{m.name()}</FieldLabel>
+                  <Input
+                    id="outbound-name"
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    aria-invalid={invalid}
+                  />
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
+
+          <form.Field name="type">
+            {(field) => (
+              <Field>
+                <FieldLabel>{m.outbound_type()}</FieldLabel>
+                <Select
+                  disabled={isEdit}
                   value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  aria-invalid={invalid}
-                />
-                {invalid && <FieldError errors={field.state.meta.errors} />}
+                  onValueChange={(val) => {
+                    const next = val as OutboundType;
+                    field.handleChange(next);
+                    if (next === "socks") form.setFieldValue("port", "1080");
+                    else if (next === "http") form.setFieldValue("port", "8080");
+                    else if (next === "external_vless" || next === "external_hysteria2")
+                      form.setFieldValue("port", "443");
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue>{outboundTypeLabel(field.state.value)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {OUTBOUND_TYPES.map((t) => (
+                      <SelectItem key={t} value={t}>
+                        {outboundTypeLabel(t)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </Field>
-            );
-          }}
-        </form.Field>
+            )}
+          </form.Field>
 
-        <form.Field name="type">
-          {(field) => (
-            <Field>
-              <FieldLabel>{m.outbound_type()}</FieldLabel>
-              <Select
-                disabled={isEdit}
-                value={field.state.value}
-                onValueChange={(val) => {
-                  const next = val as OutboundType;
-                  field.handleChange(next);
-                  if (next === "socks") form.setFieldValue("port", "1080");
-                  else if (next === "http") form.setFieldValue("port", "8080");
-                  else if (next === "external_vless" || next === "external_hysteria2")
-                    form.setFieldValue("port", "443");
-                }}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue>{outboundTypeLabel(field.state.value)}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {OUTBOUND_TYPES.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      {outboundTypeLabel(t)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
-        </form.Field>
-
-        <form.Subscribe selector={(s) => s.values.type}>
-          {(type) => {
-            if (type === "wireguard") {
-              return (
-                <>
-                  <Field data-invalid={Boolean(wgParseError)}>
-                    <FieldLabel htmlFor="wg-paste">{m.outbound_wg_import_label()}</FieldLabel>
-                    <Textarea
-                      id="wg-paste"
-                      rows={4}
-                      className="font-mono text-xs"
-                      placeholder={m.outbound_wg_import_placeholder()}
-                      value={wgPaste}
-                      onChange={(e) => setWgPaste(e.target.value)}
-                    />
-                    <div className="flex justify-end">
-                      <Button type="button" variant="outline" size="sm" onClick={handleImportWg}>
-                        {m.outbound_wg_import_action()}
-                      </Button>
-                    </div>
-                    {wgParseError && <FieldError errors={[{ message: wgParseError }]} />}
-                  </Field>
-                  <form.Field name="secretKey">
-                    {(field) => {
-                      const invalid = !field.state.meta.isValid;
-                      return (
-                        <Field data-invalid={invalid}>
-                          <FieldLabel htmlFor="wg-secret">{m.outbound_wg_secret_key()}</FieldLabel>
-                          <Input
-                            id="wg-secret"
-                            type="password"
-                            className="font-mono"
-                            placeholder={isEdit ? m.outbound_secret_keep_placeholder() : ""}
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            aria-invalid={invalid}
-                          />
-                          {invalid && <FieldError errors={field.state.meta.errors} />}
-                        </Field>
-                      );
-                    }}
-                  </form.Field>
-                  <form.Field name="peerPublicKey">
-                    {(field) => {
-                      const invalid = !field.state.meta.isValid;
-                      return (
-                        <Field data-invalid={invalid}>
-                          <FieldLabel htmlFor="wg-pub">{m.outbound_wg_peer_public_key()}</FieldLabel>
-                          <Input
-                            id="wg-pub"
-                            className="font-mono"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            aria-invalid={invalid}
-                          />
-                          {invalid && <FieldError errors={field.state.meta.errors} />}
-                        </Field>
-                      );
-                    }}
-                  </form.Field>
-                  <form.Field name="endpoint">
-                    {(field) => {
-                      const invalid = !field.state.meta.isValid;
-                      return (
-                        <Field data-invalid={invalid}>
-                          <FieldLabel htmlFor="wg-endpoint">{m.outbound_wg_endpoint()}</FieldLabel>
-                          <Input
-                            id="wg-endpoint"
-                            className="font-mono"
-                            placeholder="engage.cloudflareclient.com:2408"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            aria-invalid={invalid}
-                          />
-                          {invalid && <FieldError errors={field.state.meta.errors} />}
-                        </Field>
-                      );
-                    }}
-                  </form.Field>
-                  <form.Field name="localAddresses">
-                    {(field) => {
-                      const invalid = !field.state.meta.isValid;
-                      return (
-                        <Field data-invalid={invalid}>
-                          <FieldLabel htmlFor="wg-addrs">{m.outbound_wg_addresses()}</FieldLabel>
-                          <Textarea
-                            id="wg-addrs"
-                            rows={2}
-                            className="font-mono text-xs"
-                            placeholder="172.16.0.2/32"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            aria-invalid={invalid}
-                          />
-                          {invalid && <FieldError errors={field.state.meta.errors} />}
-                        </Field>
-                      );
-                    }}
-                  </form.Field>
-                  <div className="grid grid-cols-2 gap-3">
-                    <form.Field name="reserved">
+          <form.Subscribe selector={(s) => s.values.type}>
+            {(type) => {
+              if (type === "wireguard") {
+                return (
+                  <>
+                    <Field data-invalid={Boolean(wgParseError)}>
+                      <div className="flex items-center justify-between gap-2">
+                        <FieldLabel htmlFor="wg-paste">{m.outbound_wg_import_label()}</FieldLabel>
+                        <Button type="button" variant="outline" size="xs" onClick={handleImportWg}>
+                          {m.outbound_wg_import_action()}
+                        </Button>
+                      </div>
+                      <Textarea
+                        id="wg-paste"
+                        rows={3}
+                        className="font-mono text-xs"
+                        placeholder={m.outbound_wg_import_placeholder()}
+                        value={wgPaste}
+                        onChange={(e) => setWgPaste(e.target.value)}
+                      />
+                      {wgParseError && <FieldError errors={[{ message: wgParseError }]} />}
+                    </Field>
+                    <form.Field name="secretKey">
                       {(field) => {
                         const invalid = !field.state.meta.isValid;
                         return (
                           <Field data-invalid={invalid}>
-                            <FieldLabel htmlFor="wg-reserved">{m.outbound_wg_reserved()}</FieldLabel>
+                            <FieldLabel htmlFor="wg-secret">{m.outbound_wg_secret_key()}</FieldLabel>
                             <Input
-                              id="wg-reserved"
+                              id="wg-secret"
+                              type="password"
                               className="font-mono"
-                              placeholder="12, 34, 56"
+                              placeholder={isEdit ? m.outbound_secret_keep_placeholder() : ""}
                               value={field.state.value}
                               onChange={(e) => field.handleChange(e.target.value)}
                               aria-invalid={invalid}
@@ -695,14 +619,14 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                         );
                       }}
                     </form.Field>
-                    <form.Field name="mtu">
+                    <form.Field name="peerPublicKey">
                       {(field) => {
                         const invalid = !field.state.meta.isValid;
                         return (
                           <Field data-invalid={invalid}>
-                            <FieldLabel htmlFor="wg-mtu">{m.outbound_wg_mtu()}</FieldLabel>
+                            <FieldLabel htmlFor="wg-pub">{m.outbound_wg_peer_public_key()}</FieldLabel>
                             <Input
-                              id="wg-mtu"
+                              id="wg-pub"
                               className="font-mono"
                               value={field.state.value}
                               onChange={(e) => field.handleChange(e.target.value)}
@@ -713,25 +637,73 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                         );
                       }}
                     </form.Field>
-                  </div>
-                </>
-              );
-            }
-
-            if (type === "socks" || type === "http") {
-              const hasPw = Boolean((outbound?.config as Record<string, unknown> | undefined)?.hasPassword);
-              return (
-                <>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="col-span-2">
-                      <form.Field name="address">
+                    <form.Field name="endpoint">
+                      {(field) => {
+                        const invalid = !field.state.meta.isValid;
+                        return (
+                          <Field data-invalid={invalid}>
+                            <FieldLabel htmlFor="wg-endpoint">{m.outbound_wg_endpoint()}</FieldLabel>
+                            <Input
+                              id="wg-endpoint"
+                              className="font-mono"
+                              placeholder="engage.cloudflareclient.com:2408"
+                              value={field.state.value}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                              aria-invalid={invalid}
+                            />
+                            {invalid && <FieldError errors={field.state.meta.errors} />}
+                          </Field>
+                        );
+                      }}
+                    </form.Field>
+                    <form.Field name="localAddresses">
+                      {(field) => {
+                        const invalid = !field.state.meta.isValid;
+                        return (
+                          <Field data-invalid={invalid}>
+                            <FieldLabel htmlFor="wg-addrs">{m.outbound_wg_addresses()}</FieldLabel>
+                            <Textarea
+                              id="wg-addrs"
+                              rows={2}
+                              className="font-mono text-xs"
+                              placeholder="172.16.0.2/32"
+                              value={field.state.value}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                              aria-invalid={invalid}
+                            />
+                            {invalid && <FieldError errors={field.state.meta.errors} />}
+                          </Field>
+                        );
+                      }}
+                    </form.Field>
+                    <div className="grid grid-cols-2 gap-3">
+                      <form.Field name="reserved">
                         {(field) => {
                           const invalid = !field.state.meta.isValid;
                           return (
                             <Field data-invalid={invalid}>
-                              <FieldLabel htmlFor="proxy-addr">{m.outbound_address()}</FieldLabel>
+                              <FieldLabel htmlFor="wg-reserved">{m.outbound_wg_reserved()}</FieldLabel>
                               <Input
-                                id="proxy-addr"
+                                id="wg-reserved"
+                                className="font-mono"
+                                placeholder="12, 34, 56"
+                                value={field.state.value}
+                                onChange={(e) => field.handleChange(e.target.value)}
+                                aria-invalid={invalid}
+                              />
+                              {invalid && <FieldError errors={field.state.meta.errors} />}
+                            </Field>
+                          );
+                        }}
+                      </form.Field>
+                      <form.Field name="mtu">
+                        {(field) => {
+                          const invalid = !field.state.meta.isValid;
+                          return (
+                            <Field data-invalid={invalid}>
+                              <FieldLabel htmlFor="wg-mtu">{m.outbound_wg_mtu()}</FieldLabel>
+                              <Input
+                                id="wg-mtu"
                                 className="font-mono"
                                 value={field.state.value}
                                 onChange={(e) => field.handleChange(e.target.value)}
@@ -743,475 +715,25 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                         }}
                       </form.Field>
                     </div>
-                    <form.Field name="port">
-                      {(field) => {
-                        const invalid = !field.state.meta.isValid;
-                        return (
-                          <Field data-invalid={invalid}>
-                            <FieldLabel htmlFor="proxy-port">{m.outbound_port()}</FieldLabel>
-                            <Input
-                              id="proxy-port"
-                              className="font-mono"
-                              value={field.state.value}
-                              onChange={(e) => field.handleChange(e.target.value)}
-                              aria-invalid={invalid}
-                            />
-                            {invalid && <FieldError errors={field.state.meta.errors} />}
-                          </Field>
-                        );
-                      }}
-                    </form.Field>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <form.Field name="username">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="proxy-user">{m.outbound_username()}</FieldLabel>
-                          <Input
-                            id="proxy-user"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                          />
-                        </Field>
-                      )}
-                    </form.Field>
-                    <form.Field name="password">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="proxy-pass">{m.outbound_password()}</FieldLabel>
-                          <Input
-                            id="proxy-pass"
-                            type="password"
-                            placeholder={isEdit && hasPw ? m.outbound_secret_keep_placeholder() : ""}
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                          />
-                        </Field>
-                      )}
-                    </form.Field>
-                  </div>
-                  {isEdit && hasPw && (
-                    <form.Field name="clearPassword">
-                      {(field) => (
-                        <Field orientation="horizontal">
-                          <FieldContent>
-                            <FieldLabel htmlFor="proxy-clear-pw">{m.outbound_clear_password()}</FieldLabel>
-                          </FieldContent>
-                          <Switch
-                            id="proxy-clear-pw"
-                            checked={field.state.value}
-                            onCheckedChange={(v) => field.handleChange(v)}
-                          />
-                        </Field>
-                      )}
-                    </form.Field>
-                  )}
-                  {type === "http" && (
-                    <>
-                      <form.Field name="tls">
-                        {(field) => (
-                          <Field orientation="horizontal">
-                            <FieldContent>
-                              <FieldLabel htmlFor="http-tls">{m.outbound_http_tls()}</FieldLabel>
-                            </FieldContent>
-                            <Switch
-                              id="http-tls"
-                              checked={field.state.value}
-                              onCheckedChange={(v) => field.handleChange(v)}
-                            />
-                          </Field>
-                        )}
-                      </form.Field>
-                      <form.Subscribe selector={(s) => s.values.tls}>
-                        {(tls) =>
-                          tls && (
-                            <>
-                              <form.Field name="serverName">
-                                {(field) => (
-                                  <Field>
-                                    <FieldLabel htmlFor="http-sni">{m.outbound_server_name()}</FieldLabel>
-                                    <Input
-                                      id="http-sni"
-                                      className="font-mono"
-                                      value={field.state.value}
-                                      onChange={(e) => field.handleChange(e.target.value)}
-                                    />
-                                  </Field>
-                                )}
-                              </form.Field>
-                              <form.Field name="pinnedPeerCertSha256">
-                                {(field) => {
-                                  const invalid = !field.state.meta.isValid;
-                                  return (
-                                    <Field data-invalid={invalid}>
-                                      <FieldLabel htmlFor="http-pin">{m.outbound_cert_pin()}</FieldLabel>
-                                      <Input
-                                        id="http-pin"
-                                        className="font-mono text-xs"
-                                        value={field.state.value}
-                                        onChange={(e) => field.handleChange(e.target.value)}
-                                        aria-invalid={invalid}
-                                      />
-                                      {invalid && <FieldError errors={field.state.meta.errors} />}
-                                    </Field>
-                                  );
-                                }}
-                              </form.Field>
-                            </>
-                          )
-                        }
-                      </form.Subscribe>
-                    </>
-                  )}
-                </>
-              );
-            }
+                  </>
+                );
+              }
 
-            if (type === "managed_chain") {
-              const nodes = targets.data ?? [];
-              return (
-                <>
-                  <form.Field name="targetNodeId">
-                    {(field) => {
-                      const invalid = !field.state.meta.isValid;
-                      const selectedNode = nodes.find((n) => n.id === field.state.value);
-                      return (
-                        <Field data-invalid={invalid}>
-                          <FieldLabel>{m.outbound_chain_target_node()}</FieldLabel>
-                          <Select
-                            value={field.state.value}
-                            onValueChange={(val) => {
-                              const nextNodeId = val ?? "";
-                              field.handleChange(nextNodeId);
-                              const nextNode = nodes.find((n) => n.id === nextNodeId);
-                              form.setFieldValue("targetInboundId", nextNode?.inbounds[0]?.id ?? "");
-                              if (!nextNode?.inbounds[0]?.cdn) form.setFieldValue("useCdn", false);
-                            }}
-                          >
-                            <SelectTrigger className="w-full" aria-invalid={invalid}>
-                              <SelectValue>{selectedNode?.name ?? m.outbound_chain_target_node()}</SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                              {nodes.map((n) => (
-                                <SelectItem key={n.id} value={n.id}>
-                                  {n.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          {invalid && <FieldError errors={field.state.meta.errors} />}
-                        </Field>
-                      );
-                    }}
-                  </form.Field>
-
-                  <form.Subscribe selector={(s) => s.values.targetNodeId}>
-                    {(targetNodeId) => {
-                      const node = nodes.find((n) => n.id === targetNodeId);
-                      const inbounds = node?.inbounds ?? [];
-                      return (
-                        <form.Field name="targetInboundId">
-                          {(field) => {
-                            const invalid = !field.state.meta.isValid;
-                            const cur = inbounds.find((i) => i.id === field.state.value);
-                            return (
-                              <>
-                                <Field data-invalid={invalid}>
-                                  <FieldLabel>{m.outbound_chain_target_inbound()}</FieldLabel>
-                                  <Select
-                                    disabled={inbounds.length === 0}
-                                    value={field.state.value}
-                                    onValueChange={(val) => {
-                                      field.handleChange(val ?? "");
-                                      const picked = inbounds.find((i) => i.id === val);
-                                      if (!picked?.cdn) form.setFieldValue("useCdn", false);
-                                    }}
-                                  >
-                                    <SelectTrigger className="w-full" aria-invalid={invalid}>
-                                      <SelectValue>
-                                        {cur
-                                          ? `${cur.name} (${cur.kind} · ${cur.port})`
-                                          : inbounds.length === 0
-                                            ? m.outbound_chain_no_inbounds()
-                                            : m.outbound_chain_target_inbound()}
-                                      </SelectValue>
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {inbounds.map((i) => (
-                                        <SelectItem key={i.id} value={i.id}>
-                                          {`${i.name} (${i.kind} · ${i.port})`}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                  {invalid && <FieldError errors={field.state.meta.errors} />}
-                                </Field>
-                                {cur?.cdn && (
-                                  <form.Field name="useCdn">
-                                    {(cdnField) => (
-                                      <Field orientation="horizontal">
-                                        <FieldContent>
-                                          <FieldLabel htmlFor="chain-cdn">{m.outbound_chain_use_cdn()}</FieldLabel>
-                                        </FieldContent>
-                                        <Switch
-                                          id="chain-cdn"
-                                          checked={cdnField.state.value}
-                                          onCheckedChange={(v) => cdnField.handleChange(v)}
-                                        />
-                                      </Field>
-                                    )}
-                                  </form.Field>
-                                )}
-                              </>
-                            );
-                          }}
-                        </form.Field>
-                      );
-                    }}
-                  </form.Subscribe>
-
-                  <form.Field name="ipPreference">
-                    {(field) => (
-                      <Field>
-                        <FieldLabel>{m.outbound_chain_ip_preference()}</FieldLabel>
-                        <Select value={field.state.value} onValueChange={(v) => field.handleChange(v as IpPreference)}>
-                          <SelectTrigger className="w-full">
-                            <SelectValue>
-                              {field.state.value === "auto"
-                                ? m.outbound_chain_ip_auto()
-                                : field.state.value.toUpperCase()}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="auto">{m.outbound_chain_ip_auto()}</SelectItem>
-                            <SelectItem value="ipv4">IPv4</SelectItem>
-                            <SelectItem value="ipv6">IPv6</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </Field>
-                    )}
-                  </form.Field>
-                </>
-              );
-            }
-
-            if (type === "external_vless") {
-              return (
-                <>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="col-span-2">
-                      <form.Field name="address">
-                        {(field) => {
-                          const invalid = !field.state.meta.isValid;
-                          return (
-                            <Field data-invalid={invalid}>
-                              <FieldLabel htmlFor="vless-addr">{m.outbound_address()}</FieldLabel>
-                              <Input
-                                id="vless-addr"
-                                className="font-mono"
-                                value={field.state.value}
-                                onChange={(e) => field.handleChange(e.target.value)}
-                                aria-invalid={invalid}
-                              />
-                              {invalid && <FieldError errors={field.state.meta.errors} />}
-                            </Field>
-                          );
-                        }}
-                      </form.Field>
-                    </div>
-                    <form.Field name="port">
-                      {(field) => {
-                        const invalid = !field.state.meta.isValid;
-                        return (
-                          <Field data-invalid={invalid}>
-                            <FieldLabel htmlFor="vless-port">{m.outbound_port()}</FieldLabel>
-                            <Input
-                              id="vless-port"
-                              className="font-mono"
-                              value={field.state.value}
-                              onChange={(e) => field.handleChange(e.target.value)}
-                              aria-invalid={invalid}
-                            />
-                            {invalid && <FieldError errors={field.state.meta.errors} />}
-                          </Field>
-                        );
-                      }}
-                    </form.Field>
-                  </div>
-                  <form.Field name="uuid">
-                    {(field) => {
-                      const invalid = !field.state.meta.isValid;
-                      return (
-                        <Field data-invalid={invalid}>
-                          <FieldLabel htmlFor="vless-uuid">{m.outbound_vless_uuid()}</FieldLabel>
-                          <Input
-                            id="vless-uuid"
-                            type="password"
-                            className="font-mono"
-                            placeholder={isEdit ? m.outbound_secret_keep_placeholder() : ""}
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            aria-invalid={invalid}
-                          />
-                          {invalid && <FieldError errors={field.state.meta.errors} />}
-                        </Field>
-                      );
-                    }}
-                  </form.Field>
-                  <div className="grid grid-cols-2 gap-3">
-                    <form.Field name="vlessTransport">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel>{m.outbound_vless_transport()}</FieldLabel>
-                          <Select
-                            value={field.state.value}
-                            onValueChange={(v) => field.handleChange(v as "raw" | "xhttp" | "ws")}
-                          >
-                            <SelectTrigger className="w-full">
-                              <SelectValue>{field.state.value.toUpperCase()}</SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="raw">RAW</SelectItem>
-                              <SelectItem value="xhttp">XHTTP</SelectItem>
-                              <SelectItem value="ws">WS</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </Field>
-                      )}
-                    </form.Field>
-                    <form.Field name="vlessSecurity">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel>{m.outbound_vless_security()}</FieldLabel>
-                          <Select
-                            value={field.state.value}
-                            onValueChange={(v) => field.handleChange(v as "reality" | "tls")}
-                          >
-                            <SelectTrigger className="w-full">
-                              <SelectValue>{field.state.value === "reality" ? "Reality" : "TLS"}</SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="reality">Reality</SelectItem>
-                              <SelectItem value="tls">TLS</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </Field>
-                      )}
-                    </form.Field>
-                  </div>
-                  <form.Subscribe selector={(s) => s.values.vlessTransport}>
-                    {(tr) =>
-                      tr === "raw" ? (
-                        <form.Field name="flow">
-                          {(field) => (
-                            <Field>
-                              <FieldLabel htmlFor="vless-flow">{m.outbound_vless_flow()}</FieldLabel>
-                              <Input
-                                id="vless-flow"
-                                className="font-mono"
-                                placeholder="xtls-rprx-vision"
-                                value={field.state.value}
-                                onChange={(e) => field.handleChange(e.target.value)}
-                              />
-                            </Field>
-                          )}
-                        </form.Field>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-3">
-                          <form.Field name="vlessPath">
-                            {(field) => (
-                              <Field>
-                                <FieldLabel htmlFor="vless-path">{m.outbound_vless_path()}</FieldLabel>
-                                <Input
-                                  id="vless-path"
-                                  className="font-mono"
-                                  value={field.state.value}
-                                  onChange={(e) => field.handleChange(e.target.value)}
-                                />
-                              </Field>
-                            )}
-                          </form.Field>
-                          <form.Field name="vlessHost">
-                            {(field) => (
-                              <Field>
-                                <FieldLabel htmlFor="vless-host">{m.outbound_vless_host()}</FieldLabel>
-                                <Input
-                                  id="vless-host"
-                                  className="font-mono"
-                                  value={field.state.value}
-                                  onChange={(e) => field.handleChange(e.target.value)}
-                                />
-                              </Field>
-                            )}
-                          </form.Field>
-                        </div>
-                      )
-                    }
-                  </form.Subscribe>
-                  <form.Field name="serverName">
-                    {(field) => {
-                      const invalid = !field.state.meta.isValid;
-                      return (
-                        <Field data-invalid={invalid}>
-                          <FieldLabel htmlFor="vless-sni">{m.outbound_server_name()}</FieldLabel>
-                          <Input
-                            id="vless-sni"
-                            className="font-mono"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            aria-invalid={invalid}
-                          />
-                          {invalid && <FieldError errors={field.state.meta.errors} />}
-                        </Field>
-                      );
-                    }}
-                  </form.Field>
-                  <form.Subscribe selector={(s) => s.values.vlessSecurity}>
-                    {(sec) =>
-                      sec === "reality" ? (
-                        <div className="grid grid-cols-2 gap-3">
-                          <form.Field name="vlessPublicKey">
-                            {(field) => {
-                              const invalid = !field.state.meta.isValid;
-                              return (
-                                <Field data-invalid={invalid}>
-                                  <FieldLabel htmlFor="vless-pbk">{m.outbound_vless_public_key()}</FieldLabel>
-                                  <Input
-                                    id="vless-pbk"
-                                    className="font-mono"
-                                    value={field.state.value}
-                                    onChange={(e) => field.handleChange(e.target.value)}
-                                    aria-invalid={invalid}
-                                  />
-                                  {invalid && <FieldError errors={field.state.meta.errors} />}
-                                </Field>
-                              );
-                            }}
-                          </form.Field>
-                          <form.Field name="vlessShortId">
-                            {(field) => (
-                              <Field>
-                                <FieldLabel htmlFor="vless-sid">{m.outbound_vless_short_id()}</FieldLabel>
-                                <Input
-                                  id="vless-sid"
-                                  className="font-mono"
-                                  value={field.state.value}
-                                  onChange={(e) => field.handleChange(e.target.value)}
-                                />
-                              </Field>
-                            )}
-                          </form.Field>
-                        </div>
-                      ) : (
-                        <form.Field name="pinnedPeerCertSha256">
+              if (type === "socks" || type === "http") {
+                const hasPw = Boolean((outbound?.config as Record<string, unknown> | undefined)?.hasPassword);
+                return (
+                  <>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="col-span-2">
+                        <form.Field name="address">
                           {(field) => {
                             const invalid = !field.state.meta.isValid;
                             return (
                               <Field data-invalid={invalid}>
-                                <FieldLabel htmlFor="vless-pin">{m.outbound_cert_pin()}</FieldLabel>
+                                <FieldLabel htmlFor="proxy-addr">{m.outbound_address()}</FieldLabel>
                                 <Input
-                                  id="vless-pin"
-                                  className="font-mono text-xs"
+                                  id="proxy-addr"
+                                  className="font-mono"
                                   value={field.state.value}
                                   onChange={(e) => field.handleChange(e.target.value)}
                                   aria-invalid={invalid}
@@ -1221,26 +743,527 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                             );
                           }}
                         </form.Field>
-                      )
-                    }
-                  </form.Subscribe>
-                </>
-              );
-            }
+                      </div>
+                      <form.Field name="port">
+                        {(field) => {
+                          const invalid = !field.state.meta.isValid;
+                          return (
+                            <Field data-invalid={invalid}>
+                              <FieldLabel htmlFor="proxy-port">{m.outbound_port()}</FieldLabel>
+                              <Input
+                                id="proxy-port"
+                                className="font-mono"
+                                value={field.state.value}
+                                onChange={(e) => field.handleChange(e.target.value)}
+                                aria-invalid={invalid}
+                              />
+                              {invalid && <FieldError errors={field.state.meta.errors} />}
+                            </Field>
+                          );
+                        }}
+                      </form.Field>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <form.Field name="username">
+                        {(field) => (
+                          <Field>
+                            <FieldLabel htmlFor="proxy-user">{m.outbound_username()}</FieldLabel>
+                            <Input
+                              id="proxy-user"
+                              value={field.state.value}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                      <form.Field name="password">
+                        {(field) => (
+                          <Field>
+                            <FieldLabel htmlFor="proxy-pass">{m.outbound_password()}</FieldLabel>
+                            <Input
+                              id="proxy-pass"
+                              type="password"
+                              placeholder={isEdit && hasPw ? m.outbound_secret_keep_placeholder() : ""}
+                              value={field.state.value}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                    </div>
+                    {isEdit && hasPw && (
+                      <form.Field name="clearPassword">
+                        {(field) => (
+                          <Field orientation="horizontal">
+                            <FieldContent>
+                              <FieldLabel htmlFor="proxy-clear-pw">{m.outbound_clear_password()}</FieldLabel>
+                            </FieldContent>
+                            <Switch
+                              id="proxy-clear-pw"
+                              checked={field.state.value}
+                              onCheckedChange={(v) => field.handleChange(v)}
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                    )}
+                    {type === "http" && (
+                      <>
+                        <form.Field name="tls">
+                          {(field) => (
+                            <Field orientation="horizontal">
+                              <FieldContent>
+                                <FieldLabel htmlFor="http-tls">{m.outbound_http_tls()}</FieldLabel>
+                              </FieldContent>
+                              <Switch
+                                id="http-tls"
+                                checked={field.state.value}
+                                onCheckedChange={(v) => field.handleChange(v)}
+                              />
+                            </Field>
+                          )}
+                        </form.Field>
+                        <form.Subscribe selector={(s) => s.values.tls}>
+                          {(tls) =>
+                            tls && (
+                              <>
+                                <form.Field name="serverName">
+                                  {(field) => (
+                                    <Field>
+                                      <FieldLabel htmlFor="http-sni">{m.outbound_server_name()}</FieldLabel>
+                                      <Input
+                                        id="http-sni"
+                                        className="font-mono"
+                                        value={field.state.value}
+                                        onChange={(e) => field.handleChange(e.target.value)}
+                                      />
+                                    </Field>
+                                  )}
+                                </form.Field>
+                                <form.Field name="pinnedPeerCertSha256">
+                                  {(field) => {
+                                    const invalid = !field.state.meta.isValid;
+                                    return (
+                                      <Field data-invalid={invalid}>
+                                        <FieldLabel htmlFor="http-pin">{m.outbound_cert_pin()}</FieldLabel>
+                                        <Input
+                                          id="http-pin"
+                                          className="font-mono text-xs"
+                                          value={field.state.value}
+                                          onChange={(e) => field.handleChange(e.target.value)}
+                                          aria-invalid={invalid}
+                                        />
+                                        {invalid && <FieldError errors={field.state.meta.errors} />}
+                                      </Field>
+                                    );
+                                  }}
+                                </form.Field>
+                              </>
+                            )
+                          }
+                        </form.Subscribe>
+                      </>
+                    )}
+                  </>
+                );
+              }
 
-            // external_hysteria2
-            return (
-              <>
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="col-span-2">
-                    <form.Field name="address">
+              if (type === "managed_chain") {
+                const nodes = targets.data ?? [];
+                return (
+                  <>
+                    <form.Field name="targetNodeId">
+                      {(field) => {
+                        const invalid = !field.state.meta.isValid;
+                        const selectedNode = nodes.find((n) => n.id === field.state.value);
+                        return (
+                          <Field data-invalid={invalid}>
+                            <FieldLabel>{m.outbound_chain_target_node()}</FieldLabel>
+                            <Select
+                              value={field.state.value}
+                              onValueChange={(val) => {
+                                const nextNodeId = val ?? "";
+                                field.handleChange(nextNodeId);
+                                const nextNode = nodes.find((n) => n.id === nextNodeId);
+                                form.setFieldValue("targetInboundId", nextNode?.inbounds[0]?.id ?? "");
+                                if (!nextNode?.inbounds[0]?.cdn) form.setFieldValue("useCdn", false);
+                              }}
+                            >
+                              <SelectTrigger className="w-full" aria-invalid={invalid}>
+                                <SelectValue>{selectedNode?.name ?? m.outbound_chain_target_node()}</SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                {nodes.map((n) => (
+                                  <SelectItem key={n.id} value={n.id}>
+                                    {n.name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            {invalid && <FieldError errors={field.state.meta.errors} />}
+                          </Field>
+                        );
+                      }}
+                    </form.Field>
+
+                    <form.Subscribe selector={(s) => s.values.targetNodeId}>
+                      {(targetNodeId) => {
+                        const node = nodes.find((n) => n.id === targetNodeId);
+                        const inbounds = node?.inbounds ?? [];
+                        return (
+                          <form.Field name="targetInboundId">
+                            {(field) => {
+                              const invalid = !field.state.meta.isValid;
+                              const cur = inbounds.find((i) => i.id === field.state.value);
+                              return (
+                                <>
+                                  <Field data-invalid={invalid}>
+                                    <FieldLabel>{m.outbound_chain_target_inbound()}</FieldLabel>
+                                    <Select
+                                      disabled={inbounds.length === 0}
+                                      value={field.state.value}
+                                      onValueChange={(val) => {
+                                        field.handleChange(val ?? "");
+                                        const picked = inbounds.find((i) => i.id === val);
+                                        if (!picked?.cdn) form.setFieldValue("useCdn", false);
+                                      }}
+                                    >
+                                      <SelectTrigger className="w-full" aria-invalid={invalid}>
+                                        <SelectValue>
+                                          {cur
+                                            ? `${cur.name} (${cur.kind} · ${cur.port})`
+                                            : inbounds.length === 0
+                                              ? m.outbound_chain_no_inbounds()
+                                              : m.outbound_chain_target_inbound()}
+                                        </SelectValue>
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {inbounds.map((i) => (
+                                          <SelectItem key={i.id} value={i.id}>
+                                            {`${i.name} (${i.kind} · ${i.port})`}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                    {invalid && <FieldError errors={field.state.meta.errors} />}
+                                  </Field>
+                                  {cur?.cdn && (
+                                    <form.Field name="useCdn">
+                                      {(cdnField) => (
+                                        <Field orientation="horizontal">
+                                          <FieldContent>
+                                            <FieldLabel htmlFor="chain-cdn">{m.outbound_chain_use_cdn()}</FieldLabel>
+                                          </FieldContent>
+                                          <Switch
+                                            id="chain-cdn"
+                                            checked={cdnField.state.value}
+                                            onCheckedChange={(v) => cdnField.handleChange(v)}
+                                          />
+                                        </Field>
+                                      )}
+                                    </form.Field>
+                                  )}
+                                </>
+                              );
+                            }}
+                          </form.Field>
+                        );
+                      }}
+                    </form.Subscribe>
+
+                    <form.Field name="ipPreference">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel>{m.outbound_chain_ip_preference()}</FieldLabel>
+                          <Select
+                            value={field.state.value}
+                            onValueChange={(v) => field.handleChange(v as IpPreference)}
+                          >
+                            <SelectTrigger className="w-full">
+                              <SelectValue>
+                                {field.state.value === "auto"
+                                  ? m.outbound_chain_ip_auto()
+                                  : field.state.value.toUpperCase()}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="auto">{m.outbound_chain_ip_auto()}</SelectItem>
+                              <SelectItem value="ipv4">IPv4</SelectItem>
+                              <SelectItem value="ipv6">IPv6</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                      )}
+                    </form.Field>
+                  </>
+                );
+              }
+
+              if (type === "external_vless") {
+                return (
+                  <>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="col-span-2">
+                        <form.Field name="address">
+                          {(field) => {
+                            const invalid = !field.state.meta.isValid;
+                            return (
+                              <Field data-invalid={invalid}>
+                                <FieldLabel htmlFor="vless-addr">{m.outbound_address()}</FieldLabel>
+                                <Input
+                                  id="vless-addr"
+                                  className="font-mono"
+                                  value={field.state.value}
+                                  onChange={(e) => field.handleChange(e.target.value)}
+                                  aria-invalid={invalid}
+                                />
+                                {invalid && <FieldError errors={field.state.meta.errors} />}
+                              </Field>
+                            );
+                          }}
+                        </form.Field>
+                      </div>
+                      <form.Field name="port">
+                        {(field) => {
+                          const invalid = !field.state.meta.isValid;
+                          return (
+                            <Field data-invalid={invalid}>
+                              <FieldLabel htmlFor="vless-port">{m.outbound_port()}</FieldLabel>
+                              <Input
+                                id="vless-port"
+                                className="font-mono"
+                                value={field.state.value}
+                                onChange={(e) => field.handleChange(e.target.value)}
+                                aria-invalid={invalid}
+                              />
+                              {invalid && <FieldError errors={field.state.meta.errors} />}
+                            </Field>
+                          );
+                        }}
+                      </form.Field>
+                    </div>
+                    <form.Field name="uuid">
                       {(field) => {
                         const invalid = !field.state.meta.isValid;
                         return (
                           <Field data-invalid={invalid}>
-                            <FieldLabel htmlFor="hy2-addr">{m.outbound_address()}</FieldLabel>
+                            <FieldLabel htmlFor="vless-uuid">{m.outbound_vless_uuid()}</FieldLabel>
                             <Input
-                              id="hy2-addr"
+                              id="vless-uuid"
+                              type="password"
+                              className="font-mono"
+                              placeholder={isEdit ? m.outbound_secret_keep_placeholder() : ""}
+                              value={field.state.value}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                              aria-invalid={invalid}
+                            />
+                            {invalid && <FieldError errors={field.state.meta.errors} />}
+                          </Field>
+                        );
+                      }}
+                    </form.Field>
+                    <div className="grid grid-cols-2 gap-3">
+                      <form.Field name="vlessTransport">
+                        {(field) => (
+                          <Field>
+                            <FieldLabel>{m.outbound_vless_transport()}</FieldLabel>
+                            <Select
+                              value={field.state.value}
+                              onValueChange={(v) => field.handleChange(v as "raw" | "xhttp" | "ws")}
+                            >
+                              <SelectTrigger className="w-full">
+                                <SelectValue>{field.state.value.toUpperCase()}</SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="raw">RAW</SelectItem>
+                                <SelectItem value="xhttp">XHTTP</SelectItem>
+                                <SelectItem value="ws">WS</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </Field>
+                        )}
+                      </form.Field>
+                      <form.Field name="vlessSecurity">
+                        {(field) => (
+                          <Field>
+                            <FieldLabel>{m.outbound_vless_security()}</FieldLabel>
+                            <Select
+                              value={field.state.value}
+                              onValueChange={(v) => field.handleChange(v as "reality" | "tls")}
+                            >
+                              <SelectTrigger className="w-full">
+                                <SelectValue>{field.state.value === "reality" ? "Reality" : "TLS"}</SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="reality">Reality</SelectItem>
+                                <SelectItem value="tls">TLS</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </Field>
+                        )}
+                      </form.Field>
+                    </div>
+                    <form.Subscribe selector={(s) => s.values.vlessTransport}>
+                      {(tr) =>
+                        tr === "raw" ? (
+                          <form.Field name="flow">
+                            {(field) => (
+                              <Field>
+                                <FieldLabel htmlFor="vless-flow">{m.outbound_vless_flow()}</FieldLabel>
+                                <Input
+                                  id="vless-flow"
+                                  className="font-mono"
+                                  placeholder="xtls-rprx-vision"
+                                  value={field.state.value}
+                                  onChange={(e) => field.handleChange(e.target.value)}
+                                />
+                              </Field>
+                            )}
+                          </form.Field>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-3">
+                            <form.Field name="vlessPath">
+                              {(field) => (
+                                <Field>
+                                  <FieldLabel htmlFor="vless-path">{m.outbound_vless_path()}</FieldLabel>
+                                  <Input
+                                    id="vless-path"
+                                    className="font-mono"
+                                    value={field.state.value}
+                                    onChange={(e) => field.handleChange(e.target.value)}
+                                  />
+                                </Field>
+                              )}
+                            </form.Field>
+                            <form.Field name="vlessHost">
+                              {(field) => (
+                                <Field>
+                                  <FieldLabel htmlFor="vless-host">{m.outbound_vless_host()}</FieldLabel>
+                                  <Input
+                                    id="vless-host"
+                                    className="font-mono"
+                                    value={field.state.value}
+                                    onChange={(e) => field.handleChange(e.target.value)}
+                                  />
+                                </Field>
+                              )}
+                            </form.Field>
+                          </div>
+                        )
+                      }
+                    </form.Subscribe>
+                    <form.Field name="serverName">
+                      {(field) => {
+                        const invalid = !field.state.meta.isValid;
+                        return (
+                          <Field data-invalid={invalid}>
+                            <FieldLabel htmlFor="vless-sni">{m.outbound_server_name()}</FieldLabel>
+                            <Input
+                              id="vless-sni"
+                              className="font-mono"
+                              value={field.state.value}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                              aria-invalid={invalid}
+                            />
+                            {invalid && <FieldError errors={field.state.meta.errors} />}
+                          </Field>
+                        );
+                      }}
+                    </form.Field>
+                    <form.Subscribe selector={(s) => s.values.vlessSecurity}>
+                      {(sec) =>
+                        sec === "reality" ? (
+                          <div className="grid grid-cols-2 gap-3">
+                            <form.Field name="vlessPublicKey">
+                              {(field) => {
+                                const invalid = !field.state.meta.isValid;
+                                return (
+                                  <Field data-invalid={invalid}>
+                                    <FieldLabel htmlFor="vless-pbk">{m.outbound_vless_public_key()}</FieldLabel>
+                                    <Input
+                                      id="vless-pbk"
+                                      className="font-mono"
+                                      value={field.state.value}
+                                      onChange={(e) => field.handleChange(e.target.value)}
+                                      aria-invalid={invalid}
+                                    />
+                                    {invalid && <FieldError errors={field.state.meta.errors} />}
+                                  </Field>
+                                );
+                              }}
+                            </form.Field>
+                            <form.Field name="vlessShortId">
+                              {(field) => (
+                                <Field>
+                                  <FieldLabel htmlFor="vless-sid">{m.outbound_vless_short_id()}</FieldLabel>
+                                  <Input
+                                    id="vless-sid"
+                                    className="font-mono"
+                                    value={field.state.value}
+                                    onChange={(e) => field.handleChange(e.target.value)}
+                                  />
+                                </Field>
+                              )}
+                            </form.Field>
+                          </div>
+                        ) : (
+                          <form.Field name="pinnedPeerCertSha256">
+                            {(field) => {
+                              const invalid = !field.state.meta.isValid;
+                              return (
+                                <Field data-invalid={invalid}>
+                                  <FieldLabel htmlFor="vless-pin">{m.outbound_cert_pin()}</FieldLabel>
+                                  <Input
+                                    id="vless-pin"
+                                    className="font-mono text-xs"
+                                    value={field.state.value}
+                                    onChange={(e) => field.handleChange(e.target.value)}
+                                    aria-invalid={invalid}
+                                  />
+                                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                                </Field>
+                              );
+                            }}
+                          </form.Field>
+                        )
+                      }
+                    </form.Subscribe>
+                  </>
+                );
+              }
+
+              // external_hysteria2
+              return (
+                <>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="col-span-2">
+                      <form.Field name="address">
+                        {(field) => {
+                          const invalid = !field.state.meta.isValid;
+                          return (
+                            <Field data-invalid={invalid}>
+                              <FieldLabel htmlFor="hy2-addr">{m.outbound_address()}</FieldLabel>
+                              <Input
+                                id="hy2-addr"
+                                className="font-mono"
+                                value={field.state.value}
+                                onChange={(e) => field.handleChange(e.target.value)}
+                                aria-invalid={invalid}
+                              />
+                              {invalid && <FieldError errors={field.state.meta.errors} />}
+                            </Field>
+                          );
+                        }}
+                      </form.Field>
+                    </div>
+                    <form.Field name="port">
+                      {(field) => {
+                        const invalid = !field.state.meta.isValid;
+                        return (
+                          <Field data-invalid={invalid}>
+                            <FieldLabel htmlFor="hy2-port">{m.outbound_port()}</FieldLabel>
+                            <Input
+                              id="hy2-port"
                               className="font-mono"
                               value={field.state.value}
                               onChange={(e) => field.handleChange(e.target.value)}
@@ -1252,14 +1275,34 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                       }}
                     </form.Field>
                   </div>
-                  <form.Field name="port">
+                  <form.Field name="auth">
                     {(field) => {
                       const invalid = !field.state.meta.isValid;
                       return (
                         <Field data-invalid={invalid}>
-                          <FieldLabel htmlFor="hy2-port">{m.outbound_port()}</FieldLabel>
+                          <FieldLabel htmlFor="hy2-auth">{m.outbound_hy2_auth()}</FieldLabel>
                           <Input
-                            id="hy2-port"
+                            id="hy2-auth"
+                            type="password"
+                            className="font-mono"
+                            placeholder={isEdit ? m.outbound_secret_keep_placeholder() : ""}
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            aria-invalid={invalid}
+                          />
+                          {invalid && <FieldError errors={field.state.meta.errors} />}
+                        </Field>
+                      );
+                    }}
+                  </form.Field>
+                  <form.Field name="serverName">
+                    {(field) => {
+                      const invalid = !field.state.meta.isValid;
+                      return (
+                        <Field data-invalid={invalid}>
+                          <FieldLabel htmlFor="hy2-sni">{m.outbound_server_name()}</FieldLabel>
+                          <Input
+                            id="hy2-sni"
                             className="font-mono"
                             value={field.state.value}
                             onChange={(e) => field.handleChange(e.target.value)}
@@ -1270,68 +1313,30 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                       );
                     }}
                   </form.Field>
-                </div>
-                <form.Field name="auth">
-                  {(field) => {
-                    const invalid = !field.state.meta.isValid;
-                    return (
-                      <Field data-invalid={invalid}>
-                        <FieldLabel htmlFor="hy2-auth">{m.outbound_hy2_auth()}</FieldLabel>
-                        <Input
-                          id="hy2-auth"
-                          type="password"
-                          className="font-mono"
-                          placeholder={isEdit ? m.outbound_secret_keep_placeholder() : ""}
-                          value={field.state.value}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          aria-invalid={invalid}
-                        />
-                        {invalid && <FieldError errors={field.state.meta.errors} />}
-                      </Field>
-                    );
-                  }}
-                </form.Field>
-                <form.Field name="serverName">
-                  {(field) => {
-                    const invalid = !field.state.meta.isValid;
-                    return (
-                      <Field data-invalid={invalid}>
-                        <FieldLabel htmlFor="hy2-sni">{m.outbound_server_name()}</FieldLabel>
-                        <Input
-                          id="hy2-sni"
-                          className="font-mono"
-                          value={field.state.value}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          aria-invalid={invalid}
-                        />
-                        {invalid && <FieldError errors={field.state.meta.errors} />}
-                      </Field>
-                    );
-                  }}
-                </form.Field>
-                <form.Field name="pinnedPeerCertSha256">
-                  {(field) => {
-                    const invalid = !field.state.meta.isValid;
-                    return (
-                      <Field data-invalid={invalid}>
-                        <FieldLabel htmlFor="hy2-pin">{m.outbound_cert_pin()}</FieldLabel>
-                        <Input
-                          id="hy2-pin"
-                          className="font-mono text-xs"
-                          value={field.state.value}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          aria-invalid={invalid}
-                        />
-                        {invalid && <FieldError errors={field.state.meta.errors} />}
-                      </Field>
-                    );
-                  }}
-                </form.Field>
-              </>
-            );
-          }}
-        </form.Subscribe>
-      </FieldGroup>
+                  <form.Field name="pinnedPeerCertSha256">
+                    {(field) => {
+                      const invalid = !field.state.meta.isValid;
+                      return (
+                        <Field data-invalid={invalid}>
+                          <FieldLabel htmlFor="hy2-pin">{m.outbound_cert_pin()}</FieldLabel>
+                          <Input
+                            id="hy2-pin"
+                            className="font-mono text-xs"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            aria-invalid={invalid}
+                          />
+                          {invalid && <FieldError errors={field.state.meta.errors} />}
+                        </Field>
+                      );
+                    }}
+                  </form.Field>
+                </>
+              );
+            }}
+          </form.Subscribe>
+        </FieldGroup>
+      </div>
 
       <ResponsiveDialogFooter>
         <ResponsiveDialogCancel />

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
-import { KeyRoundIcon, PencilIcon, PlusIcon, Trash2Icon, WaypointsIcon } from "lucide-react";
+import { KeyRoundIcon, PencilIcon, PlusIcon, SplitIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
@@ -84,7 +84,7 @@ function OutboundsPage() {
       cell: ({ row }) => {
         const cs = row.original.chainStatus;
         if (!cs) return <span className="text-muted-foreground">—</span>;
-        if (cs.status === "ready") return <Badge variant="outline">{m.outbound_chain_ready()}</Badge>;
+        if (cs.status === "ready") return <Badge variant="success">{m.outbound_chain_ready()}</Badge>;
         return (
           <Tooltip>
             <TooltipTrigger render={<Badge variant="destructive">{m.outbound_chain_unreachable()}</Badge>} />
@@ -157,7 +157,7 @@ function OutboundsPage() {
         <Empty className="border">
           <EmptyHeader>
             <EmptyMedia variant="icon">
-              <WaypointsIcon />
+              <SplitIcon />
             </EmptyMedia>
             <EmptyTitle>{m.outbound_empty()}</EmptyTitle>
           </EmptyHeader>

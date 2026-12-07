@@ -49,7 +49,7 @@ export function ResponsiveDialog({
             <DrawerTitle>{title}</DrawerTitle>
             {description && <DrawerDescription>{description}</DrawerDescription>}
           </DrawerHeader>
-          <div className="flex min-w-0 flex-col gap-4 px-4">{children}</div>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 px-4 pt-4">{children}</div>
           {footer && <DrawerFooter className="flex-row justify-end">{footer}</DrawerFooter>}
         </DrawerContent>
       </Drawer>
@@ -72,7 +72,7 @@ export function ResponsiveDialog({
 /** 放在表单末尾的弹窗底栏，让提交按钮留在 <form> 内；按钮靠右排列 */
 export function ResponsiveDialogFooter({ children }: { children: ReactNode }) {
   const isMobile = useIsMobile();
-  if (isMobile) return <DrawerFooter className="-mx-4 flex-row justify-end">{children}</DrawerFooter>;
+  if (isMobile) return <DrawerFooter className="-mx-4 flex-row justify-end pt-3">{children}</DrawerFooter>;
   return <DialogFooter>{children}</DialogFooter>;
 }
 

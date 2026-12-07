@@ -19,6 +19,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDialog } from "@/hooks/use-dialog";
 import { ApiError, api, unwrap } from "@/lib/api";
 import type { InboundItem } from "@/lib/nodes";
@@ -163,18 +164,50 @@ export function RoutingRulesSection({
     reorder.mutate(ids);
   };
 
+  const isGlobal = nodeId === null;
   const columns: ColumnDef<RoutingRuleItem>[] = [
     {
       accessorKey: "name",
       header: m.name(),
-      cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+      cell: ({ row }) => (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                className={isGlobal ? "block max-w-36 truncate font-medium" : "block max-w-48 truncate font-medium"}
+              >
+                {row.original.name}
+              </span>
+            }
+          />
+          <TooltipContent>{row.original.name}</TooltipContent>
+        </Tooltip>
+      ),
     },
     {
       id: "match",
       header: m.routing_rule_match(),
-      cell: ({ row }) => (
-        <span className="font-mono text-xs text-muted-foreground">{summarizeMatch(row.original, inboundNames)}</span>
-      ),
+      cell: ({ row }) => {
+        const summary = summarizeMatch(row.original, inboundNames);
+        return (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className={
+                    isGlobal
+                      ? "block max-w-44 truncate font-mono text-xs text-muted-foreground"
+                      : "block max-w-72 truncate font-mono text-xs text-muted-foreground"
+                  }
+                >
+                  {summary}
+                </span>
+              }
+            />
+            <TooltipContent className="max-w-sm break-all font-mono text-xs">{summary}</TooltipContent>
+          </Tooltip>
+        );
+      },
     },
     {
       id: "action",
@@ -190,6 +223,7 @@ export function RoutingRulesSection({
       header: m.routing_rule_enabled(),
       cell: ({ row }) => (
         <Switch
+          size="sm"
           checked={row.original.enabled}
           disabled={toggleEnabled.isPending}
           onCheckedChange={() => toggleEnabled.mutate(row.original)}
@@ -199,7 +233,7 @@ export function RoutingRulesSection({
     {
       id: "actions",
       cell: ({ row }) => (
-        <div className="flex justify-end gap-1">
+        <div className="flex justify-end gap-0.5">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -281,13 +315,7 @@ export function RoutingRulesSection({
         </Field>
       )}
 
-      {rules.isPending ? (
-        <Skeleton className="h-32 w-full" />
-      ) : ruleList.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{m.routing_rule_empty()}</p>
-      ) : (
-        <DataTable columns={columns} data={ruleList} />
-      )}
+      {rules.isPending ? <Skeleton className="h-32 w-full" /> : <DataTable columns={columns} data={ruleList} />}
 
       <RoutingRuleDialog
         nodeId={nodeId}
@@ -333,17 +361,15 @@ function RoutingRuleDialog({
       onOpenChange={onOpenChange}
       title={rule ? m.routing_rule_edit() : m.routing_rule_add()}
     >
-      {open && (
-        <RoutingRuleForm
-          key={rule?.id ?? "new"}
-          nodeId={nodeId}
-          inbounds={inbounds}
-          outbounds={outbounds}
-          rule={rule}
-          nextPriority={nextPriority}
-          onSaved={() => onOpenChange(false)}
-        />
-      )}
+      <RoutingRuleForm
+        key={rule?.id ?? "new"}
+        nodeId={nodeId}
+        inbounds={inbounds}
+        outbounds={outbounds}
+        rule={rule}
+        nextPriority={nextPriority}
+        onSaved={() => onOpenChange(false)}
+      />
     </ResponsiveDialog>
   );
 }
@@ -474,23 +500,43 @@ function RoutingRuleForm({
 
   return (
     <form
-      className="flex max-h-[75vh] flex-col gap-4 overflow-y-auto pr-1"
+      className="flex min-h-0 flex-1 flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
       }}
     >
-      <FieldGroup>
-        <div className="grid grid-cols-3 gap-3">
-          <div className="col-span-2">
-            <form.Field name="name">
+      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 py-0.5 sm:max-h-[60vh]">
+        <FieldGroup>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="col-span-2">
+              <form.Field name="name">
+                {(field) => {
+                  const invalid = !field.state.meta.isValid;
+                  return (
+                    <Field data-invalid={invalid}>
+                      <FieldLabel htmlFor="rule-name">{m.name()}</FieldLabel>
+                      <Input
+                        id="rule-name"
+                        value={field.state.value}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        aria-invalid={invalid}
+                      />
+                      {invalid && <FieldError errors={field.state.meta.errors} />}
+                    </Field>
+                  );
+                }}
+              </form.Field>
+            </div>
+            <form.Field name="priority">
               {(field) => {
                 const invalid = !field.state.meta.isValid;
                 return (
                   <Field data-invalid={invalid}>
-                    <FieldLabel htmlFor="rule-name">{m.name()}</FieldLabel>
+                    <FieldLabel htmlFor="rule-priority">{m.routing_rule_priority()}</FieldLabel>
                     <Input
-                      id="rule-name"
+                      id="rule-priority"
+                      className="font-mono"
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       aria-invalid={invalid}
@@ -501,15 +547,18 @@ function RoutingRuleForm({
               }}
             </form.Field>
           </div>
-          <form.Field name="priority">
+
+          <form.Field name="domains">
             {(field) => {
               const invalid = !field.state.meta.isValid;
               return (
                 <Field data-invalid={invalid}>
-                  <FieldLabel htmlFor="rule-priority">{m.routing_rule_priority()}</FieldLabel>
-                  <Input
-                    id="rule-priority"
-                    className="font-mono"
+                  <FieldLabel htmlFor="rule-domains">{m.routing_rule_domains()}</FieldLabel>
+                  <Textarea
+                    id="rule-domains"
+                    rows={3}
+                    className="font-mono text-xs"
+                    placeholder={"geosite:openai\ndomain:netflix.com"}
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
                     aria-invalid={invalid}
@@ -519,164 +568,144 @@ function RoutingRuleForm({
               );
             }}
           </form.Field>
-        </div>
 
-        <form.Field name="domains">
-          {(field) => {
-            const invalid = !field.state.meta.isValid;
-            return (
-              <Field data-invalid={invalid}>
-                <FieldLabel htmlFor="rule-domains">{m.routing_rule_domains()}</FieldLabel>
-                <Textarea
-                  id="rule-domains"
-                  rows={3}
-                  className="font-mono text-xs"
-                  placeholder={"geosite:openai\ndomain:netflix.com"}
-                  value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  aria-invalid={invalid}
-                />
-                {invalid && <FieldError errors={field.state.meta.errors} />}
-              </Field>
-            );
-          }}
-        </form.Field>
-
-        <form.Field name="ips">
-          {(field) => (
-            <Field>
-              <FieldLabel htmlFor="rule-ips">{m.routing_rule_ips()}</FieldLabel>
-              <Textarea
-                id="rule-ips"
-                rows={2}
-                className="font-mono text-xs"
-                placeholder={"geoip:cn\n1.1.1.1/32"}
-                value={field.state.value}
-                onChange={(e) => field.handleChange(e.target.value)}
-              />
-            </Field>
-          )}
-        </form.Field>
-
-        <form.Field name="ports">
-          {(field) => {
-            const invalid = !field.state.meta.isValid;
-            return (
-              <Field data-invalid={invalid}>
-                <FieldLabel htmlFor="rule-ports">{m.routing_rule_ports()}</FieldLabel>
-                <Input
-                  id="rule-ports"
-                  className="font-mono"
-                  placeholder="80,443,1000-2000"
-                  value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  aria-invalid={invalid}
-                />
-                {invalid && <FieldError errors={field.state.meta.errors} />}
-              </Field>
-            );
-          }}
-        </form.Field>
-
-        <form.Field name="protocols">
-          {(field) => (
-            <Field>
-              <FieldLabel>{m.routing_rule_protocols()}</FieldLabel>
-              <MultiSelect
-                options={ROUTING_PROTOCOLS.map((p) => ({ value: p, label: p }))}
-                value={field.state.value}
-                onChange={(vals) => field.handleChange(vals as RoutingProtocol[])}
-                empty="—"
-              />
-            </Field>
-          )}
-        </form.Field>
-
-        {nodeId && inbounds && inbounds.length > 0 && (
-          <form.Field name="inboundIds">
+          <form.Field name="ips">
             {(field) => (
               <Field>
-                <FieldLabel>{m.routing_rule_inbounds()}</FieldLabel>
-                <MultiSelect
-                  options={inbounds.map((i) => ({ value: i.id, label: `${i.name} (${i.port})` }))}
+                <FieldLabel htmlFor="rule-ips">{m.routing_rule_ips()}</FieldLabel>
+                <Textarea
+                  id="rule-ips"
+                  rows={2}
+                  className="font-mono text-xs"
+                  placeholder={"geoip:cn\n1.1.1.1/32"}
                   value={field.state.value}
-                  onChange={(vals) => field.handleChange(vals)}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                />
+              </Field>
+            )}
+          </form.Field>
+
+          <form.Field name="ports">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="rule-ports">{m.routing_rule_ports()}</FieldLabel>
+                  <Input
+                    id="rule-ports"
+                    className="font-mono"
+                    placeholder="80,443,1000-2000"
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    aria-invalid={invalid}
+                  />
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
+
+          <form.Field name="protocols">
+            {(field) => (
+              <Field>
+                <FieldLabel>{m.routing_rule_protocols()}</FieldLabel>
+                <MultiSelect
+                  options={ROUTING_PROTOCOLS.map((p) => ({ value: p, label: p }))}
+                  value={field.state.value}
+                  onChange={(vals) => field.handleChange(vals as RoutingProtocol[])}
+                  placeholder="http, tls, bittorrent"
                   empty="—"
                 />
               </Field>
             )}
           </form.Field>
-        )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <form.Field name="action">
+          {nodeId && inbounds && inbounds.length > 0 && (
+            <form.Field name="inboundIds">
+              {(field) => (
+                <Field>
+                  <FieldLabel>{m.routing_rule_inbounds()}</FieldLabel>
+                  <MultiSelect
+                    options={inbounds.map((i) => ({ value: i.id, label: `${i.name} (${i.port})` }))}
+                    value={field.state.value}
+                    onChange={(vals) => field.handleChange(vals)}
+                    empty="—"
+                  />
+                </Field>
+              )}
+            </form.Field>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <form.Field name="action">
+              {(field) => (
+                <Field>
+                  <FieldLabel>{m.routing_rule_action()}</FieldLabel>
+                  <Select value={field.state.value} onValueChange={(v) => field.handleChange(v as RoutingRuleAction)}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue>
+                        {field.state.value === "direct"
+                          ? m.routing_action_direct()
+                          : field.state.value === "block"
+                            ? m.routing_action_block()
+                            : m.routing_action_outbound()}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="outbound">{m.routing_action_outbound()}</SelectItem>
+                      <SelectItem value="direct">{m.routing_action_direct()}</SelectItem>
+                      <SelectItem value="block">{m.routing_action_block()}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            </form.Field>
+
+            <form.Subscribe selector={(s) => s.values.action}>
+              {(action) =>
+                action === "outbound" && (
+                  <form.Field name="outboundId">
+                    {(field) => {
+                      const invalid = !field.state.meta.isValid;
+                      return (
+                        <Field data-invalid={invalid}>
+                          <FieldLabel>{m.nav_outbounds()}</FieldLabel>
+                          <Select value={field.state.value} onValueChange={(v) => field.handleChange(v ?? "")}>
+                            <SelectTrigger className="w-full" aria-invalid={invalid}>
+                              <SelectValue>
+                                {outboundNames.get(field.state.value) ?? m.routing_select_outbound()}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              {selectableOutbounds.map((o) => (
+                                <SelectItem key={o.id} value={o.id}>
+                                  {o.name}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          {invalid && <FieldError errors={field.state.meta.errors} />}
+                        </Field>
+                      );
+                    }}
+                  </form.Field>
+                )
+              }
+            </form.Subscribe>
+          </div>
+
+          <form.Field name="enabled">
             {(field) => (
-              <Field>
-                <FieldLabel>{m.routing_rule_action()}</FieldLabel>
-                <Select value={field.state.value} onValueChange={(v) => field.handleChange(v as RoutingRuleAction)}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue>
-                      {field.state.value === "direct"
-                        ? m.routing_action_direct()
-                        : field.state.value === "block"
-                          ? m.routing_action_block()
-                          : m.routing_action_outbound()}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="outbound">{m.routing_action_outbound()}</SelectItem>
-                    <SelectItem value="direct">{m.routing_action_direct()}</SelectItem>
-                    <SelectItem value="block">{m.routing_action_block()}</SelectItem>
-                  </SelectContent>
-                </Select>
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="rule-enabled">{m.routing_rule_enabled()}</FieldLabel>
+                </FieldContent>
+                <Switch id="rule-enabled" checked={field.state.value} onCheckedChange={(v) => field.handleChange(v)} />
               </Field>
             )}
           </form.Field>
-
-          <form.Subscribe selector={(s) => s.values.action}>
-            {(action) =>
-              action === "outbound" && (
-                <form.Field name="outboundId">
-                  {(field) => {
-                    const invalid = !field.state.meta.isValid;
-                    return (
-                      <Field data-invalid={invalid}>
-                        <FieldLabel>{m.nav_outbounds()}</FieldLabel>
-                        <Select value={field.state.value} onValueChange={(v) => field.handleChange(v ?? "")}>
-                          <SelectTrigger className="w-full" aria-invalid={invalid}>
-                            <SelectValue>
-                              {outboundNames.get(field.state.value) ?? m.routing_select_outbound()}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent>
-                            {selectableOutbounds.map((o) => (
-                              <SelectItem key={o.id} value={o.id}>
-                                {o.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        {invalid && <FieldError errors={field.state.meta.errors} />}
-                      </Field>
-                    );
-                  }}
-                </form.Field>
-              )
-            }
-          </form.Subscribe>
-        </div>
-
-        <form.Field name="enabled">
-          {(field) => (
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="rule-enabled">{m.routing_rule_enabled()}</FieldLabel>
-              </FieldContent>
-              <Switch id="rule-enabled" checked={field.state.value} onCheckedChange={(v) => field.handleChange(v)} />
-            </Field>
-          )}
-        </form.Field>
-      </FieldGroup>
+        </FieldGroup>
+      </div>
 
       <ResponsiveDialogFooter>
         <ResponsiveDialogCancel />

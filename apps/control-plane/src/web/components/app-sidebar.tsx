@@ -6,8 +6,8 @@ import {
   LogOutIcon,
   ServerIcon,
   SettingsIcon,
+  SplitIcon,
   UsersIcon,
-  WaypointsIcon,
 } from "lucide-react";
 import {
   Sidebar,
@@ -40,7 +40,7 @@ export function AppSidebar() {
     { to: "/admin/users", label: m.nav_users(), icon: UsersIcon, exact: false },
     { to: "/admin/nodes", label: m.nav_nodes(), icon: ServerIcon, exact: false },
     { to: "/admin/node-groups", label: m.nav_node_groups(), icon: BoxesIcon, exact: false },
-    { to: "/admin/outbounds", label: m.nav_outbounds(), icon: WaypointsIcon, exact: false },
+    { to: "/admin/outbounds", label: m.nav_outbounds(), icon: SplitIcon, exact: false },
     { to: "/admin/settings", label: m.nav_settings(), icon: SettingsIcon, exact: false },
   ] as const;
 

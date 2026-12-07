@@ -21,6 +21,7 @@ export function MultiSelect({
   value,
   onChange,
   empty,
+  placeholder,
   invalid,
 }: {
   id?: string;
@@ -28,6 +29,7 @@ export function MultiSelect({
   value: string[];
   onChange: (value: string[]) => void;
   empty: string;
+  placeholder?: string;
   invalid?: boolean;
 }) {
   const anchor = useComboboxAnchor();
@@ -48,7 +50,11 @@ export function MultiSelect({
               {selected.map((v) => (
                 <ComboboxChip key={v}>{labels.get(v) ?? v}</ComboboxChip>
               ))}
-              <ComboboxChipsInput id={id} aria-invalid={invalid} />
+              <ComboboxChipsInput
+                id={id}
+                placeholder={selected.length === 0 ? placeholder : undefined}
+                aria-invalid={invalid}
+              />
             </Fragment>
           )}
         </ComboboxValue>
