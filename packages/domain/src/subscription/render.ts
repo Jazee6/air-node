@@ -15,7 +15,9 @@ export type TlsClientSecurity = {
   pin: { sha256: string; pem: string } | null;
 };
 
-export type VlessTransport = { type: "raw" } | { type: "xhttp"; path: string } | { type: "ws"; path: string };
+export type XhttpMode = "auto" | "packet-up";
+export type VlessTransport =
+  { type: "raw" } | { type: "xhttp"; path: string; mode?: XhttpMode } | { type: "ws"; path: string };
 
 type ProxyBase = {
   /** {节点名} {入站名} */
@@ -171,7 +173,10 @@ function mihomoProxy(p: SubscriptionProxy) {
     p.transport.type === "ws"
       ? { network: "ws", "ws-opts": { path: p.transport.path, headers: { Host: sni } } }
       : p.transport.type === "xhttp"
-        ? { network: "xhttp", "xhttp-opts": { path: p.transport.path, mode: "auto" } }
+        ? {
+            network: "xhttp",
+            "xhttp-opts": { host: sni, path: p.transport.path, mode: p.transport.mode ?? "auto" },
+          }
         : { network: "tcp" };
   return { ...vless, ...transport, servername: sni, "client-fingerprint": FINGERPRINT, ...pin };
 }
@@ -305,7 +310,10 @@ function xrayOutbound(p: SubscriptionProxy) {
     p.transport.type === "ws"
       ? { network: "ws", wsSettings: { path: p.transport.path, host: p.security.serverName } }
       : p.transport.type === "xhttp"
-        ? { network: "xhttp", xhttpSettings: { path: p.transport.path, mode: "auto" } }
+        ? {
+            network: "xhttp",
+            xhttpSettings: { host: p.security.serverName, path: p.transport.path, mode: p.transport.mode ?? "auto" },
+          }
         : { network: "raw" };
   return {
     tag: "proxy",

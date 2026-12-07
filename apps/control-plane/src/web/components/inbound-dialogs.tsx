@@ -44,6 +44,17 @@ const inboundSchema = () => {
     hopPorts: v.string(),
     cdn: v.boolean(),
   };
+  const cdnHttpInbound = (kind: "vless-xhttp" | "vless-ws") =>
+    v.pipe(
+      v.object({ kind: v.literal(kind), ...unused, ...common, path }),
+      v.forward(
+        v.check(
+          (i) => !i.cdn || (CDN_HTTPS_PORTS as readonly number[]).includes(Number(i.port)),
+          m.inbound_cdn_port_invalid(),
+        ),
+        ["port"],
+      ),
+    );
   return v.variant("kind", [
     v.object({
       kind: v.literal("vless-reality"),
@@ -59,17 +70,8 @@ const inboundSchema = () => {
         ),
       ),
     }),
-    v.object({ kind: v.literal("vless-xhttp"), ...unused, ...common, path }),
-    v.pipe(
-      v.object({ kind: v.literal("vless-ws"), ...unused, ...common, path }),
-      v.forward(
-        v.check(
-          (i) => !i.cdn || (CDN_HTTPS_PORTS as readonly number[]).includes(Number(i.port)),
-          m.inbound_cdn_port_invalid(),
-        ),
-        ["port"],
-      ),
-    ),
+    cdnHttpInbound("vless-xhttp"),
+    cdnHttpInbound("vless-ws"),
     v.object({
       kind: v.literal("hysteria2"),
       ...unused,
@@ -139,7 +141,6 @@ function toInput(value: FormValues): InboundInput {
     case "vless-reality":
       return { kind: value.kind, ...common, target: value.target.trim(), serverNames: splitNames(value.serverNames) };
     case "vless-xhttp":
-      return { kind: value.kind, ...common, path: value.path.trim() };
     case "vless-ws":
       return { kind: value.kind, ...common, path: value.path.trim(), cdn: value.cdn };
     case "hysteria2":
@@ -300,7 +301,7 @@ function InboundForm({ nodeId, inbound, onDone }: { nodeId: string; inbound?: In
               </>
             ) : kind === "hysteria2" ? (
               text("hopPorts", m.inbound_hop_ports(), { placeholder: "20000-30000" }, m.inbound_hop_ports_hint())
-            ) : kind === "vless-ws" ? (
+            ) : (
               <>
                 {text("path", m.inbound_path(), { placeholder: "/path" })}
                 <form.Field name="cdn">
@@ -322,8 +323,6 @@ function InboundForm({ nodeId, inbound, onDone }: { nodeId: string; inbound?: In
                   )}
                 </form.Field>
               </>
-            ) : (
-              text("path", m.inbound_path(), { placeholder: "/path" })
             )
           }
         </form.Subscribe>

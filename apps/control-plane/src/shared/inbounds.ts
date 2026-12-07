@@ -23,6 +23,11 @@ export function usesTls(kind: InboundKind): boolean {
   return kind !== "vless-reality";
 }
 
+/** 支持经 Cloudflare CDN 的入站（基于 HTTP/TLS 传输） */
+export function supportsCdn(kind: InboundKind): boolean {
+  return kind === "vless-xhttp" || kind === "vless-ws";
+}
+
 const Name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64));
 const Port = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(65535));
 /** host:port */
@@ -50,7 +55,14 @@ export const InboundInput = v.variant("kind", [
     target: Target,
     serverNames: v.pipe(v.array(ServerName), v.minLength(1), v.maxLength(16)),
   }),
-  v.object({ kind: v.literal("vless-xhttp"), name: Name, port: Port, path: Path }),
+  v.object({
+    kind: v.literal("vless-xhttp"),
+    name: Name,
+    port: Port,
+    path: Path,
+    /** 经 Cloudflare CDN：需要 DNS Zone，端口限 CDN_HTTPS_PORTS */
+    cdn: v.optional(v.boolean(), false),
+  }),
   v.object({
     kind: v.literal("vless-ws"),
     name: Name,

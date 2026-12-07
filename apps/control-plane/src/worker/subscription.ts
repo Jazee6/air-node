@@ -155,7 +155,15 @@ export function toProxies(
     }
     case "xhttp":
     case "ws": {
-      const transport = { type: inbound.transport.type, path: inbound.transport.path } as const;
+      // XHTTP 经 Cloudflare CDN 时显式使用 packet-up：上下行拆分为独立 HTTP 请求，规避 CDN 对流式请求体的缓冲限制
+      const transport =
+        inbound.transport.type === "xhttp"
+          ? {
+              type: "xhttp" as const,
+              path: inbound.transport.path,
+              ...(inbound.cdn ? { mode: "packet-up" as const } : {}),
+            }
+          : { type: "ws" as const, path: inbound.transport.path };
       return endpoint.hosts.map(({ host, suffix }) => ({
         name: `${baseName}${suffix}`,
         host,

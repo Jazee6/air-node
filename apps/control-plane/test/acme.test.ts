@@ -120,13 +120,15 @@ describe("ACME 证书签发（M4b）", { timeout: 30_000 }, () => {
   });
 
   it("没有 Zone 时不能创建经 CDN 的入站", async () => {
-    const r = await call(`/api/admin/nodes/${nodeId}/inbounds`, {
-      method: "POST",
-      cookie,
-      body: { kind: "vless-ws", name: "CDN", port: 8443, path: "/cdn", cdn: true },
-    });
-    expect(r.status).toBe(400);
-    expect(await r.json()).toEqual({ error: "zone_required" });
+    for (const kind of ["vless-ws", "vless-xhttp"] as const) {
+      const r = await call(`/api/admin/nodes/${nodeId}/inbounds`, {
+        method: "POST",
+        cookie,
+        body: { kind, name: "CDN", port: 8443, path: "/cdn", cdn: true },
+      });
+      expect(r.status).toBe(400);
+      expect(await r.json()).toEqual({ error: "zone_required" });
+    }
   });
 
   it("Zone 设置：校验令牌能看到该 Zone", async () => {
@@ -160,18 +162,26 @@ describe("ACME 证书签发（M4b）", { timeout: 30_000 }, () => {
     expect(await saved.json()).toEqual({ zone: "example.com", acmeEnvironment: "production", tokenConfigured: true });
 
     // CDN 端口必须是 Cloudflare 支持的 HTTPS 端口
-    const badPort = await call(`/api/admin/nodes/${nodeId}/inbounds`, {
-      method: "POST",
-      cookie,
-      body: { kind: "vless-ws", name: "CDN", port: 2054, path: "/cdn", cdn: true },
-    });
-    expect(await badPort.json()).toEqual({ error: "cdn_port" });
+    for (const kind of ["vless-ws", "vless-xhttp"] as const) {
+      const badPort = await call(`/api/admin/nodes/${nodeId}/inbounds`, {
+        method: "POST",
+        cookie,
+        body: { kind, name: "CDN", port: 2054, path: "/cdn", cdn: true },
+      });
+      expect(await badPort.json()).toEqual({ error: "cdn_port" });
+    }
     const ws = await call(`/api/admin/nodes/${nodeId}/inbounds`, {
       method: "POST",
       cookie,
       body: { kind: "vless-ws", name: "CDN", port: 8443, path: "/cdn", cdn: true },
     });
     expect(ws.status).toBe(201);
+    const xhttp = await call(`/api/admin/nodes/${nodeId}/inbounds`, {
+      method: "POST",
+      cookie,
+      body: { kind: "vless-xhttp", name: "XCDN", port: 2053, path: "/xcdn", cdn: true },
+    });
+    expect(xhttp.status).toBe(201);
 
     // 签发完成前：TLS 入站仍按自签证书固定；经 CDN 的入站需要公共 CA 证书，暂不出现
     expect((await proxies()).map((p) => p.name)).toEqual(["Tokyo Hy2"]);
@@ -185,7 +195,7 @@ describe("ACME 证书签发（M4b）", { timeout: 30_000 }, () => {
     expect(state.state.acmeCertificate.pem).toContain("BEGIN CERTIFICATE");
     expect(
       state.state.inbounds.filter((i: any) => i.security.type === "tls").map((i: any) => i.security.certificate),
-    ).toEqual([{ source: "acme" }, { source: "acme" }]);
+    ).toEqual([{ source: "acme" }, { source: "acme" }, { source: "acme" }]);
 
     const up = await upstream();
     const records = up.records.map((r: any) => [r.type, r.name, r.content, r.proxied]);
@@ -203,16 +213,28 @@ describe("ACME 证书签发（M4b）", { timeout: 30_000 }, () => {
     // 节点确认应用后，订阅改用域名与公共 CA 校验
     await expect
       .poll(async () => (await proxies()).map((p) => p.name), { timeout: 5000 })
-      .toEqual(["Tokyo Hy2", "Tokyo CDN"]);
-    const [hy2, cdn] = await proxies();
+      .toEqual(["Tokyo Hy2", "Tokyo CDN", "Tokyo XCDN"]);
+    const [hy2, cdn, xcdn] = await proxies();
     expect(hy2).toMatchObject({ server: HOST, sni: HOST });
     expect(hy2.fingerprint).toBeUndefined();
     expect(cdn).toMatchObject({ server: CDN_HOST, port: 8443, servername: CDN_HOST });
-    // 分享链接：公共 CA 证书的 VLESS + WS 也可以输出
+    expect(xcdn).toMatchObject({
+      server: CDN_HOST,
+      port: 2053,
+      servername: CDN_HOST,
+      network: "xhttp",
+      "xhttp-opts": { host: CDN_HOST, path: "/xcdn", mode: "packet-up" },
+    });
+    // 分享链接：公共 CA 证书的 VLESS + WS / XHTTP 也可以输出，XHTTP 经 CDN 使用 packet-up
     const links = decodeLinks(await (await call(`/s/${token}?format=links`)).text());
-    expect(links).toHaveLength(2);
+    expect(links).toHaveLength(3);
     expect(links[1]).toContain(`@${CDN_HOST}:8443`);
+    expect(links[2]).toContain(`@${CDN_HOST}:2053`);
+    expect(new URL(links[2]!).searchParams.get("mode")).toBe("packet-up");
     expect(links.join("\n")).not.toContain("pinSHA256");
+    // sing-box 仍过滤 XHTTP
+    const sb = JSON.parse(await (await call(`/s/${token}?format=sing-box`)).text());
+    expect(sb.outbounds.filter((o: any) => o.server).map((o: any) => o.tag)).toEqual(["Tokyo Hy2", "Tokyo CDN"]);
 
     const detail = (await (await call(`/api/admin/nodes/${nodeId}`, { cookie })).json()) as any;
     expect(detail.dns).toEqual({ hostname: HOST, cdnHostname: CDN_HOST });

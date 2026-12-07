@@ -213,7 +213,12 @@ describe("渲染", () => {
       alpn: ["h3"],
       fingerprint: PIN,
     });
-    expect(mihomo[1]).toMatchObject({ network: "xhttp", "xhttp-opts": { path: "/p" }, fingerprint: PIN, tls: true });
+    expect(mihomo[1]).toMatchObject({
+      network: "xhttp",
+      "xhttp-opts": { host: "0a1b2c3d4e5f.invalid", path: "/p", mode: "auto" },
+      fingerprint: PIN,
+      tls: true,
+    });
     expect(mihomo[2]).toMatchObject({ network: "ws", "ws-opts": { path: "/p" }, servername: "0a1b2c3d4e5f.invalid" });
     expect(mihomo.some((p: any) => p.flow || p["skip-cert-verify"])).toBe(false);
 
@@ -240,9 +245,41 @@ describe("渲染", () => {
         tlsSettings: { serverName: "0a1b2c3d4e5f.invalid", pinnedPeerCertSha256: PIN, alpn: ["h3"] },
       },
     });
-    expect(xray[1].outbounds[0].streamSettings).toMatchObject({ network: "xhttp", xhttpSettings: { path: "/p" } });
+    expect(xray[1].outbounds[0].streamSettings).toMatchObject({
+      network: "xhttp",
+      xhttpSettings: { host: "0a1b2c3d4e5f.invalid", path: "/p", mode: "auto" },
+    });
     expect(xray[1].outbounds[0].settings.vnext[0].users[0]).not.toHaveProperty("flow");
     expect(JSON.stringify(xray)).not.toContain("allowInsecure");
+  });
+
+  it("XHTTP 指定 packet-up（经 CDN）在 mihomo、Xray JSON 与分享链接中生效", () => {
+    const cdnXhttp: SubscriptionProxy = {
+      name: "X CDN",
+      host: "node-cdn.example.com",
+      port: 443,
+      protocol: "vless",
+      credential: "c1b2d3e4-0000-4000-8000-000000000001",
+      flow: "",
+      transport: { type: "xhttp", path: "/x", mode: "packet-up" },
+      security: { type: "tls", serverName: "node-cdn.example.com", pin: null },
+    };
+    const mihomo = (parse(renderSubscription("mihomo", [cdnXhttp])) as any).proxies[0];
+    expect(mihomo).toMatchObject({
+      server: "node-cdn.example.com",
+      port: 443,
+      network: "xhttp",
+      servername: "node-cdn.example.com",
+      "xhttp-opts": { host: "node-cdn.example.com", path: "/x", mode: "packet-up" },
+    });
+    const xray = JSON.parse(renderSubscription("xray", [cdnXhttp]))[0].outbounds[0];
+    expect(xray.streamSettings).toMatchObject({
+      network: "xhttp",
+      xhttpSettings: { host: "node-cdn.example.com", path: "/x", mode: "packet-up" },
+    });
+    const link = new URL(atob(renderSubscription("links", [cdnXhttp])));
+    expect(link.searchParams.get("mode")).toBe("packet-up");
+    expect(link.searchParams.get("host")).toBe("node-cdn.example.com");
   });
 
   it("Hysteria2 端口跳跃：mihomo ports、sing-box server_ports、分享链接 mport；Xray JSON 只用入站端口", () => {

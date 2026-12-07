@@ -36,7 +36,7 @@ export function vlessTlsLink(input: {
   credential: string;
   host: string;
   port: number;
-  transport: { type: "xhttp" | "ws"; path: string };
+  transport: { type: "xhttp"; path: string; mode?: "auto" | "packet-up" } | { type: "ws"; path: string };
   serverName: string;
   pinSha256: string | null;
   name: string;
@@ -51,7 +51,7 @@ export function vlessTlsLink(input: {
     path: input.transport.path,
     host: input.serverName,
   });
-  if (input.transport.type === "xhttp") params.set("mode", "auto");
+  if (input.transport.type === "xhttp") params.set("mode", input.transport.mode ?? "auto");
   if (input.pinSha256) params.set("pcs", input.pinSha256);
   return `vless://${input.credential}@${hostPart(input.host)}:${input.port}?${params.toString()}#${encodeURIComponent(input.name)}`;
 }

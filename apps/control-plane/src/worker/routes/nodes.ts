@@ -499,7 +499,7 @@ export const nodeRoutes = new Hono<AppEnv>()
     const hop = body.kind === "hysteria2" ? body.hopPorts : null;
     const portError = await checkPorts(db, nodeId, body.kind, body.port, hop);
     if (portError) return c.json({ error: portError }, 409);
-    const cdn = body.kind === "vless-ws" && body.cdn;
+    const cdn = (body.kind === "vless-ws" || body.kind === "vless-xhttp") && body.cdn;
     const cdnError = await checkCdn(c.env.DB, cdn, body.port);
     if (cdnError) return c.json({ error: cdnError }, 400);
     const id = ulid();
@@ -528,7 +528,7 @@ export const nodeRoutes = new Hono<AppEnv>()
     const hop = body.kind === "hysteria2" ? body.hopPorts : null;
     const portError = await checkPorts(db, existing.nodeId, body.kind, body.port, hop, id);
     if (portError) return c.json({ error: portError }, 409);
-    const cdn = body.kind === "vless-ws" && body.cdn;
+    const cdn = (body.kind === "vless-ws" || body.kind === "vless-xhttp") && body.cdn;
     const cdnError = await checkCdn(c.env.DB, cdn, body.port);
     if (cdnError) return c.json({ error: cdnError }, 400);
     await db

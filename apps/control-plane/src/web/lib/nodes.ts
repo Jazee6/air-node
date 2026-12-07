@@ -54,8 +54,7 @@ export function inboundKindLabel(kind: InboundKind): string {
 export function inboundDetails(inbound: InboundItem): string {
   if (inbound.security.type === "reality") return inbound.security.serverNames.join(", ");
   const t = inbound.transport;
-  if (t.type === "ws" && inbound.cdn) return `${t.path} · CDN`;
-  if (t.type === "xhttp" || t.type === "ws") return t.path;
+  if (t.type === "xhttp" || t.type === "ws") return inbound.cdn ? `${t.path} · CDN` : t.path;
   if (t.type === "hysteria" && t.hopPorts) return `${t.hopPorts.start}-${t.hopPorts.end}`;
   return "—";
 }

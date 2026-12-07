@@ -62,6 +62,30 @@ describe("vlessTlsLink", () => {
       pcs: "ab".repeat(32),
     });
   });
+
+  it("XHTTP 指定 mode（经 CDN 使用 packet-up）", () => {
+    const link = new URL(
+      vlessTlsLink({
+        credential: "c1b2d3e4-0000-4000-8000-000000000001",
+        host: "node-cdn.example.com",
+        port: 443,
+        transport: { type: "xhttp", path: "/x", mode: "packet-up" },
+        serverName: "node-cdn.example.com",
+        pinSha256: null,
+        name: "X CDN",
+      }),
+    );
+    expect(Object.fromEntries(link.searchParams)).toEqual({
+      encryption: "none",
+      security: "tls",
+      sni: "node-cdn.example.com",
+      fp: "chrome",
+      type: "xhttp",
+      path: "/x",
+      host: "node-cdn.example.com",
+      mode: "packet-up",
+    });
+  });
 });
 
 describe("hysteria2Link", () => {
