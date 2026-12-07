@@ -1,7 +1,8 @@
 import { isLoopbackHost, parseWireGuardConfig } from "@airnode/domain";
 import { useForm } from "@tanstack/react-form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { CircleHelpIcon } from "lucide-react";
+import { useRef, useState } from "react";
 import * as v from "valibot";
 import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ApiError, api, unwrap } from "@/lib/api";
 import { type OutboundItem, chainTargetsQuery, formatCycleError, outboundTypeLabel } from "@/lib/outbounds";
 import { m } from "@/paraglide/messages.js";
@@ -253,7 +255,7 @@ function buildFormSchema(isEdit: boolean) {
     v.forward(
       v.check(
         (val) => val.type !== "wireguard" || parseReservedInput(val.reserved) !== "invalid",
-        m.outbound_wg_reserved(),
+        m.outbound_wg_reserved_hint(),
       ),
       ["reserved"],
     ),
@@ -469,6 +471,7 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
   const targets = useQuery(chainTargetsQuery);
   const [wgPaste, setWgPaste] = useState("");
   const [wgParseError, setWgParseError] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const form = useForm({
     defaultValues: initialValues(outbound),
@@ -526,7 +529,10 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
         void form.handleSubmit();
       }}
     >
-      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 py-0.5 sm:max-h-[60vh]">
+      <div
+        ref={scrollRef}
+        className="-mx-3 min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-0.5 pb-2 scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent sm:max-h-[70vh]"
+      >
         <FieldGroup>
           <form.Field name="name">
             {(field) => {
@@ -560,6 +566,7 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                     else if (next === "http") form.setFieldValue("port", "8080");
                     else if (next === "external_vless" || next === "external_hysteria2")
                       form.setFieldValue("port", "443");
+                    scrollRef.current?.scrollTo({ top: 0 });
                   }}
                 >
                   <SelectTrigger className="w-full">
@@ -682,7 +689,23 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                           const invalid = !field.state.meta.isValid;
                           return (
                             <Field data-invalid={invalid}>
-                              <FieldLabel htmlFor="wg-reserved">{m.outbound_wg_reserved()}</FieldLabel>
+                              <div className="flex items-center gap-1.5">
+                                <FieldLabel htmlFor="wg-reserved">{m.outbound_wg_reserved()}</FieldLabel>
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <button
+                                        type="button"
+                                        aria-label={m.outbound_wg_reserved_hint()}
+                                        className="inline-flex text-muted-foreground transition-colors hover:text-foreground"
+                                      />
+                                    }
+                                  >
+                                    <CircleHelpIcon className="size-3.5" />
+                                  </TooltipTrigger>
+                                  <TooltipContent>{m.outbound_wg_reserved_hint()}</TooltipContent>
+                                </Tooltip>
+                              </div>
                               <Input
                                 id="wg-reserved"
                                 className="font-mono"
