@@ -1,0 +1,17 @@
+{
+  "type": "diagnostic_result",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5TD6",
+  "requestId": "01JDV7Q4ZB8M6N1K2P3R4S5TD1",
+  "ok": true,
+  "kind": "outbound_ping",
+  "outboundTag": "01JDV7Q4ZB8M6N1K2P3R4S5TA1",
+  "durationMs": 215,
+  "data": {
+    "target": "https://www.gstatic.com/generate_204",
+    "reachable": true,
+    "connectMs": 42,
+    "ttfbMs": 135,
+    "statusCode": 204,
+    "exitIp": "104.28.1.2"
+  }
+}

@@ -1,8 +1,11 @@
 package xray
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -15,6 +18,11 @@ const (
 
 	// RelayEmailPrefix 标识受管链式出站注入落地入站的中继凭据，不归属任何用户，统计时忽略（ADR-0012）。
 	RelayEmailPrefix = "relay:"
+
+	// DiagInboundTag 是仅监听 127.0.0.1 的内部诊断回环 socks 入站 tag（ADR-0014）。
+	DiagInboundTag = "__airnode_diag"
+	// DiagUserPrefix 是内部诊断 socks 账号前缀（不含冒号以兼容 URL 凭据解析），统计时忽略。
+	DiagUserPrefix = "diag_"
 
 	defaultClientFingerprint = "chrome"
 	defaultWireGuardMTU      = 1280
@@ -48,6 +56,67 @@ func RelayEmail(id string) string { return RelayEmailPrefix + id }
 // IsRelayEmail 判断 email 是否属于受管链式出站的中继凭据。
 func IsRelayEmail(email string) bool { return strings.HasPrefix(email, RelayEmailPrefix) }
 
+// DiagUsername 返回内部诊断 socks 入站对应目标出站的认证用户名。
+func DiagUsername(token, outboundTag string) string {
+	return DiagUserPrefix + token + "_" + outboundTag
+}
+
+// IsDiagUser 判断账号是否属于内部诊断探测入站，统计时忽略。
+func IsDiagUser(email string) bool { return strings.HasPrefix(email, DiagUserPrefix) }
+
+// DiagProbeConfig 描述仅绑定 127.0.0.1 的内部诊断 socks 入站（每进程随机端口与 128 位凭据，ADR-0014）。
+type DiagProbeConfig struct {
+	Port     int
+	Token    string
+	Password string
+}
+
+// Address 返回内部诊断回环 socks 监听地址。
+func (d *DiagProbeConfig) Address() string {
+	return fmt.Sprintf("127.0.0.1:%d", d.Port)
+}
+
+// Username 返回指定出站 tag 对应的 SOCKS5 用户名。
+func (d *DiagProbeConfig) Username(outboundTag string) string {
+	if outboundTag == "" {
+		outboundTag = "direct"
+	}
+	return DiagUsername(d.Token, outboundTag)
+}
+
+// NewDiagProbe 分配一个未与 avoid 冲突的回环端口，并生成 128 位随机 Token 与 Password。
+func NewDiagProbe(avoid map[int]bool) (*DiagProbeConfig, error) {
+	var port int
+	for i := 0; i < 16; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, fmt.Errorf("allocate diag probe port: %w", err)
+		}
+		p := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		if p != 10085 && !avoid[p] {
+			port = p
+			break
+		}
+	}
+	if port == 0 {
+		return nil, fmt.Errorf("failed to allocate free loopback port for diag probe")
+	}
+	tok := make([]byte, 16)
+	pass := make([]byte, 16)
+	if _, err := rand.Read(tok); err != nil {
+		return nil, err
+	}
+	if _, err := rand.Read(pass); err != nil {
+		return nil, err
+	}
+	return &DiagProbeConfig{
+		Port:     port,
+		Token:    hex.EncodeToString(tok),
+		Password: hex.EncodeToString(pass),
+	}, nil
+}
+
 type obj = map[string]any
 
 // Options 是渲染配置时用到的本节点资源。
@@ -58,6 +127,8 @@ type Options struct {
 	// AcmeCert 与 AcmeKey 是控制面签发的证书（链）与对应私钥；有入站引用 acme 证书时必须提供
 	AcmeCert string
 	AcmeKey  string
+	// Diag 为非 nil 时渲染内部回环 socks 探测入站，并在第 1 层路由与 finalRules 中与 10085 一并封禁
+	Diag *DiagProbeConfig
 }
 
 // Render 把期望状态渲染为完整的 Xray 配置（Agent 完全接管 Xray 配置）。
@@ -76,10 +147,15 @@ func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 		inbounds = append(inbounds, inbound)
 	}
 
-	// 无条件禁止代理流量访问本机未认证的 Xray gRPC API（置于 allow 之前，
+	// 无条件禁止代理流量访问本机未认证的 Xray gRPC API 与内部诊断回环端口（置于 allow 之前，
 	// 同时配置在 routing.rules 与 freedom finalRules 以覆盖直接 IP 与 DNS 解析后的回环目标）
-	apiFinalBlock := obj{"action": "block", "ip": apiLoopbackCIDRs, "port": apiPort}
-	// freedom 默认对 vless 等入站屏蔽私网地址；关闭“屏蔽内网”时需显式放行（API 端口仍禁止）
+	blockedPorts := apiPort
+	diagEnabled := opts.Diag != nil && opts.Diag.Port > 0 && opts.Diag.Token != "" && opts.Diag.Password != ""
+	if diagEnabled {
+		blockedPorts = fmt.Sprintf("%s,%d", apiPort, opts.Diag.Port)
+	}
+	apiFinalBlock := obj{"action": "block", "ip": apiLoopbackCIDRs, "port": blockedPorts}
+	// freedom 默认对 vless 等入站屏蔽私网地址；关闭“屏蔽内网”时需显式放行（API 与诊断端口仍禁止）
 	var finalRules []any
 	if state.Routing.BlockPrivate {
 		finalRules = []any{apiFinalBlock, obj{"action": "block", "ip": privateCIDRs}}
@@ -143,9 +219,9 @@ func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 		}
 	}
 
-	// 第 1 层：无条件封禁本机 Xray API
+	// 第 1 层：无条件封禁本机 Xray API 与内部诊断回环端口
 	rules := []any{
-		obj{"ip": apiLoopbackCIDRs, "port": apiPort, "outboundTag": "block"},
+		obj{"ip": apiLoopbackCIDRs, "port": blockedPorts, "outboundTag": "block"},
 	}
 	// 第 2 层：全局安全开关（屏蔽内网 / BT）
 	if state.Routing.BlockPrivate {
@@ -153,6 +229,37 @@ func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 	}
 	if state.Routing.BlockBittorrent {
 		rules = append(rules, obj{"protocol": []string{"bittorrent"}, "outboundTag": "block"})
+	}
+	// 内部回环诊断入站：按认证用户名分发到指定出站（在用户第 3/4 层规则之前，避免被普通分流劫持）
+	if diagEnabled {
+		diagTags := make([]string, 0, 1+len(state.Outbounds))
+		diagTags = append(diagTags, "direct")
+		for _, o := range state.Outbounds {
+			diagTags = append(diagTags, o.Tag)
+		}
+		accounts := make([]any, 0, len(diagTags))
+		for _, tag := range diagTags {
+			user := opts.Diag.Username(tag)
+			accounts = append(accounts, obj{"user": user, "pass": opts.Diag.Password})
+			rules = append(rules, obj{
+				"inboundTag":  []string{DiagInboundTag},
+				"user":        []string{user},
+				"outboundTag": tag,
+			})
+		}
+		rules = append(rules, obj{"inboundTag": []string{DiagInboundTag}, "outboundTag": "block"})
+		inbounds = append(inbounds, obj{
+			"tag":      DiagInboundTag,
+			"listen":   "127.0.0.1",
+			"port":     opts.Diag.Port,
+			"protocol": "socks",
+			"settings": obj{
+				"auth":      "password",
+				"userLevel": 1,
+				"accounts":  accounts,
+				"udp":       false,
+			},
+		})
 	}
 	// 第 3 & 4 层：节点级规则 + 全局自定义规则（控制面已按优先级排序拼接）
 	domainStrategy := "AsIs"

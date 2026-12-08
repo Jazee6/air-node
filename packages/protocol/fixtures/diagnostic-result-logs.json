@@ -1,0 +1,13 @@
+{
+  "type": "diagnostic_result",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5TD4",
+  "requestId": "01JDV7Q4ZB8M6N1K2P3R4S5TD1",
+  "ok": true,
+  "kind": "xray_logs",
+  "durationMs": 4,
+  "data": {
+    "lines": "2026/05/01 12:00:00 [Warning] core: Xray 26.11.9 started\n",
+    "truncated": false,
+    "bytes": 57
+  }
+}

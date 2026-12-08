@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/Jazee6/air-node/agent/internal/diag"
 	"github.com/Jazee6/air-node/agent/internal/helper"
 	"github.com/Jazee6/air-node/agent/internal/identity"
 	"github.com/Jazee6/air-node/agent/internal/ledger"
@@ -97,6 +98,13 @@ type Agent struct {
 	// HasDefaultRoute 报告本机是否有指定协议族的默认路由，测试时可替换
 	HasDefaultRoute func(family string) (known bool, has bool)
 
+	// AgentLogs 保留 Agent slog 最近 32 KiB 的内存日志尾部，供节点诊断读取（ADR-0014）
+	AgentLogs *diag.RingBuffer
+	// DiagTargets / DiagLimits / DiagAllowLoopback 仅用于单元测试替换预设探测目标与硬限
+	DiagTargets       diag.ProbeTargets
+	DiagLimits        diag.SpeedtestLimits
+	DiagAllowLoopback bool
+
 	// RetryInterval 是应用失败后的重试间隔，默认 30 秒
 	RetryInterval time.Duration
 	// VersionRetryInterval 是下载 Xray 目标版本失败（例如网络问题）后的重试间隔，默认 10 分钟
@@ -120,6 +128,8 @@ type Agent struct {
 	ipLimiter *ipLimiter
 	// capped 为 true 时 Xray 因节点超限而停止
 	capped atomic.Bool
+	// diagRunning 是单节点异步诊断并发锁（并发上限 1，ADR-0014）
+	diagRunning atomic.Bool
 	// ipState 保存双栈公网地址探测的失败计数与清理状态
 	ipState ipProbeState
 }
@@ -361,6 +371,13 @@ func (a *Agent) session(parent context.Context) error {
 		case *protocol.UpgradeAgent:
 			a.requestUpgrade(m)
 			continue
+		case *protocol.RunDiagnostic:
+			// 不阻塞读循环与 worker 队列
+			go a.handleRunDiagnostic(ctx, m)
+			continue
+		case *protocol.StartDiagnostic:
+			a.handleStartDiagnostic(ctx, m)
+			continue
 		}
 		// 应用可能很慢（例如首次下载 Xray），不能阻塞读循环，否则心跳超时会断开连接
 		select {
@@ -579,7 +596,11 @@ func (a *Agent) hello() protocol.Hello {
 		Hostname:        hostname,
 
 		SelfSignedCertificate: a.SelfSigned,
-		Capabilities:          []string{protocol.CapabilityOutboundsV2, protocol.CapabilityIPLimitV2},
+		Capabilities: []string{
+			protocol.CapabilityOutboundsV2,
+			protocol.CapabilityIPLimitV2,
+			protocol.CapabilityDiagnosticsV2,
+		},
 	}
 }
 

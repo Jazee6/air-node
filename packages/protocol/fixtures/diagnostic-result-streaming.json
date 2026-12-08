@@ -1,0 +1,21 @@
+{
+  "type": "diagnostic_result",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5TD7",
+  "jobId": "01JDV7Q4ZB8M6N1K2P3R4S5TJ1",
+  "ok": true,
+  "kind": "streaming_unlock",
+  "outboundTag": "direct",
+  "durationMs": 2840,
+  "data": {
+    "exitIp": "203.0.113.10",
+    "items": [
+      { "platform": "netflix", "status": "native", "region": "JP", "latencyMs": 320 },
+      { "platform": "disney", "status": "unavailable", "latencyMs": 410 },
+      { "platform": "youtube", "status": "native", "region": "JP", "latencyMs": 190 },
+      { "platform": "openai", "status": "native", "region": "JP", "latencyMs": 260 },
+      { "platform": "claude", "status": "native", "region": "JP", "latencyMs": 240 },
+      { "platform": "tiktok", "status": "native", "region": "JP", "latencyMs": 310 },
+      { "platform": "gemini", "status": "native", "region": "JP", "latencyMs": 205 }
+    ]
+  }
+}

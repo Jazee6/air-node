@@ -50,7 +50,7 @@ func TestHelloRequestsFullSyncWithoutNodeTraffic(t *testing.T) {
 func TestHelloReportsCapabilities(t *testing.T) {
 	a := &Agent{Xray: &fakeXray{}}
 	caps := a.hello().Capabilities
-	if len(caps) != 2 || caps[0] != protocol.CapabilityOutboundsV2 || caps[1] != protocol.CapabilityIPLimitV2 {
-		t.Fatalf("capabilities = %v, want [%q %q]", caps, protocol.CapabilityOutboundsV2, protocol.CapabilityIPLimitV2)
+	if len(caps) != 3 || caps[0] != protocol.CapabilityOutboundsV2 || caps[1] != protocol.CapabilityIPLimitV2 || caps[2] != protocol.CapabilityDiagnosticsV2 {
+		t.Fatalf("capabilities = %v, want [%q %q %q]", caps, protocol.CapabilityOutboundsV2, protocol.CapabilityIPLimitV2, protocol.CapabilityDiagnosticsV2)
 	}
 }

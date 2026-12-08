@@ -20,6 +20,16 @@ export const OFFLINE_AFTER_MS = 3 * 60 * 1000;
 export const LIVE_USAGE_TIMEOUT_MS = 3000;
 /** DO 等待 Agent 生成 CSR 的时长（生成 P-256 私钥只需毫秒级，余量留给网络） */
 export const CSR_TIMEOUT_MS = 15_000;
+/** 同步节点诊断等待 Agent 回复的上限（ADR-0014） */
+export const SYNC_DIAGNOSTIC_TIMEOUT_MS = 8_000;
+/** 异步节点诊断等待 Agent 确认接收（diagnostic_accepted）的上限 */
+export const ASYNC_DIAGNOSTIC_ACCEPT_TIMEOUT_MS = 5_000;
+/** 异步节点诊断结果在 DO 存储 diag:current 中的保留时长（10 分钟 TTL） */
+export const ASYNC_DIAGNOSTIC_TTL_MS = 10 * 60_000;
+/** 异步节点诊断处于 running 状态超过此时长未收到结果即视为超时释放并发锁 */
+export const ASYNC_DIAGNOSTIC_STALE_RUNNING_MS = 60_000;
+/** 带宽测速要求距节点流量上限的最小余量（200 MiB，ADR-0014） */
+export const SPEEDTEST_MIN_REMAINING_BYTES = 200 * 1024 * 1024;
 
 /** 总览中“即将超额”：已用流量达到配额的这个比例 */
 export const NEAR_QUOTA_RATIO = 0.8;

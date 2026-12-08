@@ -328,6 +328,41 @@ func (t *Tracker) overCapLocked() bool {
 	return t.cfg != nil && t.cfg.CapBytes != nil && t.measured && t.bytesLocked() >= *t.cfg.CapBytes
 }
 
+// Snapshot 是节点流量的只读摘要，供运行自检与受控测速余量校验使用（ADR-0014）。
+type Snapshot struct {
+	Configured     bool
+	Measured       bool
+	OverCap        bool
+	UsedBytes      int64
+	CapBytes       *int64
+	RemainingBytes *int64
+	Interface      string
+}
+
+// Snapshot 返回当前节点流量与上限余量快照。
+func (t *Tracker) Snapshot() Snapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cfg == nil {
+		return Snapshot{}
+	}
+	used := t.bytesLocked()
+	snap := Snapshot{
+		Configured: true,
+		Measured:   t.measured,
+		OverCap:    t.overCapLocked(),
+		UsedBytes:  used,
+		Interface:  t.st.Interface,
+	}
+	if t.cfg.CapBytes != nil {
+		capVal := *t.cfg.CapBytes
+		snap.CapBytes = &capVal
+		rem := max(int64(0), capVal-used)
+		snap.RemainingBytes = &rem
+	}
+	return snap
+}
+
 // Report 返回随 status 上报的节点流量；无法统计时返回原因。控制面未下发配置时两者都为空。
 func (t *Tracker) Report() (*protocol.NodeTrafficReport, string) {
 	t.mu.Lock()

@@ -34,6 +34,8 @@ type Manager struct {
 
 	// Options 是渲染配置时用到的本节点资源（自签证书）；acme 证书的路径由 Certs 按期望状态填入
 	Options Options
+	// EnableDiagProbe 为 true 时自动分配每进程随机 127.0.0.1 回环探测入站与 128 位认证凭据（ADR-0014）
+	EnableDiagProbe bool
 	// Certs 安装控制面签发的证书；为 nil 时不支持 acme 证书
 	Certs CertStore
 
@@ -54,7 +56,9 @@ type Manager struct {
 	users    []protocol.User
 	proc     *process
 	ownedAPI *API
+	diag     *DiagProbeConfig
 	output   ringBuffer
+	logs     ringBuffer
 }
 
 // CertStore 安装控制面签发的证书（tlscert.ACME）。
@@ -167,8 +171,52 @@ func (m *Manager) Apply(ctx context.Context, state protocol.DesiredState) error 
 	return &VersionError{Version: state.XrayVersion, Current: current, Transient: transient, Err: err}
 }
 
+// DiagProbe 返回当前生效的内部诊断回环探测入站配置；未启用或尚未初始化时为 nil。
+func (m *Manager) DiagProbe() *DiagProbeConfig {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.diag != nil {
+		cp := *m.diag
+		return &cp
+	}
+	if m.Options.Diag != nil {
+		cp := *m.Options.Diag
+		return &cp
+	}
+	return nil
+}
+
+func (m *Manager) ensureDiagProbe(inbounds []protocol.Inbound) (*DiagProbeConfig, error) {
+	avoid := make(map[int]bool, len(inbounds))
+	for _, in := range inbounds {
+		avoid[in.Port] = true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Options.Diag != nil {
+		return m.Options.Diag, nil
+	}
+	if !m.EnableDiagProbe {
+		return nil, nil
+	}
+	if m.diag != nil && !avoid[m.diag.Port] {
+		return m.diag, nil
+	}
+	cfg, err := NewDiagProbe(avoid)
+	if err != nil {
+		return nil, err
+	}
+	m.diag = cfg
+	return cfg, nil
+}
+
 func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err error) {
 	opts := m.Options
+	if diagCfg, err := m.ensureDiagProbe(state.Inbounds); err != nil {
+		return err
+	} else if diagCfg != nil {
+		opts.Diag = diagCfg
+	}
 	if state.AcmeCertificate != nil {
 		if m.Certs == nil {
 			return errors.New("acme certificates are not supported")
@@ -436,7 +484,7 @@ func (m *Manager) startLocked(bin string) error {
 	if m.Stdout != nil {
 		out = m.Stdout
 	}
-	out = io.MultiWriter(out, &m.output)
+	out = io.MultiWriter(out, &m.output, &m.logs)
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start xray: %w", err)
@@ -497,34 +545,58 @@ func tail(s string, n int) string {
 	return "…" + s[start:]
 }
 
-// ringBuffer 保留 Xray 最近的输出，用于在 ack 中报告启动失败的原因
-type ringBuffer struct {
-	mu  sync.Mutex
-	buf []byte
+// Logs 返回 Xray 最近 32 KiB 的内存日志尾部及是否发生过截断（跨重启保留）。
+func (m *Manager) Logs() (string, bool) {
+	return m.logs.Snapshot()
 }
 
-const ringSize = 4096
+// ringBuffer 保留 Xray 最近的输出，用于启动失败报告与诊断日志尾部
+type ringBuffer struct {
+	mu        sync.Mutex
+	buf       []byte
+	truncated bool
+}
+
+const ringSize = protocol.MaxDiagnosticLogBytes
 
 func (r *ringBuffer) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(p) >= ringSize {
+		r.buf = append(r.buf[:0], p[len(p)-ringSize:]...)
+		r.truncated = true
+		return len(p), nil
+	}
 	r.buf = append(r.buf, p...)
 	if len(r.buf) > ringSize {
 		r.buf = append([]byte(nil), r.buf[len(r.buf)-ringSize:]...)
+		r.truncated = true
 	}
 	return len(p), nil
 }
 
 func (r *ringBuffer) String() string {
+	s, _ := r.Snapshot()
+	return s
+}
+
+func (r *ringBuffer) Snapshot() (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return string(r.buf)
+	b := r.buf
+	truncated := r.truncated
+	for len(b) > 0 && !utf8.RuneStart(b[0]) {
+		b = b[1:]
+		truncated = true
+	}
+	return string(b), truncated
 }
 
 func (r *ringBuffer) Reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.buf = nil
+	r.truncated = false
 }
 
 // candidatePath 返回待测试配置的路径。Xray 按扩展名判断配置格式，必须保留 .json 后缀。

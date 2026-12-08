@@ -1,4 +1,10 @@
 import {
+  ASYNC_DIAGNOSTIC_KINDS,
+  DIAGNOSTIC_KINDS,
+  type AsyncDiagnosticKind,
+  type SyncDiagnosticKind,
+} from "@airnode/protocol";
+import {
   collectReferencedOutboundIds,
   compileNodeRoutingRules,
   dayStarts,
@@ -28,7 +34,7 @@ import { agentUpgradable } from "../../shared/settings.ts";
 import { latestAgentVersion } from "../agent-release.ts";
 import { isStagingDirectory, readCertificateSettings } from "../certificate-settings.ts";
 import { certificateJob, nodeHostnames, reconcileCertificates, removeNodeDns } from "../certificates.ts";
-import { ENROLLMENT_TOKEN_TTL_MS, RESERVED_PORTS } from "../constants.ts";
+import { ENROLLMENT_TOKEN_TTL_MS, RESERVED_PORTS, SPEEDTEST_MIN_REMAINING_BYTES } from "../constants.ts";
 import { type Db, getDb, schema } from "../db/index.ts";
 import type { InboundSecurity, InboundTransport } from "../db/schema.ts";
 import { enrolledNodeIds, nodeConnection, pushDesiredState } from "../desired-state.ts";
@@ -58,6 +64,18 @@ const NodeInput = v.object({
 });
 
 const CloneInput = v.object({ nodeId: v.pipe(v.string(), v.minLength(1)), port: Port });
+const DiagnosticJobParam = v.object({
+  id: v.pipe(v.string(), v.minLength(1)),
+  jobId: v.pipe(v.string(), v.minLength(1)),
+});
+const DiagnosticInput = v.object({
+  kind: v.picklist(DIAGNOSTIC_KINDS),
+  outboundTag: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(64))),
+});
+
+function isAsyncDiagnosticKind(kind: (typeof DIAGNOSTIC_KINDS)[number]): kind is AsyncDiagnosticKind {
+  return (ASYNC_DIAGNOSTIC_KINDS as readonly string[]).includes(kind);
+}
 
 type NodeRow = typeof schema.node.$inferSelect;
 type InboundRow = typeof schema.inbound.$inferSelect;
@@ -326,14 +344,14 @@ export const nodeRoutes = new Hono<AppEnv>()
     );
     const refIds = collectReferencedOutboundIds(node.defaultOutboundId, compiled);
     const chainWarnings: Array<{ outboundId: string; outboundName: string; reason: string }> = [];
+    let boundOutbounds: Array<{ id: string; name: string; type: string }> = [];
     if (refIds.length > 0) {
-      const refOutbounds = await db
-        .select()
-        .from(schema.outbound)
-        .where(and(inArray(schema.outbound.id, refIds), eq(schema.outbound.type, "managed_chain")));
-      if (refOutbounds.length > 0) {
-        const resolved = await resolveOutbounds(c.env.DB, refOutbounds);
-        for (const out of refOutbounds) {
+      const refOutbounds = await db.select().from(schema.outbound).where(inArray(schema.outbound.id, refIds));
+      boundOutbounds = refOutbounds.map((o) => ({ id: o.id, name: o.name, type: o.type }));
+      const chainOutbounds = refOutbounds.filter((o) => o.type === "managed_chain");
+      if (chainOutbounds.length > 0) {
+        const resolved = await resolveOutbounds(c.env.DB, chainOutbounds);
+        for (const out of chainOutbounds) {
           const synth = resolved.get(out.id);
           if (synth && !synth.ok) {
             chainWarnings.push({ outboundId: out.id, outboundName: out.name, reason: synth.reason });
@@ -346,6 +364,7 @@ export const nodeRoutes = new Hono<AppEnv>()
       usesV2 && node.agentPublicKey !== null && !live.capabilities.includes("outbounds-v2");
     const v2IpLimitUnsupported =
       Boolean(limitedGrantedUser) && node.agentPublicKey !== null && !live.capabilities.includes("ip-limit-v2");
+    const diagnosticsSupported = live.capabilities.includes("diagnostics-v2");
 
     // 当前处于在线 IP 上限冷却暂停中的用户摘要（读 DO status，不落 D1；仅非空时查用户名）
     const now = Date.now();
@@ -370,9 +389,11 @@ export const nodeRoutes = new Hono<AppEnv>()
       ...presentNode(node, live, traffic),
       inbounds: inbounds.map(presentInbound),
       routingRules: nodeRules,
+      boundOutbounds,
       chainWarnings,
       v2OutboundsUnsupported,
       v2IpLimitUnsupported,
+      diagnosticsSupported,
       ipLimitedUsers,
       certificate: presentCertificate(certs.find((x) => x.source === "self-signed")),
       acmeCertificate: presentAcmeCertificate(certs.find((x) => x.source === "acme")),
@@ -582,6 +603,75 @@ export const nodeRoutes = new Hono<AppEnv>()
     const res = await nodeConnection(c.env, id).upgradeAgent(latest);
     if ("error" in res) return c.json({ error: res.error }, 409);
     return c.json({ id: res.id, version: latest });
+  })
+  /** 节点诊断：同步（日志尾部、运行自检、出站连通性）与异步（流媒体解锁、受控测速），0 次 D1 写入（ADR-0014） */
+  .post("/nodes/:id/diagnostics", vValidator("param", IdParam), vValidator("json", DiagnosticInput), async (c) => {
+    const { id } = c.req.valid("param");
+    const { kind, outboundTag } = c.req.valid("json");
+    const db = getDb(c.env.DB);
+    const node = await db
+      .select({ ...nodeTrafficColumns, agentPublicKey: schema.node.agentPublicKey })
+      .from(schema.node)
+      .where(eq(schema.node.id, id))
+      .get();
+    if (!node) return c.json({ error: "not_found" }, 404);
+    if (!node.agentPublicKey) return c.json({ error: "node_offline" }, 409);
+
+    const stub = nodeConnection(c.env, id);
+    if (!isAsyncDiagnosticKind(kind)) {
+      const res = await stub.runDiagnostic(kind as SyncDiagnosticKind, outboundTag);
+      if ("error" in res) {
+        const status = res.error === "diagnostic_timeout" ? 504 : res.error === "outbound_not_found" ? 400 : 409;
+        return c.json({ error: res.error }, status);
+      }
+      return c.json({ mode: "sync" as const, result: res.result });
+    }
+
+    if (kind === "speedtest") {
+      const settings = await readSettings(c.env.DB);
+      const traffic = (await nodeTrafficViews(c.env.DB, [node], settings.timezone)).get(id);
+      if (traffic?.overCap) return c.json({ error: "node_over_cap" }, 409);
+      if (traffic?.capBytes !== null && traffic !== undefined) {
+        const remaining = traffic.capBytes - traffic.bytes;
+        if (remaining < SPEEDTEST_MIN_REMAINING_BYTES) {
+          return c.json({ error: "node_traffic_insufficient" }, 409);
+        }
+      }
+    }
+
+    const res = await stub.startDiagnostic(kind, outboundTag);
+    if ("error" in res) {
+      const status = res.error === "diagnostic_timeout" ? 504 : res.error === "outbound_not_found" ? 400 : 409;
+      return c.json({ error: res.error, ...(res.activeJobId ? { activeJobId: res.activeJobId } : {}) }, status);
+    }
+    return c.json({ mode: "async" as const, job: res.job }, 202);
+  })
+  /** 读取该节点当前（或最近 10 分钟内）的异步诊断状态，0 次 D1 写入 */
+  .get("/nodes/:id/diagnostics/current", vValidator("param", IdParam), async (c) => {
+    const { id } = c.req.valid("param");
+    const node = await getDb(c.env.DB)
+      .select({ id: schema.node.id, agentPublicKey: schema.node.agentPublicKey })
+      .from(schema.node)
+      .where(eq(schema.node.id, id))
+      .get();
+    if (!node) return c.json({ error: "not_found" }, 404);
+    if (!node.agentPublicKey) return c.json({ job: null });
+    const job = await nodeConnection(c.env, id).getDiagnostic();
+    return c.json({ job });
+  })
+  /** 轮询指定 jobId 的异步诊断结果，0 次 D1 写入 */
+  .get("/nodes/:id/diagnostics/:jobId", vValidator("param", DiagnosticJobParam), async (c) => {
+    const { id, jobId } = c.req.valid("param");
+    const node = await getDb(c.env.DB)
+      .select({ id: schema.node.id, agentPublicKey: schema.node.agentPublicKey })
+      .from(schema.node)
+      .where(eq(schema.node.id, id))
+      .get();
+    if (!node) return c.json({ error: "not_found" }, 404);
+    if (!node.agentPublicKey) return c.json({ error: "not_found" }, 404);
+    const job = await nodeConnection(c.env, id).getDiagnostic(jobId);
+    if (!job) return c.json({ error: "not_found" }, 404);
+    return c.json({ job });
   })
   /** 节点最近的事件：上下线、节点超限、超限解除与流量预警 */
   .get("/nodes/:id/events", vValidator("param", IdParam), async (c) => {

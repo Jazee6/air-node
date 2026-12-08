@@ -657,6 +657,215 @@ export const CsrMessage = v.object({
 });
 export type CsrMessage = v.InferOutput<typeof CsrMessage>;
 
+/** 同步节点诊断类型（ADR-0014） */
+export const SYNC_DIAGNOSTIC_KINDS = ["xray_logs", "agent_logs", "self_check", "outbound_ping"] as const;
+export type SyncDiagnosticKind = (typeof SYNC_DIAGNOSTIC_KINDS)[number];
+
+/** 异步节点诊断类型（ADR-0014） */
+export const ASYNC_DIAGNOSTIC_KINDS = ["streaming_unlock", "speedtest"] as const;
+export type AsyncDiagnosticKind = (typeof ASYNC_DIAGNOSTIC_KINDS)[number];
+
+/** 全部节点诊断类型 */
+export const DIAGNOSTIC_KINDS = [...SYNC_DIAGNOSTIC_KINDS, ...ASYNC_DIAGNOSTIC_KINDS] as const;
+export type DiagnosticKind = (typeof DIAGNOSTIC_KINDS)[number];
+
+/** 流媒体与 AI 服务解锁检测预设平台 */
+export const STREAMING_PLATFORMS = ["netflix", "disney", "youtube", "openai", "claude", "tiktok", "gemini"] as const;
+export type StreamingPlatform = (typeof STREAMING_PLATFORMS)[number];
+
+/** 解锁检测结果级别 */
+export const UNLOCK_STATUSES = ["native", "dns", "unavailable", "failed"] as const;
+export type UnlockStatus = (typeof UNLOCK_STATUSES)[number];
+
+/** 节点诊断日志尾部上限（32 KiB）与单次诊断结果 JSON 体积上限（64 KiB） */
+export const MAX_DIAGNOSTIC_LOG_BYTES = 32 * 1024;
+export const MAX_DIAGNOSTIC_RESULT_BYTES = 64 * 1024;
+
+export const LogsDiagnosticData = v.object({
+  lines: v.pipe(v.string(), v.maxLength(MAX_DIAGNOSTIC_LOG_BYTES)),
+  truncated: v.boolean(),
+  bytes: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(MAX_DIAGNOSTIC_LOG_BYTES)),
+});
+export type LogsDiagnosticData = v.InferOutput<typeof LogsDiagnosticData>;
+
+export const SelfCheckInbound = v.object({
+  tag: Id,
+  protocol: v.pipe(v.string(), v.minLength(1), v.maxLength(32)),
+  port: Port,
+  network: v.picklist(["tcp", "udp"]),
+  listening: v.boolean(),
+  error: v.optional(v.pipe(v.string(), v.maxLength(256))),
+});
+export type SelfCheckInbound = v.InferOutput<typeof SelfCheckInbound>;
+
+export const SelfCheckCertInfo = v.object({
+  dnsNames: v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(253))), v.maxLength(16)),
+  fingerprintSha256: CertSha256,
+  notAfter: Timestamp,
+});
+export type SelfCheckCertInfo = v.InferOutput<typeof SelfCheckCertInfo>;
+
+export const SelfCheckDiagnosticData = v.object({
+  checkedAt: Timestamp,
+  clockOffsetMs: v.optional(v.pipe(v.number(), v.integer())),
+  xray: v.object({
+    running: v.boolean(),
+    version: v.nullable(v.string()),
+    configSummary: v.object({
+      inboundsCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+      outboundsCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+      routingRulesCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+      usersCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+      relayCredentialsCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+      defaultOutbound: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
+      domainStrategy: v.pipe(v.string(), v.minLength(1), v.maxLength(32)),
+      blockPrivate: v.boolean(),
+      blockBittorrent: v.boolean(),
+    }),
+  }),
+  inbounds: v.pipe(v.array(SelfCheckInbound), v.maxLength(128)),
+  certificates: v.object({
+    selfSigned: v.optional(SelfCheckCertInfo),
+    acme: v.optional(SelfCheckCertInfo),
+  }),
+  helper: v.optional(HelperStatus),
+  nodeTraffic: v.optional(
+    v.object({
+      overCap: v.boolean(),
+      usedBytes: Bytes,
+      capBytes: v.nullable(Bytes),
+      remainingBytes: v.nullable(Bytes),
+      interface: v.pipe(v.string(), v.maxLength(64)),
+    }),
+  ),
+});
+export type SelfCheckDiagnosticData = v.InferOutput<typeof SelfCheckDiagnosticData>;
+
+export const OutboundPingDiagnosticData = v.object({
+  target: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  reachable: v.boolean(),
+  connectMs: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  ttfbMs: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  statusCode: v.optional(v.pipe(v.number(), v.integer(), v.minValue(100), v.maxValue(599))),
+  exitIp: v.optional(v.pipe(v.string(), v.maxLength(64))),
+  error: v.optional(v.pipe(v.string(), v.maxLength(512))),
+});
+export type OutboundPingDiagnosticData = v.InferOutput<typeof OutboundPingDiagnosticData>;
+
+export const StreamingUnlockItem = v.object({
+  platform: v.picklist(STREAMING_PLATFORMS),
+  status: v.picklist(UNLOCK_STATUSES),
+  region: v.optional(v.pipe(v.string(), v.maxLength(32))),
+  detail: v.optional(v.pipe(v.string(), v.maxLength(256))),
+  latencyMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
+});
+export type StreamingUnlockItem = v.InferOutput<typeof StreamingUnlockItem>;
+
+export const StreamingUnlockDiagnosticData = v.object({
+  exitIp: v.optional(v.pipe(v.string(), v.maxLength(64))),
+  items: v.pipe(v.array(StreamingUnlockItem), v.maxLength(16)),
+});
+export type StreamingUnlockDiagnosticData = v.InferOutput<typeof StreamingUnlockDiagnosticData>;
+
+export const SpeedtestDiagnosticData = v.object({
+  provider: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
+  exitIp: v.optional(v.pipe(v.string(), v.maxLength(64))),
+  downloadBytes: Bytes,
+  downloadMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  downloadBps: v.pipe(v.number(), v.minValue(0)),
+  uploadBytes: Bytes,
+  uploadMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  uploadBps: v.pipe(v.number(), v.minValue(0)),
+  totalBytes: Bytes,
+  error: v.optional(v.pipe(v.string(), v.maxLength(512))),
+});
+export type SpeedtestDiagnosticData = v.InferOutput<typeof SpeedtestDiagnosticData>;
+
+export const DiagnosticData = v.union([
+  LogsDiagnosticData,
+  SelfCheckDiagnosticData,
+  OutboundPingDiagnosticData,
+  StreamingUnlockDiagnosticData,
+  SpeedtestDiagnosticData,
+]);
+export type DiagnosticData = v.InferOutput<typeof DiagnosticData>;
+
+/** C→A：同步节点诊断请求（≤ 8s，ADR-0014） */
+export const RunDiagnosticMessage = v.object({
+  type: v.literal("run_diagnostic"),
+  id: Id,
+  kind: v.picklist(SYNC_DIAGNOSTIC_KINDS),
+  outboundTag: v.optional(Id),
+  /** 控制面发送时刻（毫秒时间戳），用于 self_check 计算时钟偏差 */
+  sentAt: v.optional(Timestamp),
+});
+export type RunDiagnosticMessage = v.InferOutput<typeof RunDiagnosticMessage>;
+
+/** C→A：异步节点诊断请求（流媒体解锁 / 受控测速，ADR-0014） */
+export const StartDiagnosticMessage = v.object({
+  type: v.literal("start_diagnostic"),
+  id: Id,
+  jobId: Id,
+  kind: v.picklist(ASYNC_DIAGNOSTIC_KINDS),
+  outboundTag: v.optional(Id),
+});
+export type StartDiagnosticMessage = v.InferOutput<typeof StartDiagnosticMessage>;
+
+/** A→C：确认接收异步诊断任务，或因并发/节点超限拒绝 */
+export const DiagnosticAcceptedMessage = v.object({
+  type: v.literal("diagnostic_accepted"),
+  id: Id,
+  jobId: Id,
+  ok: v.boolean(),
+  error: v.optional(v.pipe(v.string(), v.maxLength(1024))),
+});
+export type DiagnosticAcceptedMessage = v.InferOutput<typeof DiagnosticAcceptedMessage>;
+
+function diagnosticDataMatchesKind(kind: DiagnosticKind, data: DiagnosticData): boolean {
+  switch (kind) {
+    case "xray_logs":
+    case "agent_logs":
+      return "lines" in data;
+    case "self_check":
+      return "checkedAt" in data;
+    case "outbound_ping":
+      return "target" in data;
+    case "streaming_unlock":
+      return "items" in data;
+    case "speedtest":
+      return "provider" in data;
+  }
+}
+
+/** A→C：同步与异步节点诊断结果，受 ≤ 64 KiB 体积上限约束 */
+export const DiagnosticResultMessage = v.pipe(
+  v.object({
+    type: v.literal("diagnostic_result"),
+    id: Id,
+    requestId: v.optional(Id),
+    jobId: v.optional(Id),
+    ok: v.boolean(),
+    kind: v.picklist(DIAGNOSTIC_KINDS),
+    outboundTag: v.optional(Id),
+    durationMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
+    data: v.optional(DiagnosticData),
+    error: v.optional(v.pipe(v.string(), v.maxLength(1024))),
+  }),
+  v.check(
+    (m) => (m.requestId !== undefined) !== (m.jobId !== undefined),
+    "exactly one of requestId or jobId is required",
+  ),
+  v.check(
+    (m) => m.data === undefined || diagnosticDataMatchesKind(m.kind, m.data),
+    "diagnostic data does not match kind",
+  ),
+  v.check(
+    (m) => new TextEncoder().encode(JSON.stringify(m)).byteLength <= MAX_DIAGNOSTIC_RESULT_BYTES,
+    "diagnostic result exceeds 64 KiB limit",
+  ),
+);
+export type DiagnosticResultMessage = v.InferOutput<typeof DiagnosticResultMessage>;
+
 /** Agent 发往控制面的消息 */
 export const AgentMessage = v.variant("type", [
   HelloMessage,
@@ -666,6 +875,8 @@ export const AgentMessage = v.variant("type", [
   LiveUsageMessage,
   CsrMessage,
   IpLimitEventMessage,
+  DiagnosticAcceptedMessage,
+  DiagnosticResultMessage,
 ]);
 export type AgentMessage = v.InferOutput<typeof AgentMessage>;
 
@@ -677,6 +888,8 @@ export const ControlMessage = v.variant("type", [
   RequestLiveUsageMessage,
   CsrRequestMessage,
   UpgradeAgentMessage,
+  RunDiagnosticMessage,
+  StartDiagnosticMessage,
 ]);
 export type ControlMessage = v.InferOutput<typeof ControlMessage>;
 

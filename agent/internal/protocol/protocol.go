@@ -530,6 +530,164 @@ type Csr struct {
 	CSR       string `json:"csr"`
 }
 
+// ---------------- 节点诊断（ADR-0014） ----------------
+
+const (
+	DiagnosticXrayLogs        = "xray_logs"
+	DiagnosticAgentLogs       = "agent_logs"
+	DiagnosticSelfCheck       = "self_check"
+	DiagnosticOutboundPing    = "outbound_ping"
+	DiagnosticStreamingUnlock = "streaming_unlock"
+	DiagnosticSpeedtest       = "speedtest"
+
+	UnlockNative      = "native"
+	UnlockDNS         = "dns"
+	UnlockUnavailable = "unavailable"
+	UnlockFailed      = "failed"
+
+	MaxDiagnosticLogBytes    = 32 * 1024
+	MaxDiagnosticResultBytes = 64 * 1024
+)
+
+// RunDiagnostic（C→A）同步节点诊断请求。
+type RunDiagnostic struct {
+	Type        string `json:"type"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	OutboundTag string `json:"outboundTag,omitempty"`
+	SentAt      *int64 `json:"sentAt,omitempty"`
+}
+
+// StartDiagnostic（C→A）异步节点诊断请求。
+type StartDiagnostic struct {
+	Type        string `json:"type"`
+	ID          string `json:"id"`
+	JobID       string `json:"jobId"`
+	Kind        string `json:"kind"`
+	OutboundTag string `json:"outboundTag,omitempty"`
+}
+
+// DiagnosticAccepted（A→C）确认接收异步诊断任务或拒绝原因。
+type DiagnosticAccepted struct {
+	Type  string `json:"type"`
+	ID    string `json:"id"`
+	JobID string `json:"jobId"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// DiagnosticResult（A→C）同步与异步节点诊断结果，整体 JSON 不超过 64 KiB。
+type DiagnosticResult struct {
+	Type        string          `json:"type"`
+	ID          string          `json:"id"`
+	RequestID   string          `json:"requestId,omitempty"`
+	JobID       string          `json:"jobId,omitempty"`
+	OK          bool            `json:"ok"`
+	Kind        string          `json:"kind"`
+	OutboundTag string          `json:"outboundTag,omitempty"`
+	DurationMs  int64           `json:"durationMs"`
+	Data        json.RawMessage `json:"data,omitempty"`
+	Error       string          `json:"error,omitempty"`
+}
+
+type LogsDiagnosticData struct {
+	Lines     string `json:"lines"`
+	Truncated bool   `json:"truncated"`
+	Bytes     int    `json:"bytes"`
+}
+
+type SelfCheckInbound struct {
+	Tag       string `json:"tag"`
+	Protocol  string `json:"protocol"`
+	Port      int    `json:"port"`
+	Network   string `json:"network"`
+	Listening bool   `json:"listening"`
+	Error     string `json:"error,omitempty"`
+}
+
+type SelfCheckCertInfo struct {
+	DNSNames          []string `json:"dnsNames"`
+	FingerprintSha256 string   `json:"fingerprintSha256"`
+	NotAfter          int64    `json:"notAfter"`
+}
+
+type SelfCheckConfigSummary struct {
+	InboundsCount         int    `json:"inboundsCount"`
+	OutboundsCount        int    `json:"outboundsCount"`
+	RoutingRulesCount     int    `json:"routingRulesCount"`
+	UsersCount            int    `json:"usersCount"`
+	RelayCredentialsCount int    `json:"relayCredentialsCount"`
+	DefaultOutbound       string `json:"defaultOutbound"`
+	DomainStrategy        string `json:"domainStrategy"`
+	BlockPrivate          bool   `json:"blockPrivate"`
+	BlockBittorrent       bool   `json:"blockBittorrent"`
+}
+
+type SelfCheckXray struct {
+	Running       bool                   `json:"running"`
+	Version       *string                `json:"version"`
+	ConfigSummary SelfCheckConfigSummary `json:"configSummary"`
+}
+
+type SelfCheckCertificates struct {
+	SelfSigned *SelfCheckCertInfo `json:"selfSigned,omitempty"`
+	ACME       *SelfCheckCertInfo `json:"acme,omitempty"`
+}
+
+type SelfCheckNodeTraffic struct {
+	OverCap        bool   `json:"overCap"`
+	UsedBytes      int64  `json:"usedBytes"`
+	CapBytes       *int64 `json:"capBytes"`
+	RemainingBytes *int64 `json:"remainingBytes"`
+	Interface      string `json:"interface"`
+}
+
+type SelfCheckDiagnosticData struct {
+	CheckedAt     int64                 `json:"checkedAt"`
+	ClockOffsetMs *int64                `json:"clockOffsetMs,omitempty"`
+	Xray          SelfCheckXray         `json:"xray"`
+	Inbounds      []SelfCheckInbound    `json:"inbounds"`
+	Certificates  SelfCheckCertificates `json:"certificates"`
+	Helper        *HelperStatus         `json:"helper,omitempty"`
+	NodeTraffic   *SelfCheckNodeTraffic `json:"nodeTraffic,omitempty"`
+}
+
+type OutboundPingDiagnosticData struct {
+	Target     string `json:"target"`
+	Reachable  bool   `json:"reachable"`
+	ConnectMs  *int64 `json:"connectMs,omitempty"`
+	TTFBMs     *int64 `json:"ttfbMs,omitempty"`
+	StatusCode *int   `json:"statusCode,omitempty"`
+	ExitIP     string `json:"exitIp,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+type StreamingUnlockItem struct {
+	Platform  string `json:"platform"`
+	Status    string `json:"status"`
+	Region    string `json:"region,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	LatencyMs int64  `json:"latencyMs"`
+}
+
+type StreamingUnlockDiagnosticData struct {
+	ExitIP string                `json:"exitIp,omitempty"`
+	Items  []StreamingUnlockItem `json:"items"`
+}
+
+type SpeedtestDiagnosticData struct {
+	Provider      string  `json:"provider"`
+	ExitIP        string  `json:"exitIp,omitempty"`
+	DownloadBytes int64   `json:"downloadBytes"`
+	DownloadMs    int64   `json:"downloadMs"`
+	DownloadBps   float64 `json:"downloadBps"`
+	UploadBytes   int64   `json:"uploadBytes"`
+	UploadMs      int64   `json:"uploadMs"`
+	UploadBps     float64 `json:"uploadBps"`
+	TotalBytes    int64   `json:"totalBytes"`
+	Error         string  `json:"error,omitempty"`
+}
+
 type EnrollRequest struct {
 	Token     string `json:"token"`
 	PublicKey string `json:"publicKey"`
@@ -585,6 +743,18 @@ func DecodeControl(data []byte) (any, error) {
 		return &m, nil
 	case "upgrade_agent":
 		var m UpgradeAgent
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return &m, nil
+	case "run_diagnostic":
+		var m RunDiagnostic
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return &m, nil
+	case "start_diagnostic":
+		var m StartDiagnostic
 		if err := json.Unmarshal(data, &m); err != nil {
 			return nil, err
 		}

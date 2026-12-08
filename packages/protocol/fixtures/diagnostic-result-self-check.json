@@ -1,0 +1,57 @@
+{
+  "type": "diagnostic_result",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5TD5",
+  "requestId": "01JDV7Q4ZB8M6N1K2P3R4S5TD1",
+  "ok": true,
+  "kind": "self_check",
+  "durationMs": 18,
+  "data": {
+    "checkedAt": 1735689600050,
+    "clockOffsetMs": 50,
+    "xray": {
+      "running": true,
+      "version": "v26.11.9",
+      "configSummary": {
+        "inboundsCount": 2,
+        "outboundsCount": 1,
+        "routingRulesCount": 2,
+        "usersCount": 12,
+        "relayCredentialsCount": 1,
+        "defaultOutbound": "direct",
+        "domainStrategy": "AsIs",
+        "blockPrivate": true,
+        "blockBittorrent": true
+      }
+    },
+    "inbounds": [
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T62",
+        "protocol": "vless",
+        "port": 443,
+        "network": "tcp",
+        "listening": true
+      },
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T63",
+        "protocol": "hysteria2",
+        "port": 443,
+        "network": "udp",
+        "listening": true
+      }
+    ],
+    "certificates": {
+      "selfSigned": {
+        "dnsNames": ["a1b2c3d4e5f6.invalid"],
+        "fingerprintSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "notAfter": 2366409600000
+      }
+    },
+    "nodeTraffic": {
+      "overCap": false,
+      "usedBytes": 1073741824,
+      "capBytes": 107374182400,
+      "remainingBytes": 106300440576,
+      "interface": "eth0"
+    }
+  }
+}

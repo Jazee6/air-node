@@ -1,9 +1,13 @@
 import {
   type AckMessage,
   AgentMessage,
+  type AsyncDiagnosticKind,
   type CsrRequestMessage,
   type DesiredState,
   type DesiredStateMessage,
+  type DiagnosticAcceptedMessage,
+  type DiagnosticData,
+  type DiagnosticResultMessage,
   HEADER_NODE,
   HEARTBEAT_PING,
   HEARTBEAT_PONG,
@@ -14,7 +18,10 @@ import {
   type NodeTrafficReport,
   type PatchMessage,
   type RequestLiveUsageMessage,
+  type RunDiagnosticMessage,
+  type StartDiagnosticMessage,
   type StatusMessage,
+  type SyncDiagnosticKind,
   type UsageEntry,
   type UpgradeAgentMessage,
   type UsageFlushMessage,
@@ -24,7 +31,16 @@ import { DurableObject } from "cloudflare:workers";
 import { and, eq, isNull } from "drizzle-orm";
 import { reconcileCertificates } from "./certificates.ts";
 import * as v from "valibot";
-import { CSR_TIMEOUT_MS, LIVE_USAGE_TIMEOUT_MS, OFFLINE_AFTER_MS, ONLINE_GRACE_MS } from "./constants.ts";
+import {
+  ASYNC_DIAGNOSTIC_ACCEPT_TIMEOUT_MS,
+  ASYNC_DIAGNOSTIC_STALE_RUNNING_MS,
+  ASYNC_DIAGNOSTIC_TTL_MS,
+  CSR_TIMEOUT_MS,
+  LIVE_USAGE_TIMEOUT_MS,
+  OFFLINE_AFTER_MS,
+  ONLINE_GRACE_MS,
+  SYNC_DIAGNOSTIC_TIMEOUT_MS,
+} from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
 import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
 import {
@@ -72,6 +88,40 @@ export type NodeLiveInfo = {
   status: Omit<StatusMessage, "type" | "id"> | null;
 };
 
+/** 暂存在 DO 存储 diag:current 的异步节点诊断任务（10 分钟 TTL，0 次 D1 写入，ADR-0014） */
+export type AsyncDiagnosticJob = {
+  jobId: string;
+  kind: AsyncDiagnosticKind;
+  outboundTag?: string;
+  status: "running" | "done" | "failed";
+  startedAt: number;
+  finishedAt: number | null;
+  expiresAt: number;
+  durationMs: number | null;
+  data?: DiagnosticData;
+  error?: string;
+};
+
+export type SyncDiagnosticRpcResult =
+  | { result: DiagnosticResultMessage }
+  | { error: "node_offline" | "diagnostics_unsupported" | "outbound_not_found" | "diagnostic_timeout" };
+
+export type StartDiagnosticRpcResult =
+  | { job: AsyncDiagnosticJob }
+  | {
+      error:
+        | "node_offline"
+        | "diagnostics_unsupported"
+        | "outbound_not_found"
+        | "diagnostic_busy"
+        | "node_over_cap"
+        | "node_traffic_insufficient"
+        | "xray_not_running"
+        | "diagnostic_timeout"
+        | "diagnostic_rejected";
+      activeJobId?: string;
+    };
+
 /**
  * 每个节点一个的 NodeConnection DO（ADR-0001）。
  * 只使用可休眠 WebSocket API；任何延迟任务都不得使用 setTimeout/setInterval。
@@ -97,6 +147,10 @@ export class NodeConnection extends DurableObject<Env> {
   private liveWaiters = new Map<string, (entries: UsageEntry[] | null) => void>();
   /** 等待 csr 回复的 requestCsr 调用（同上，只在一次 RPC 期间存在） */
   private csrWaiters = new Map<string, (csr: string | null) => void>();
+  /** 等待同步诊断结果的 runDiagnostic 调用（同上，最多 8 秒） */
+  private diagWaiters = new Map<string, (res: DiagnosticResultMessage | null) => void>();
+  /** 等待异步诊断接收回执的 startDiagnostic 调用（同上，最多 5 秒） */
+  private diagAcceptWaiters = new Map<string, (acc: DiagnosticAcceptedMessage | null) => void>();
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.syncing.then(fn);
@@ -221,6 +275,18 @@ export class NodeConnection extends DurableObject<Env> {
         this.ipLimitEvents = run.catch(() => {});
         return run.catch((err) => console.error("ip limit event failed", err));
       }
+      case "diagnostic_accepted":
+        this.diagAcceptWaiters.get(msg.jobId)?.(msg);
+        return;
+      case "diagnostic_result":
+        if (msg.requestId) {
+          this.diagWaiters.get(msg.requestId)?.(msg);
+          return;
+        }
+        if (msg.jobId) {
+          await this.onAsyncDiagnosticResult(msg);
+        }
+        return;
     }
   }
 
@@ -237,11 +303,30 @@ export class NodeConnection extends DurableObject<Env> {
     this.liveWaiters.clear();
     for (const resolve of this.csrWaiters.values()) resolve(null);
     this.csrWaiters.clear();
+    for (const resolve of this.diagWaiters.values()) resolve(null);
+    this.diagWaiters.clear();
+    for (const resolve of this.diagAcceptWaiters.values()) resolve(null);
+    this.diagAcceptWaiters.clear();
     // 删除节点或重新接入主动断开（4001）以及已 purge 的 DO 不得复活 storage 与 alarm
     if (code === 4001) return;
     if ((await this.ctx.storage.get("nodeId")) === undefined) return;
     const now = Date.now();
-    await Promise.all([this.ctx.storage.put("disconnectedAt", now), this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS)]);
+    const curDiag = await this.ctx.storage.get<AsyncDiagnosticJob>("diag:current");
+    const diagUpdate =
+      curDiag && curDiag.status === "running"
+        ? this.ctx.storage.put("diag:current", {
+            ...curDiag,
+            status: "failed",
+            finishedAt: now,
+            expiresAt: now + ASYNC_DIAGNOSTIC_TTL_MS,
+            error: "node_disconnected",
+          } satisfies AsyncDiagnosticJob)
+        : null;
+    await Promise.all([
+      this.ctx.storage.put("disconnectedAt", now),
+      this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS),
+      diagUpdate,
+    ]);
   }
 
   /** 3 分钟内没有连接也没有状态上报：记为离线（每次断连只记一次） */
@@ -463,6 +548,21 @@ export class NodeConnection extends DurableObject<Env> {
     ]);
   }
 
+  private async onAsyncDiagnosticResult(msg: DiagnosticResultMessage) {
+    const cur = await this.ctx.storage.get<AsyncDiagnosticJob>("diag:current");
+    if (!cur || cur.jobId !== msg.jobId) return;
+    const now = Date.now();
+    await this.ctx.storage.put("diag:current", {
+      ...cur,
+      status: msg.ok ? "done" : "failed",
+      finishedAt: now,
+      expiresAt: now + ASYNC_DIAGNOSTIC_TTL_MS,
+      durationMs: msg.durationMs,
+      ...(msg.data !== undefined ? { data: msg.data } : {}),
+      ...(msg.error !== undefined ? { error: msg.error } : {}),
+    } satisfies AsyncDiagnosticJob);
+  }
+
   /** hello 时按 D1 刷新期望状态（例如升级后新增了字段），内容变化时递增 revision，不推送 */
   private async ensureDesired(nodeId: string): Promise<Desired> {
     return (await this.refresh(nodeId)).desired;
@@ -602,6 +702,137 @@ export class NodeConnection extends DurableObject<Env> {
     return { id: msg.id };
   }
 
+  /**
+   * 同步节点诊断 RPC（日志尾部、运行自检、出站连通性）：最多等待 8 秒，0 次 D1 写入（ADR-0014）。
+   */
+  async runDiagnostic(kind: SyncDiagnosticKind, outboundTag?: string): Promise<SyncDiagnosticRpcResult> {
+    const now = Date.now();
+    const ws = this.ctx.getWebSockets().find((s) => this.isAlive(s, now));
+    if (!ws) return { error: "node_offline" };
+    const stored = await this.ctx.storage.get<unknown>(["capabilities", "desired"]);
+    const caps = (stored.get("capabilities") as string[] | undefined) ?? [];
+    if (!caps.includes("diagnostics-v2")) return { error: "diagnostics_unsupported" };
+    const tag = outboundTag && outboundTag !== "direct" ? outboundTag : undefined;
+    if (tag) {
+      const desired = stored.get("desired") as Desired | undefined;
+      if (!desired?.state.outbounds?.some((o) => o.tag === tag)) return { error: "outbound_not_found" };
+    }
+    const msg: RunDiagnosticMessage = {
+      type: "run_diagnostic",
+      id: ulid(),
+      kind,
+      ...(outboundTag ? { outboundTag } : {}),
+      sentAt: now,
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const res = await new Promise<DiagnosticResultMessage | null>((resolve) => {
+        timer = setTimeout(() => resolve(null), SYNC_DIAGNOSTIC_TIMEOUT_MS);
+        this.diagWaiters.set(msg.id, resolve);
+        ws.send(JSON.stringify(msg));
+      });
+      if (!res) return { error: "diagnostic_timeout" };
+      return { result: res };
+    } catch {
+      return { error: "node_offline" };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.diagWaiters.delete(msg.id);
+    }
+  }
+
+  /**
+   * 异步节点诊断状态机（流媒体解锁、受控带宽测速）：单节点并发上限 1，写入 DO 存储 diag:current（10 分钟 TTL），
+   * 提交后立即返回让 DO 正常休眠，全程 0 次 D1 写入（ADR-0014）。
+   */
+  async startDiagnostic(kind: AsyncDiagnosticKind, outboundTag?: string): Promise<StartDiagnosticRpcResult> {
+    const now = Date.now();
+    const ws = this.ctx.getWebSockets().find((s) => this.isAlive(s, now));
+    if (!ws) return { error: "node_offline" };
+    const stored = await this.ctx.storage.get<unknown>(["capabilities", "desired", "diag:current"]);
+    const caps = (stored.get("capabilities") as string[] | undefined) ?? [];
+    if (!caps.includes("diagnostics-v2")) return { error: "diagnostics_unsupported" };
+    const tag = outboundTag && outboundTag !== "direct" ? outboundTag : undefined;
+    if (tag) {
+      const desired = stored.get("desired") as Desired | undefined;
+      if (!desired?.state.outbounds?.some((o) => o.tag === tag)) return { error: "outbound_not_found" };
+    }
+    const current = stored.get("diag:current") as AsyncDiagnosticJob | undefined;
+    if (current && current.status === "running" && now - current.startedAt < ASYNC_DIAGNOSTIC_STALE_RUNNING_MS) {
+      return { error: "diagnostic_busy", activeJobId: current.jobId };
+    }
+    const jobId = ulid();
+    const msg: StartDiagnosticMessage = {
+      type: "start_diagnostic",
+      id: ulid(),
+      jobId,
+      kind,
+      ...(outboundTag ? { outboundTag } : {}),
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let acc: DiagnosticAcceptedMessage | null = null;
+    try {
+      acc = await new Promise<DiagnosticAcceptedMessage | null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ASYNC_DIAGNOSTIC_ACCEPT_TIMEOUT_MS);
+        this.diagAcceptWaiters.set(jobId, resolve);
+        ws.send(JSON.stringify(msg));
+      });
+    } catch {
+      return { error: "node_offline" };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.diagAcceptWaiters.delete(jobId);
+    }
+    if (!acc) return { error: "diagnostic_timeout" };
+    if (!acc.ok) {
+      const code = acc.error;
+      if (
+        code === "diagnostic_busy" ||
+        code === "node_over_cap" ||
+        code === "node_traffic_insufficient" ||
+        code === "outbound_not_found" ||
+        code === "xray_not_running"
+      ) {
+        return { error: code };
+      }
+      return { error: "diagnostic_rejected" };
+    }
+    const acceptedAt = Date.now();
+    const job: AsyncDiagnosticJob = {
+      jobId,
+      kind,
+      ...(outboundTag ? { outboundTag } : {}),
+      status: "running",
+      startedAt: acceptedAt,
+      finishedAt: null,
+      expiresAt: acceptedAt + ASYNC_DIAGNOSTIC_TTL_MS,
+      durationMs: null,
+    };
+    await this.ctx.storage.put("diag:current", job);
+    return { job };
+  }
+
+  /** 读取当前（或指定 jobId）的异步诊断状态；过期或不存在返回 null，0 次 D1 读取 */
+  async getDiagnostic(jobId?: string): Promise<AsyncDiagnosticJob | null> {
+    const cur = await this.ctx.storage.get<AsyncDiagnosticJob>("diag:current");
+    if (!cur) return null;
+    const now = Date.now();
+    if (now > cur.expiresAt) return null;
+    if (jobId && cur.jobId !== jobId) return null;
+    if (cur.status === "running" && now - cur.startedAt >= ASYNC_DIAGNOSTIC_STALE_RUNNING_MS) {
+      const failed: AsyncDiagnosticJob = {
+        ...cur,
+        status: "failed",
+        finishedAt: now,
+        expiresAt: now + ASYNC_DIAGNOSTIC_TTL_MS,
+        error: "diagnostic_timeout",
+      };
+      await this.ctx.storage.put("diag:current", failed);
+      return failed;
+    }
+    return cur;
+  }
+
   async info(): Promise<NodeLiveInfo> {
     const now = Date.now();
     const sockets = this.ctx.getWebSockets();
@@ -645,6 +876,7 @@ export class NodeConnection extends DurableObject<Env> {
         "disconnectedAt",
         "offlineAt",
         "ipLimitThrottle",
+        "diag:current",
       ]);
     }
   }

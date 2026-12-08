@@ -1,0 +1,20 @@
+{
+  "type": "diagnostic_result",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5TD8",
+  "jobId": "01JDV7Q4ZB8M6N1K2P3R4S5TJ2",
+  "ok": true,
+  "kind": "speedtest",
+  "outboundTag": "direct",
+  "durationMs": 8240,
+  "data": {
+    "provider": "cloudflare",
+    "exitIp": "203.0.113.10",
+    "downloadBytes": 52428800,
+    "downloadMs": 4100,
+    "downloadBps": 12787512,
+    "uploadBytes": 20971520,
+    "uploadMs": 3900,
+    "uploadBps": 5377312,
+    "totalBytes": 73400320
+  }
+}

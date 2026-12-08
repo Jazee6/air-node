@@ -489,3 +489,74 @@ func TestRenderOutboundsRoutingAndRelay(t *testing.T) {
 		t.Fatal("expected error for unknown defaultOutbound")
 	}
 }
+
+func TestRenderDiagLoopbackInbound(t *testing.T) {
+	msg := loadDesired(t, "desired-state-outbounds.json")
+	diagCfg := &DiagProbeConfig{
+		Port:     45678,
+		Token:    "0123456789abcdef0123456789abcdef",
+		Password: "fedcba9876543210fedcba9876543210",
+	}
+	cfg, err := Render(msg.State, Options{Diag: diagCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(cfg, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	// 检查 __airnode_diag 入站仅监听 127.0.0.1 且带密码认证与账号列表
+	inbounds := got["inbounds"].([]any)
+	diagIn := inbounds[len(inbounds)-1].(map[string]any)
+	if diagIn["tag"] != DiagInboundTag || diagIn["listen"] != "127.0.0.1" || int(diagIn["port"].(float64)) != 45678 || diagIn["protocol"] != "socks" {
+		t.Fatalf("diag inbound = %v", diagIn)
+	}
+	settings := diagIn["settings"].(map[string]any)
+	if settings["auth"] != "password" || int(settings["userLevel"].(float64)) != 1 {
+		t.Fatalf("diag settings = %v", settings)
+	}
+	accounts := settings["accounts"].([]any)
+	if len(accounts) != 1+len(msg.State.Outbounds) {
+		t.Fatalf("diag accounts = %d, want %d", len(accounts), 1+len(msg.State.Outbounds))
+	}
+
+	// 第 1 层路由与 direct finalRules 均同时封禁 10085 与 diagPort
+	rules := got["routing"].(map[string]any)["rules"].([]any)
+	layer1 := rules[0].(map[string]any)
+	if layer1["port"] != "10085,45678" || layer1["outboundTag"] != "block" {
+		t.Fatalf("layer 1 must block api and diag port: %v", layer1)
+	}
+	var directOut map[string]any
+	for _, raw := range got["outbounds"].([]any) {
+		o := raw.(map[string]any)
+		if o["tag"] == "direct" {
+			directOut = o
+			break
+		}
+	}
+	finalRules := directOut["settings"].(map[string]any)["finalRules"].([]any)
+	if finalRules[0].(map[string]any)["port"] != "10085,45678" {
+		t.Fatalf("direct finalRules[0] = %v", finalRules[0])
+	}
+
+	// 诊断分发规则出现在自定义规则之前，且末尾带兜底 block
+	foundDirectDispatch := false
+	foundFallbackBlock := false
+	for _, raw := range rules {
+		r := raw.(map[string]any)
+		inTags, ok := r["inboundTag"].([]any)
+		if !ok || len(inTags) != 1 || inTags[0] != DiagInboundTag {
+			continue
+		}
+		if users, ok := r["user"].([]any); ok && len(users) == 1 && users[0] == diagCfg.Username("direct") && r["outboundTag"] == "direct" {
+			foundDirectDispatch = true
+		}
+		if _, hasUser := r["user"]; !hasUser && r["outboundTag"] == "block" {
+			foundFallbackBlock = true
+		}
+	}
+	if !foundDirectDispatch || !foundFallbackBlock {
+		t.Fatalf("missing diag dispatch (%v) or fallback block (%v)", foundDirectDispatch, foundFallbackBlock)
+	}
+}

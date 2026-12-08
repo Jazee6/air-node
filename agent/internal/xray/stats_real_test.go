@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Jazee6/air-node/agent/internal/protocol"
 )
 
 func startXray(t *testing.T, bin string, cfg map[string]any) {
@@ -113,5 +115,136 @@ func TestUserTrafficAgainstRealXray(t *testing.T) {
 	}
 	if len(again) != 0 {
 		t.Fatalf("counters not reset: %+v", again)
+	}
+}
+
+// 核实 #3：用真实 Xray 验证内部回环 socks 入站按 accounts 用户名分发至指定出站、
+// 拒绝未认证本机访问、第 1 层路由与 finalRules 双封禁 api 与 diag 端口、且不污染用户流量统计。
+//
+//	XRAY_BIN=/path/to/xray go test ./internal/xray -run TestDiagSocksRoutingAgainstRealXray
+func TestDiagSocksRoutingAgainstRealXray(t *testing.T) {
+	bin := os.Getenv("XRAY_BIN")
+	if bin == "" {
+		t.Skip("XRAY_BIN not set")
+	}
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "DIRECT_OK")
+	}))
+	defer directSrv.Close()
+	customSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "CUSTOM_OK")
+	}))
+	defer customSrv.Close()
+
+	// 上游 socks 模拟节点绑定的自定义出站
+	upstreamPort := freePort(t)
+	startXray(t, bin, obj{
+		"log":      obj{"loglevel": "warning"},
+		"inbounds": []any{obj{"listen": "127.0.0.1", "port": upstreamPort, "protocol": "socks", "settings": obj{"udp": false}}},
+		"outbounds": []any{obj{
+			"tag": "direct", "protocol": "freedom",
+			"settings": obj{"finalRules": []any{obj{"action": "allow", "ip": []string{"0.0.0.0/0", "::/0"}}}},
+		}},
+	})
+
+	vlessPort, clientSocksPort := freePort(t), freePort(t)
+	diagCfg, err := NewDiagProbe(map[int]bool{vlessPort: true, upstreamPort: true, clientSocksPort: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const userUUID = "c1b2d3e4-0000-4000-8000-0000000000ab"
+	state := protocol.DesiredState{
+		XrayVersion: "v26.4.15",
+		Routing:     protocol.RoutingPolicy{BlockPrivate: false, BlockBittorrent: false},
+		Inbounds: []protocol.Inbound{{
+			Tag: "in1", Protocol: protocol.ProtocolVless, Port: vlessPort,
+			Transport: protocol.Transport{Type: protocol.TransportRaw},
+			Security: protocol.Security{
+				Type: protocol.SecurityReality, Target: "www.example.com:443",
+				ServerNames: []string{"www.example.com"}, PrivateKey: "dummy",
+			},
+			Flow: "xtls-rprx-vision",
+		}},
+		Outbounds: []protocol.DesiredOutbound{{
+			Tag: "out-socks", Type: protocol.OutboundSocks, Address: "127.0.0.1", Port: upstreamPort,
+		}},
+		// 默认出站设为 block，验证 diag_direct 与 diag_out-socks 均不受默认出站影响
+		DefaultOutbound: "block",
+	}
+
+	// 使用 Render 生成真实配置（改为 plain vless 以便本地测试客户端直连）
+	rendered, err := Render(state, Options{Diag: diagCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rendered, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	in0 := parsed["inbounds"].([]any)[0].(map[string]any)
+	in0["listen"] = "127.0.0.1"
+	delete(in0, "streamSettings")
+	in0["settings"] = obj{"clients": []any{obj{"id": userUUID, "email": UserEmail("u1")}}, "decryption": "none"}
+	apiPort := freePort(t)
+	parsed["api"] = obj{"tag": "api", "listen": fmt.Sprintf("127.0.0.1:%d", apiPort), "services": []string{"HandlerService", "StatsService"}}
+	startXray(t, bin, parsed)
+
+	startXray(t, bin, obj{
+		"log":      obj{"loglevel": "warning"},
+		"inbounds": []any{obj{"listen": "127.0.0.1", "port": clientSocksPort, "protocol": "socks", "settings": obj{"udp": false}}},
+		"outbounds": []any{obj{
+			"protocol": "vless",
+			"settings": obj{"vnext": []any{obj{"address": "127.0.0.1", "port": vlessPort, "users": []any{obj{"id": userUUID, "encryption": "none"}}}}},
+		}},
+	})
+
+	getVia := func(u *url.URL, targetURL string) (string, error) {
+		cl := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}, Timeout: 3 * time.Second}
+		var body []byte
+		var err error
+		for i := 0; i < 20; i++ {
+			var res *http.Response
+			if res, err = cl.Get(targetURL); err == nil {
+				body, err = io.ReadAll(res.Body)
+				res.Body.Close()
+				return string(body), err
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return "", err
+	}
+
+	// 1. 认证的 direct 账号直连可达
+	directProxy := &url.URL{Scheme: "socks5", User: url.UserPassword(diagCfg.Username("direct"), diagCfg.Password), Host: diagCfg.Address()}
+	if body, err := getVia(directProxy, directSrv.URL); err != nil || body != "DIRECT_OK" {
+		t.Fatalf("diag direct = (%q, %v)", body, err)
+	}
+	// 2. 认证的 out-socks 账号经自定义出站可达
+	customProxy := &url.URL{Scheme: "socks5", User: url.UserPassword(diagCfg.Username("out-socks"), diagCfg.Password), Host: diagCfg.Address()}
+	if body, err := getVia(customProxy, customSrv.URL); err != nil || body != "CUSTOM_OK" {
+		t.Fatalf("diag custom = (%q, %v)", body, err)
+	}
+	// 3. 诊断流量不产生用户流量统计
+	api, err := DialAPI(fmt.Sprintf("127.0.0.1:%d", apiPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	traffic, err := api.QueryUserTraffic(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(traffic) != 0 {
+		t.Fatalf("diag traffic leaked into user stats: %+v", traffic)
+	}
+	// 4. 未认证或错误密码访问回环 socks 被拒
+	noAuthProxy := &url.URL{Scheme: "socks5", Host: diagCfg.Address()}
+	if _, err := (&http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(noAuthProxy)}, Timeout: 2 * time.Second}).Get(directSrv.URL); err == nil {
+		t.Fatal("unauthenticated loopback socks should fail")
+	}
+	// 5. 外部代理入站访问 diagPort 被第 1 层路由与 finalRules 拦截
+	vlessProxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", clientSocksPort)}
+	if _, err := (&http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(vlessProxy)}, Timeout: 2 * time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/", diagCfg.Port)); err == nil {
+		t.Fatal("external proxy must not reach diag port")
 	}
 }

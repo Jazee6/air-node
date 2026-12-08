@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Jazee6/air-node/agent/internal/agent"
+	"github.com/Jazee6/air-node/agent/internal/diag"
 	"github.com/Jazee6/air-node/agent/internal/enroll"
 	"github.com/Jazee6/air-node/agent/internal/helper"
 	"github.com/Jazee6/air-node/agent/internal/identity"
@@ -124,7 +125,8 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil))
+	agentLogBuf := diag.NewRingBuffer(protocol.MaxDiagnosticLogBytes)
+	log := slog.New(slog.NewTextHandler(io.MultiWriter(stderr, agentLogBuf), nil))
 	log.Info("starting", "version", version.Version, "node", id.NodeID)
 	// 启动时就准备好自签证书：首个 hello 即可上报，控制面据此生成订阅中的证书固定
 	cert, err := tlscert.Ensure(filepath.Join(*stateDir, "tls"))
@@ -133,11 +135,12 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	certs := &tlscert.ACME{Dir: filepath.Join(*stateDir, "tls")}
 	mgr := &xray.Manager{
-		Installer:  &xray.Installer{Dir: filepath.Join(*stateDir, "xray"), ReleaseBase: *xrayRelease},
-		ConfigPath: filepath.Join(*stateDir, "xray-config.json"),
-		Log:        log,
-		Options:    xray.Options{SelfSignedCert: cert.CertFile, SelfSignedKey: cert.KeyFile},
-		Certs:      certs,
+		Installer:       &xray.Installer{Dir: filepath.Join(*stateDir, "xray"), ReleaseBase: *xrayRelease},
+		ConfigPath:      filepath.Join(*stateDir, "xray-config.json"),
+		Log:             log,
+		Options:         xray.Options{SelfSignedCert: cert.CertFile, SelfSignedKey: cert.KeyFile},
+		EnableDiagProbe: true,
+		Certs:           certs,
 	}
 	defer mgr.Stop()
 	book, err := ledger.Open(filepath.Join(*stateDir, "ledger.db"))
@@ -147,7 +150,7 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 	defer book.Close()
 	log.Info("usage ledger opened", "epoch", book.Epoch())
 	a := &agent.Agent{
-		ID: id, StateDir: *stateDir, Xray: mgr, Log: log, Ledger: book, Traffic: mgr, Online: mgr,
+		ID: id, StateDir: *stateDir, Xray: mgr, Log: log, AgentLogs: agentLogBuf, Ledger: book, Traffic: mgr, Online: mgr,
 		SelfSigned: &protocol.SelfSignedCertificate{PEM: cert.PEM, ServerName: cert.ServerName},
 		CSR:        certs,
 

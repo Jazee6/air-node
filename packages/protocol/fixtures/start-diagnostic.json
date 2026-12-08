@@ -1,0 +1,7 @@
+{
+  "type": "start_diagnostic",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5TD2",
+  "jobId": "01JDV7Q4ZB8M6N1K2P3R4S5TJ1",
+  "kind": "streaming_unlock",
+  "outboundTag": "direct"
+}

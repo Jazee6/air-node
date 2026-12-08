@@ -15,36 +15,44 @@ const fixtureDir = "../../../packages/protocol/fixtures"
 
 func fixtureTypes() map[string]func() any {
 	return map[string]func() any{
-		"hello.json":                      func() any { return &Hello{} },
-		"hello-fresh.json":                func() any { return &Hello{} },
-		"desired-state.json":              func() any { return &DesiredStateMessage{} },
-		"desired-state-tls.json":          func() any { return &DesiredStateMessage{} },
-		"desired-state-acme.json":         func() any { return &DesiredStateMessage{} },
-		"csr-request.json":                func() any { return &CsrRequest{} },
-		"upgrade-agent.json":              func() any { return &UpgradeAgent{} },
-		"csr.json":                        func() any { return &Csr{} },
-		"hello-cert.json":                 func() any { return &Hello{} },
-		"hello-v2.json":                   func() any { return &Hello{} },
-		"desired-state-outbounds.json":    func() any { return &DesiredStateMessage{} },
-		"patch.json":                      func() any { return &Patch{} },
-		"ack-ok.json":                     func() any { return &Ack{} },
-		"ack-error.json":                  func() any { return &Ack{} },
-		"status.json":                     func() any { return &Status{} },
-		"enroll-request.json":             func() any { return &EnrollRequest{} },
-		"enroll-request-tuning.json":      func() any { return &EnrollRequest{} },
-		"desired-state-tuning.json":       func() any { return &DesiredStateMessage{} },
-		"status-helper.json":              func() any { return &Status{} },
-		"enroll-response.json":            func() any { return &EnrollResponse{} },
-		"usage-flush.json":                func() any { return &UsageFlush{} },
-		"usage-flush-ack.json":            func() any { return &UsageFlushAck{} },
-		"request-live-usage.json":         func() any { return &RequestLiveUsage{} },
-		"live-usage.json":                 func() any { return &LiveUsage{} },
-		"desired-state-node-traffic.json": func() any { return &DesiredStateMessage{} },
-		"status-node-traffic.json":        func() any { return &Status{} },
-		"status-node-traffic-error.json":  func() any { return &Status{} },
-		"desired-state-ip-limit.json":     func() any { return &DesiredStateMessage{} },
-		"status-ip-limit.json":            func() any { return &Status{} },
-		"ip-limit-event.json":             func() any { return &IPLimitEvent{} },
+		"hello.json":                        func() any { return &Hello{} },
+		"hello-fresh.json":                  func() any { return &Hello{} },
+		"desired-state.json":                func() any { return &DesiredStateMessage{} },
+		"desired-state-tls.json":            func() any { return &DesiredStateMessage{} },
+		"desired-state-acme.json":           func() any { return &DesiredStateMessage{} },
+		"csr-request.json":                  func() any { return &CsrRequest{} },
+		"upgrade-agent.json":                func() any { return &UpgradeAgent{} },
+		"csr.json":                          func() any { return &Csr{} },
+		"hello-cert.json":                   func() any { return &Hello{} },
+		"hello-v2.json":                     func() any { return &Hello{} },
+		"desired-state-outbounds.json":      func() any { return &DesiredStateMessage{} },
+		"patch.json":                        func() any { return &Patch{} },
+		"ack-ok.json":                       func() any { return &Ack{} },
+		"ack-error.json":                    func() any { return &Ack{} },
+		"status.json":                       func() any { return &Status{} },
+		"enroll-request.json":               func() any { return &EnrollRequest{} },
+		"enroll-request-tuning.json":        func() any { return &EnrollRequest{} },
+		"desired-state-tuning.json":         func() any { return &DesiredStateMessage{} },
+		"status-helper.json":                func() any { return &Status{} },
+		"enroll-response.json":              func() any { return &EnrollResponse{} },
+		"usage-flush.json":                  func() any { return &UsageFlush{} },
+		"usage-flush-ack.json":              func() any { return &UsageFlushAck{} },
+		"request-live-usage.json":           func() any { return &RequestLiveUsage{} },
+		"live-usage.json":                   func() any { return &LiveUsage{} },
+		"desired-state-node-traffic.json":   func() any { return &DesiredStateMessage{} },
+		"status-node-traffic.json":          func() any { return &Status{} },
+		"status-node-traffic-error.json":    func() any { return &Status{} },
+		"desired-state-ip-limit.json":       func() any { return &DesiredStateMessage{} },
+		"status-ip-limit.json":              func() any { return &Status{} },
+		"ip-limit-event.json":               func() any { return &IPLimitEvent{} },
+		"run-diagnostic.json":               func() any { return &RunDiagnostic{} },
+		"start-diagnostic.json":             func() any { return &StartDiagnostic{} },
+		"diagnostic-accepted.json":          func() any { return &DiagnosticAccepted{} },
+		"diagnostic-result-logs.json":       func() any { return &DiagnosticResult{} },
+		"diagnostic-result-self-check.json": func() any { return &DiagnosticResult{} },
+		"diagnostic-result-ping.json":       func() any { return &DiagnosticResult{} },
+		"diagnostic-result-streaming.json":  func() any { return &DiagnosticResult{} },
+		"diagnostic-result-speedtest.json":  func() any { return &DiagnosticResult{} },
 	}
 }
 
@@ -114,6 +122,22 @@ func TestDecodeControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	if a, ok := msg.(*UsageFlushAck); !ok || a.LedgerEpoch == "" || len(a.Entries) != 1 {
+		t.Fatalf("unexpected %#v", msg)
+	}
+	raw, _ = os.ReadFile(filepath.Join(fixtureDir, "run-diagnostic.json"))
+	msg, err = DecodeControl(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := msg.(*RunDiagnostic); !ok || r.Kind != DiagnosticOutboundPing {
+		t.Fatalf("unexpected %#v", msg)
+	}
+	raw, _ = os.ReadFile(filepath.Join(fixtureDir, "start-diagnostic.json"))
+	msg, err = DecodeControl(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := msg.(*StartDiagnostic); !ok || s.Kind != DiagnosticStreamingUnlock || s.JobID == "" {
 		t.Fatalf("unexpected %#v", msg)
 	}
 	if _, err := DecodeControl([]byte(`{"type":"nope"}`)); err == nil {

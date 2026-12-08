@@ -39,6 +39,14 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "desired-state-ip-limit.json": ControlMessage,
   "status-ip-limit.json": AgentMessage,
   "ip-limit-event.json": AgentMessage,
+  "run-diagnostic.json": ControlMessage,
+  "start-diagnostic.json": ControlMessage,
+  "diagnostic-accepted.json": AgentMessage,
+  "diagnostic-result-logs.json": AgentMessage,
+  "diagnostic-result-self-check.json": AgentMessage,
+  "diagnostic-result-ping.json": AgentMessage,
+  "diagnostic-result-streaming.json": AgentMessage,
+  "diagnostic-result-speedtest.json": AgentMessage,
 };
 
 describe("golden fixtures", () => {
@@ -134,6 +142,24 @@ describe("消息校验", () => {
     const badEvent = structuredClone(fixture("ip-limit-event.json")) as any;
     badEvent.limit = 0;
     expect(v.safeParse(AgentMessage, badEvent).success).toBe(false);
+  });
+
+  it("拒绝非法节点诊断消息与超 64 KiB 的结果", () => {
+    const badKind = structuredClone(fixture("run-diagnostic.json")) as any;
+    badKind.kind = "shell_exec";
+    expect(v.safeParse(ControlMessage, badKind).success).toBe(false);
+
+    const bothIds = structuredClone(fixture("diagnostic-result-logs.json")) as any;
+    bothIds.jobId = "01JDV7Q4ZB8M6N1K2P3R4S5TJ1";
+    expect(v.safeParse(AgentMessage, bothIds).success).toBe(false);
+
+    const mismatch = structuredClone(fixture("diagnostic-result-logs.json")) as any;
+    mismatch.kind = "outbound_ping";
+    expect(v.safeParse(AgentMessage, mismatch).success).toBe(false);
+
+    const oversize = structuredClone(fixture("diagnostic-result-logs.json")) as any;
+    oversize.data.lines = "x".repeat(40_000);
+    expect(v.safeParse(AgentMessage, oversize).success).toBe(false);
   });
 
   it("签名内容为 nodeId|timestamp|path", () => {

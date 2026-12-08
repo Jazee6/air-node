@@ -18,6 +18,7 @@ import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
 import { CloneInboundDialog, InboundDialog } from "@/components/inbound-dialogs";
 import { EditNodeDialog, ReinstallDialog } from "@/components/node-dialogs";
+import { NodeDiagnosticsTab } from "@/components/node-diagnostics";
 import { NodeStatusBadge } from "@/components/node-status-badge";
 import { NodeTrafficSection } from "@/components/node-traffic";
 import { NodeEventsSection, TuningSection } from "@/components/node-tuning";
@@ -30,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDialog } from "@/hooks/use-dialog";
@@ -245,13 +247,26 @@ function NodeView({ node }: { node: NodeDetail }) {
           </AlertDescription>
         </Alert>
       )}
-      {node.enrolled && <NodeOverview node={node} />}
-      {node.enrolled && <NodeTrafficSection node={node} />}
-      {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
-      <InboundSection node={node} />
-      <RoutingRulesSection nodeId={node.id} defaultOutboundId={node.defaultOutboundId} inbounds={node.inbounds} />
-      {node.enrolled && <TuningSection node={node} />}
-      {node.enrolled && <NodeEventsSection nodeId={node.id} />}
+      <Tabs defaultValue="overview" className="gap-6">
+        <TabsList variant="line">
+          <TabsTrigger value="overview">{m.node_tab_overview()}</TabsTrigger>
+          <TabsTrigger value="diagnostics">{m.node_tab_diagnostics()}</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="flex min-w-0 flex-col gap-8">
+          {node.enrolled && <NodeOverview node={node} />}
+          {node.enrolled && <NodeTrafficSection node={node} />}
+          {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
+          <InboundSection node={node} />
+          <RoutingRulesSection nodeId={node.id} defaultOutboundId={node.defaultOutboundId} inbounds={node.inbounds} />
+          {node.enrolled && <TuningSection node={node} />}
+          {node.enrolled && <NodeEventsSection nodeId={node.id} />}
+        </TabsContent>
+
+        <TabsContent value="diagnostics" className="min-w-0">
+          <NodeDiagnosticsTab node={node} />
+        </TabsContent>
+      </Tabs>
 
       <EditNodeDialog node={node} open={editing} onOpenChange={setEditing} />
       <ReinstallDialog nodeId={node.id} open={reinstalling} onOpenChange={setReinstalling} />
