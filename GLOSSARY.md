@@ -159,3 +159,7 @@ _Avoid_: 通知方式、Provider、Sender
 **推送设备 (Push Device)**:
 管理员登记过、可接收浏览器推送通知的一个浏览器；可登记多个，随时移除。
 _Avoid_: 订阅、Push Subscription、终端
+
+**聚合通知 (Aggregated Notification)**:
+开启后，控制面将 5 分钟窗口内发往同一通知渠道的多个事件按实体与类型折叠合并后发给管理员的一条通知。
+_Avoid_: 通知摘要、消息合并、Digest
