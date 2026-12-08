@@ -8,6 +8,7 @@ export const NOTIFICATION_EVENT_TYPES = [
   "node.cap_restored",
   "node.traffic_warning",
   "certificate.failed",
+  "user.ip_limit_exceeded",
 ] as const;
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
 

@@ -481,5 +481,20 @@
   "node_v2_outbounds_unsupported_description": "该节点已配置自定义出站、路由规则或中继凭据，但当前 Agent 不支持 outbounds-v2，请升级 Agent 到 v2 以生效。",
   "node_chain_warnings_title": "链式出站目标不可达",
   "node_delete_referenced_by_outbound": "节点正被链式出站引用，无法删除：{refs}",
-  "inbound_delete_referenced_by_outbound": "入站正被链式出站引用，无法删除：{refs}"
+  "inbound_delete_referenced_by_outbound": "入站正被链式出站引用，无法删除：{refs}",
+  "user_max_online_ips": "在线 IP 上限",
+  "user_max_online_ips_invalid": "请输入 1–1000 之间的整数，或留空表示不限",
+  "user_ip_limit_cooldown_title": "在线 IP 上限冷却暂停中",
+  "user_ip_limit_cooldown_badge": "冷却中",
+  "user_ip_limit_cooldown_detail": "{active}/{limit} IP，至 {until}",
+  "settings_ip_limit": "在线 IP 上限",
+  "settings_ip_limit_grace": "宽限期",
+  "settings_ip_limit_cooldown": "冷却期",
+  "settings_ip_limit_seconds": "秒",
+  "settings_ip_limit_range_invalid": "请输入 {min}–{max} 秒之间的整数",
+  "notify_event_user_ip_limit_exceeded": "用户触发在线 IP 上限",
+  "node_event_ip_limit_exceeded": "触发在线 IP 上限",
+  "node_ip_limited_users_title": "在线 IP 上限冷却暂停",
+  "node_v2_ip_limit_unsupported_title": "节点 Agent 版本过低",
+  "node_v2_ip_limit_unsupported_description": "该节点关联的用户已设置在线 IP 上限，但当前 Agent 不支持 ip-limit-v2，请升级 Agent 到 v2 以生效。"
 }

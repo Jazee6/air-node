@@ -107,7 +107,7 @@ async function deliver(env: Env, ids: string[]) {
 
   const ctx = await messageContext(
     env.DB,
-    rows.map((r) => r.event.payload as { nodeId?: string }),
+    rows.map((r) => r.event.payload as { nodeId?: string; userId?: string }),
   );
   const settings = await readNotificationSettings(env.DB);
   const devices = await db.select().from(schema.pushDevice);
@@ -285,11 +285,16 @@ type MessageContext = {
   origin: string | null;
   adminPath: string;
   nodeNames: Map<string, string>;
+  userNames: Map<string, string>;
 };
 
-async function messageContext(d1: D1Database, payloads: { nodeId?: string }[]): Promise<MessageContext> {
+async function messageContext(
+  d1: D1Database,
+  payloads: { nodeId?: string; userId?: string }[],
+): Promise<MessageContext> {
   const nodeIds = [...new Set(payloads.map((p) => p.nodeId).filter((id): id is string => typeof id === "string"))];
-  const [settings, origin, adminPath, nodes] = await Promise.all([
+  const userIds = [...new Set(payloads.map((p) => p.userId).filter((id): id is string => typeof id === "string"))];
+  const [settings, origin, adminPath, nodes, users] = await Promise.all([
     readSettings(d1),
     readSetting<string>(d1, "origin"),
     readAdminPath(d1),
@@ -303,6 +308,16 @@ async function messageContext(d1: D1Database, payloads: { nodeId?: string }[]): 
               .where(inArray(schema.node.id, part)),
           ),
         ).then((r) => r.flat()),
+    userIds.length === 0
+      ? []
+      : Promise.all(
+          chunks(userIds, 90).map((part) =>
+            getDb(d1)
+              .select({ id: schema.user.id, name: schema.user.name })
+              .from(schema.user)
+              .where(inArray(schema.user.id, part)),
+          ),
+        ).then((r) => r.flat()),
   ]);
   return {
     locale: settings.defaultLocale,
@@ -310,6 +325,7 @@ async function messageContext(d1: D1Database, payloads: { nodeId?: string }[]): 
     origin: origin ?? null,
     adminPath,
     nodeNames: new Map(nodes.map((n) => [n.id, n.name])),
+    userNames: new Map(users.map((u) => [u.id, u.name])),
   };
 }
 
@@ -345,8 +361,31 @@ function adminUrl(ctx: MessageContext, path: string): string | null {
 }
 
 export function renderMessage(type: string, payload: unknown, at: number, ctx: MessageContext): NotificationMessage {
-  const p = (payload ?? {}) as { nodeId?: string; error?: string };
+  const p = (payload ?? {}) as {
+    nodeId?: string;
+    userId?: string;
+    error?: string;
+    activeIps?: number;
+    limit?: number;
+    cooldownSeconds?: number;
+  };
   const node = p.nodeId ? (ctx.nodeNames.get(p.nodeId) ?? p.nodeId) : "";
+  if (type === "user.ip_limit_exceeded") {
+    const user = p.userId ? (ctx.userNames.get(p.userId) ?? p.userId) : "";
+    const title =
+      ctx.locale === "zh"
+        ? `用户 ${user} 在节点 ${node} 触发在线 IP 上限`
+        : `User ${user} exceeded online IP limit on node ${node}`;
+    const detail =
+      ctx.locale === "zh"
+        ? `在线 IP ${p.activeIps ?? 0} / 上限 ${p.limit ?? 0}，暂停 ${p.cooldownSeconds ?? 60} 秒`
+        : `${p.activeIps ?? 0} online IPs / limit ${p.limit ?? 0}, paused for ${p.cooldownSeconds ?? 60}s`;
+    return {
+      title,
+      body: [formatTime(at, ctx), detail].join("\n"),
+      url: adminUrl(ctx, p.userId ? `/users/${p.userId}` : p.nodeId ? `/nodes/${p.nodeId}` : ""),
+    };
+  }
   const title = TITLES[ctx.locale][type]?.(node) ?? type;
   const lines = [formatTime(at, ctx)];
   if (p.error) lines.push(p.error);

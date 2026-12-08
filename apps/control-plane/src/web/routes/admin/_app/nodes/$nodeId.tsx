@@ -204,6 +204,34 @@ function NodeView({ node }: { node: NodeDetail }) {
           <AlertDescription>{m.node_v2_outbounds_unsupported_description()}</AlertDescription>
         </Alert>
       )}
+      {node.v2IpLimitUnsupported && (
+        <Alert>
+          <ShieldAlertIcon />
+          <AlertTitle>{m.node_v2_ip_limit_unsupported_title()}</AlertTitle>
+          <AlertDescription>{m.node_v2_ip_limit_unsupported_description()}</AlertDescription>
+        </Alert>
+      )}
+      {node.ipLimitedUsers.length > 0 && (
+        <Alert>
+          <ShieldAlertIcon />
+          <AlertTitle>{m.node_ip_limited_users_title()}</AlertTitle>
+          <AlertDescription>
+            {node.ipLimitedUsers.map((u) => (
+              <p key={u.userId}>
+                <Link to="/admin/users/$userId" params={{ userId: u.userId }} className="font-medium hover:underline">
+                  {u.userName}
+                </Link>
+                {": "}
+                {m.user_ip_limit_cooldown_detail({
+                  active: String(u.activeIps),
+                  limit: String(u.limit),
+                  until: formatDateTime(u.until),
+                })}
+              </p>
+            ))}
+          </AlertDescription>
+        </Alert>
+      )}
       {node.chainWarnings.length > 0 && (
         <Alert variant="destructive">
           <ShieldAlertIcon />

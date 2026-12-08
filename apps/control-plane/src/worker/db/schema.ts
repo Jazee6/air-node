@@ -380,6 +380,8 @@ export const user = sqliteTable("user", {
   /** every(nDays) 的起算时刻 */
   periodAnchor: integer("period_anchor", { mode: "timestamp_ms" }).notNull(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  /** 单节点在线 IP 上限（IPv6 按 /64 聚合）；空表示不限（ADR-0013） */
+  maxOnlineIps: integer("max_online_ips"),
   disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
   note: text("note").notNull().default(""),
   createdAt: createdAt(),

@@ -22,6 +22,7 @@ type CycleType = ResetCycle["type"];
 type Values = {
   name: string;
   quotaGiB: string;
+  maxOnlineIps: string;
   cycleType: CycleType;
   cycleValue: string;
   expiresAt: string;
@@ -44,6 +45,7 @@ function initialValues(user?: UserItem): Values {
   return {
     name: user?.name ?? "",
     quotaGiB: user?.quotaBytes == null ? "" : String(+(user.quotaBytes / GIB).toFixed(3)),
+    maxOnlineIps: user?.maxOnlineIps == null ? "" : String(user.maxOnlineIps),
     cycleType: cycle.type,
     cycleValue: cycle.type === "monthly" ? String(cycle.day) : cycle.type === "every" ? String(cycle.days) : "30",
     expiresAt: toLocalInput(user?.expiresAt ?? null),
@@ -63,6 +65,11 @@ const schema = () =>
         v.string(),
         v.trim(),
         v.check((s) => s === "" || (/^\d+(\.\d+)?$/.test(s) && Number(s) >= 0), m.user_quota_invalid()),
+      ),
+      maxOnlineIps: v.pipe(
+        v.string(),
+        v.trim(),
+        v.check((s) => s === "" || intIn(1, 1000)(s), m.user_max_online_ips_invalid()),
       ),
       cycleType: v.picklist(["monthly", "every", "never"]),
       cycleValue: v.string(),
@@ -92,6 +99,7 @@ function toInput(value: Values) {
   return {
     name: value.name.trim(),
     quotaBytes: value.quotaGiB.trim() === "" ? null : Math.round(Number(value.quotaGiB) * GIB),
+    maxOnlineIps: value.maxOnlineIps.trim() === "" ? null : Number(value.maxOnlineIps.trim()),
     resetCycle,
     expiresAt: value.expiresAt ? new Date(value.expiresAt).getTime() : null,
     disabled: value.disabled,
@@ -179,31 +187,53 @@ function UserForm({ user, onDone }: { user?: UserItem; onDone: () => void }) {
             </Field>
           )}
         </form.Field>
-        <form.Field name="quotaGiB">
-          {(field) => {
-            const invalid = !field.state.meta.isValid;
-            return (
-              <Field data-invalid={invalid}>
-                <FieldLabel htmlFor="user-quota">{m.user_quota()}</FieldLabel>
-                <InputGroup>
-                  <InputGroupInput
-                    id="user-quota"
-                    inputMode="decimal"
+        <div className="grid grid-cols-2 gap-4">
+          <form.Field name="quotaGiB">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="user-quota">{m.user_quota()}</FieldLabel>
+                  <InputGroup>
+                    <InputGroupInput
+                      id="user-quota"
+                      inputMode="decimal"
+                      placeholder={m.user_quota_unlimited()}
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      aria-invalid={invalid}
+                    />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupText>GiB</InputGroupText>
+                    </InputGroupAddon>
+                  </InputGroup>
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
+          <form.Field name="maxOnlineIps">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="user-max-online-ips">{m.user_max_online_ips()}</FieldLabel>
+                  <Input
+                    id="user-max-online-ips"
+                    inputMode="numeric"
                     placeholder={m.user_quota_unlimited()}
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(e) => field.handleChange(e.target.value)}
                     aria-invalid={invalid}
                   />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupText>GiB</InputGroupText>
-                  </InputGroupAddon>
-                </InputGroup>
-                {invalid && <FieldError errors={field.state.meta.errors} />}
-              </Field>
-            );
-          }}
-        </form.Field>
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
+        </div>
         <div className="grid grid-cols-2 gap-4">
           <form.Field name="cycleType">
             {(field) => (

@@ -52,6 +52,7 @@ const EVENT_LABELS: Record<NotificationEventType, () => string> = {
   "node.cap_restored": m.notify_event_node_cap_restored,
   "node.traffic_warning": m.notify_event_node_traffic_warning,
   "certificate.failed": m.notify_event_certificate_failed,
+  "user.ip_limit_exceeded": m.notify_event_user_ip_limit_exceeded,
 };
 
 /** 本浏览器是否支持推送（iOS 需先添加到主屏幕） */

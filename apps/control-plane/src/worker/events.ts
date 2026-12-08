@@ -14,7 +14,12 @@ export type DomainEvent =
   /** 节点流量首次达到上限的 90%（每周期一次） */
   | { type: "node.traffic_warning"; payload: { nodeId: string } }
   /** 证书签发 Workflow 重试用尽后最终失败 */
-  | { type: "certificate.failed"; payload: { nodeId: string; error: string } };
+  | { type: "certificate.failed"; payload: { nodeId: string; error: string } }
+  /** 用户在单节点触发在线 IP 上限冷却暂停（ADR-0013） */
+  | {
+      type: "user.ip_limit_exceeded";
+      payload: { userId: string; nodeId: string; activeIps: number; limit: number; cooldownSeconds: number };
+    };
 
 export function eventRow(e: DomainEvent, now = Date.now()) {
   return { id: ulid(now), type: e.type, payload: e.payload, createdAt: new Date(now) };

@@ -13,13 +13,14 @@ import type {
   DesiredRoutingRule,
   DesiredState,
   DesiredUser,
+  PatchOp,
   RelayCredential,
 } from "@airnode/protocol";
 import { and, asc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { type Db, getDb, schema } from "./db/index.ts";
 import { resolveOutbounds } from "./outbounds.ts";
 import { readRoutingPolicy } from "./routing-policy.ts";
-import { readSettings } from "./settings.ts";
+import { readIpLimitPolicy, readSettings } from "./settings.ts";
 import { TUNING_OFF } from "../shared/tuning.ts";
 import { desiredNodeTraffic, nodeTrafficColumns, overCapNodeIds } from "./node-traffic.ts";
 import { chunks, usageOf } from "./usage.ts";
@@ -32,6 +33,7 @@ async function grantedUsers(db: Db, nodeId: string) {
       proxyCredential: schema.user.proxyCredential,
       disabled: schema.user.disabled,
       expiresAt: schema.user.expiresAt,
+      maxOnlineIps: schema.user.maxOnlineIps,
       quotaBytes: schema.user.quotaBytes,
       resetCycle: schema.user.resetCycle,
       periodAnchor: schema.user.periodAnchor,
@@ -81,7 +83,7 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
   const db = getDb(d1);
   const settings = await readSettings(d1);
   const overCap = await overCapNodeIds(d1, settings.timezone, now);
-  const [inbounds, routing, granted, node, counts, certs, rules, inboundRelays] = await Promise.all([
+  const [inbounds, routing, granted, node, counts, certs, rules, inboundRelays, ipLimit] = await Promise.all([
     db
       .select()
       .from(schema.inbound)
@@ -123,6 +125,7 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
       .from(schema.outbound)
       .where(and(eq(schema.outbound.type, "managed_chain"), eq(schema.outbound.targetNodeId, nodeId)))
       .orderBy(asc(schema.outbound.id)),
+    readIpLimitPolicy(d1),
   ]);
   const selfSigned = certs.some((c) => c.source === "self-signed");
   const acme = certs.find((c) => c.source === "acme");
@@ -146,6 +149,7 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
       expiresAt: u.expiresAt?.getTime() ?? null,
       periodStart: currentPeriod(u.resetCycle, u.periodAnchor.getTime(), now, settings.timezone).start,
       flushThreshold: flushThreshold(u.quotaBytes, usage.get(u.id) ?? 0, counts.get(u.id) ?? 1, multiplier),
+      ...(u.maxOnlineIps !== null ? { maxOnlineIps: u.maxOnlineIps } : {}),
     }))
     // 稳定顺序：DO 据此判断内容是否变化并计算增量
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -227,13 +231,33 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
     ...(desiredRoutingRules.length > 0 ? { routingRules: desiredRoutingRules } : {}),
     ...(defaultOutbound ? { defaultOutbound } : {}),
     ...(relayCredentials.length > 0 ? { relayCredentials } : {}),
+    ipLimit,
   };
 }
 
-/** 裁剪 v2 字段，保证未声明 outbounds-v2 的 v1 Agent 收到完全兼容 v1 的期望状态 */
+/** 裁剪 outbounds-v2 字段，保证未声明 outbounds-v2 的旧版 Agent 收到兼容的期望状态 */
 export function stripOutboundsV2(state: DesiredState): DesiredState {
   const { outbounds: _o, routingRules: _r, defaultOutbound: _d, relayCredentials: _rc, ...v1 } = state;
   return v1;
+}
+
+/** 裁剪 ip-limit-v2 字段，保证未声明 ip-limit-v2 的旧版 Agent 收到兼容的期望状态 */
+export function stripIpLimitV2(state: DesiredState): DesiredState {
+  const { ipLimit: _ip, users, ...rest } = state;
+  return {
+    ...rest,
+    users: users.map(({ maxOnlineIps: _m, ...u }) => u),
+  };
+}
+
+/** 按 Agent 能力裁剪 patch 中的 v2 用户字段 */
+export function projectPatchOpsForCapabilities(ops: PatchOp[], capabilities: readonly string[]): PatchOp[] {
+  if (capabilities.includes("ip-limit-v2")) return ops;
+  return ops.map((op) => {
+    if (op.op !== "upsert_user" || op.user.maxOnlineIps === undefined) return op;
+    const { maxOnlineIps: _m, ...user } = op.user;
+    return { op: "upsert_user", user };
+  });
 }
 
 /** 期望状态是否包含需要 outbounds-v2 能力才能生效的配置 */

@@ -1,5 +1,13 @@
-import { MIN_XRAY_VERSION } from "@airnode/protocol";
+import { IpLimitPolicy, MIN_XRAY_VERSION } from "@airnode/protocol";
 import * as v from "valibot";
+
+export { IpLimitPolicy };
+export const IP_LIMIT_MIN_SECONDS = 15;
+export const IP_LIMIT_MAX_SECONDS = 600;
+export const DEFAULT_IP_LIMIT_POLICY: IpLimitPolicy = {
+  graceSeconds: 60,
+  cooldownSeconds: 60,
+};
 
 export const LOCALES = ["zh", "en"] as const;
 export type Locale = (typeof LOCALES)[number];

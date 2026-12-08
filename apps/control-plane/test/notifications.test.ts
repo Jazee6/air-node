@@ -49,6 +49,7 @@ const ALL_PUSH = {
     "node.cap_restored",
     "node.traffic_warning",
     "certificate.failed",
+    "user.ip_limit_exceeded",
   ],
   email: { enabled: false, to: "", from: "" },
   push: { enabled: true },
@@ -75,7 +76,7 @@ async function addDevice(path: string) {
 describe("通知（ADR-0009）", () => {
   it("默认选中全部事件，所有渠道关闭", async () => {
     const view = (await (await call("/api/admin/settings/notifications", { cookie })).json()) as any;
-    expect(view.settings.events).toHaveLength(6);
+    expect(view.settings.events).toHaveLength(7);
     expect(view.settings.email.enabled).toBe(false);
     expect(view.settings.push.enabled).toBe(false);
     expect(view.status).toEqual({ email: null, push: null });

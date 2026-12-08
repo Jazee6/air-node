@@ -9,6 +9,7 @@ import {
   HEARTBEAT_PONG,
   type HelloMessage,
   type HopRule,
+  type IpLimitEventMessage,
   type LiveUsageMessage,
   type NodeTrafficReport,
   type PatchMessage,
@@ -26,7 +27,14 @@ import * as v from "valibot";
 import { CSR_TIMEOUT_MS, LIVE_USAGE_TIMEOUT_MS, OFFLINE_AFTER_MS, ONLINE_GRACE_MS } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
 import { diffUsers, stabilizeThresholds } from "./desired-diff.ts";
-import { buildDesiredState, pushDesiredState, reachableNodeIds, stripOutboundsV2 } from "./desired-state.ts";
+import {
+  buildDesiredState,
+  projectPatchOpsForCapabilities,
+  pushDesiredState,
+  reachableNodeIds,
+  stripIpLimitV2,
+  stripOutboundsV2,
+} from "./desired-state.ts";
 import { pushChainSourcesForTarget } from "./outbounds.ts";
 import { publishEvents } from "./notifications.ts";
 import { certificateFingerprint } from "./lib/crypto.ts";
@@ -42,6 +50,9 @@ import {
 } from "./node-traffic.ts";
 import { readSettings } from "./settings.ts";
 import { recordUsageFlush } from "./usage.ts";
+
+/** 同一用户同一节点在线 IP 超限事件的服务端二次节流窗口（10 分钟，ADR-0013） */
+const IP_LIMIT_EVENT_THROTTLE_MS = 10 * 60_000;
 
 /** Worker 验签通过后转发给 DO 时附带的来源 IP */
 export const HEADER_CLIENT_IP = "x-airnode-client-ip";
@@ -75,6 +86,8 @@ export class NodeConnection extends DurableObject<Env> {
   private flushing: Promise<void> = Promise.resolve();
   /** 节点流量落库串行执行（同上） */
   private metering: Promise<void> = Promise.resolve();
+  /** 在线 IP 超限事件节流与写入串行执行 */
+  private ipLimitEvents: Promise<void> = Promise.resolve();
   /**
    * 期望状态的“读 → 重新构建（D1 I/O）→ 写 → 推送”串行执行：否则并发的调用会把同一个 revision
    * 分配给不同的内容，之后的 patch 基于错误的状态计算。与 flushing 分开，落库触发 push 时不会互相等待。
@@ -202,6 +215,11 @@ export class NodeConnection extends DurableObject<Env> {
         const run = this.flushing.then(() => this.onUsageFlush(ws, nodeId, msg));
         this.flushing = run.catch(() => {});
         return run.catch((err) => console.error("usage flush failed", err));
+      }
+      case "ip_limit_event": {
+        const run = this.ipLimitEvents.then(() => this.onIpLimitEvent(nodeId, msg));
+        this.ipLimitEvents = run.catch(() => {});
+        return run.catch((err) => console.error("ip limit event failed", err));
       }
     }
   }
@@ -413,6 +431,38 @@ export class NodeConnection extends DurableObject<Env> {
     await Promise.all([self ? this.push(nodeId) : null, pushDesiredState(this.env, nodes)]);
   }
 
+  /**
+   * 在线 IP 上限冷却事件（ADR-0013）：验证用户属于本节点期望状态，执行服务端 10 分钟二次节流，
+   * 通过后写入 events 并经现有 outbox 投递管理员通知。
+   */
+  private async onIpLimitEvent(nodeId: string, msg: IpLimitEventMessage) {
+    const stored = await this.ctx.storage.get<unknown>(["desired", "ipLimitThrottle"]);
+    const desired = stored.get("desired") as Desired | undefined;
+    if (!desired?.state.users.some((u) => u.id === msg.userId)) return;
+    const now = Date.now();
+    const prev = (stored.get("ipLimitThrottle") as Record<string, number> | undefined) ?? {};
+    const throttle: Record<string, number> = {};
+    for (const [uid, ts] of Object.entries(prev)) {
+      if (now - ts < IP_LIMIT_EVENT_THROTTLE_MS) throttle[uid] = ts;
+    }
+    const last = throttle[msg.userId];
+    if (last !== undefined && now - last < IP_LIMIT_EVENT_THROTTLE_MS) return;
+    throttle[msg.userId] = now;
+    await this.ctx.storage.put("ipLimitThrottle", throttle);
+    await publishEvents(this.env, [
+      {
+        type: "user.ip_limit_exceeded",
+        payload: {
+          userId: msg.userId,
+          nodeId,
+          activeIps: msg.activeIps,
+          limit: msg.limit,
+          cooldownSeconds: msg.cooldownSeconds,
+        },
+      },
+    ]);
+  }
+
   /** hello 时按 D1 刷新期望状态（例如升级后新增了字段），内容变化时递增 revision，不推送 */
   private async ensureDesired(nodeId: string): Promise<Desired> {
     return (await this.refresh(nodeId)).desired;
@@ -429,8 +479,10 @@ export class NodeConnection extends DurableObject<Env> {
   }
 
   private projectForCapabilities(state: DesiredState, capabilities: readonly string[]): DesiredState {
-    if (capabilities.includes("outbounds-v2")) return state;
-    return stripOutboundsV2(state);
+    let out = state;
+    if (!capabilities.includes("outbounds-v2")) out = stripOutboundsV2(out);
+    if (!capabilities.includes("ip-limit-v2")) out = stripIpLimitV2(out);
+    return out;
   }
 
   private send(ws: WebSocket, desired: Desired, capabilities: readonly string[]) {
@@ -471,7 +523,7 @@ export class NodeConnection extends DurableObject<Env> {
           id: ulid(),
           baseRevision: stored.revision,
           revision: desired.revision,
-          ops,
+          ops: projectPatchOpsForCapabilities(ops, caps),
         };
         try {
           ws.send(JSON.stringify(patch));
@@ -592,6 +644,7 @@ export class NodeConnection extends DurableObject<Env> {
         "deployedCertificate",
         "disconnectedAt",
         "offlineAt",
+        "ipLimitThrottle",
       ]);
     }
   }

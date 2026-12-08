@@ -1,0 +1,31 @@
+{
+  "type": "status",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5U02",
+  "at": 1764806400000,
+  "cpu": 15.2,
+  "memory": {
+    "total": 2147483648,
+    "used": 600000000
+  },
+  "load": [0.2, 0.15, 0.1],
+  "net": {
+    "rxBps": 40960,
+    "txBps": 81920
+  },
+  "uptime": 86400,
+  "xray": {
+    "running": true,
+    "version": "v26.11.9"
+  },
+  "onlineIps": {
+    "01JDV7Q4ZB8M6N1K2P3R4S5T71": 3
+  },
+  "ipLimitedUsers": [
+    {
+      "userId": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+      "until": 1764806460000,
+      "activeIps": 3,
+      "limit": 2
+    }
+  ]
+}

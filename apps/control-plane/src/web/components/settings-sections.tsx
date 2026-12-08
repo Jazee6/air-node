@@ -35,7 +35,13 @@ import {
   FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+  InputGroupText,
+} from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -53,11 +59,23 @@ import { isValidAdminPath, randomAdminPath } from "../../shared/admin-path.ts";
 import { ACME_ENVIRONMENTS, type AcmeEnvironmentName, ZONE_PATTERN } from "../../shared/certificates.ts";
 import type { RoutingPolicyInput } from "../../shared/routing-policy.ts";
 import { MIN_XRAY_VERSION } from "@airnode/protocol";
-import { LOCALES, type InstanceSettings, XrayVersion, isValidTimeZone } from "../../shared/settings.ts";
+import {
+  IP_LIMIT_MAX_SECONDS,
+  IP_LIMIT_MIN_SECONDS,
+  LOCALES,
+  type InstanceSettings,
+  type IpLimitPolicy,
+  XrayVersion,
+  isValidTimeZone,
+} from "../../shared/settings.ts";
 
 const settingsQuery = queryOptions({
   queryKey: ["admin", "settings"],
   queryFn: () => unwrap(api.admin.settings.$get()),
+});
+const ipLimitQuery = queryOptions({
+  queryKey: ["admin", "settings", "ip-limit"],
+  queryFn: () => unwrap(api.admin.settings["ip-limit"].$get()),
 });
 const adminPathQuery = queryOptions({
   queryKey: ["admin", "settings", "admin-path"],
@@ -199,6 +217,123 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
               );
             }}
           </form.Field>
+          <form.Subscribe selector={(s) => s.isSubmitting}>
+            {(submitting) => (
+              <Button type="submit" className="w-fit" disabled={submitting}>
+                {submitting && <Spinner />}
+                {m.save()}
+              </Button>
+            )}
+          </form.Subscribe>
+        </FieldGroup>
+      </FieldSet>
+    </form>
+  );
+}
+
+// ---------------- 在线 IP 上限策略 ----------------
+
+export function IpLimitSection() {
+  const { data, isPending } = useQuery(ipLimitQuery);
+  if (isPending || !data) return <SectionSkeleton />;
+  return <IpLimitForm initial={data} />;
+}
+
+function IpLimitForm({ initial }: { initial: IpLimitPolicy }) {
+  const queryClient = useQueryClient();
+  const secondsField = v.pipe(
+    v.string(),
+    v.trim(),
+    v.check(
+      (s) => /^\d+$/.test(s) && Number(s) >= IP_LIMIT_MIN_SECONDS && Number(s) <= IP_LIMIT_MAX_SECONDS,
+      m.settings_ip_limit_range_invalid({ min: String(IP_LIMIT_MIN_SECONDS), max: String(IP_LIMIT_MAX_SECONDS) }),
+    ),
+  );
+  const schema = v.object({ graceSeconds: secondsField, cooldownSeconds: secondsField });
+  const form = useForm({
+    defaultValues: {
+      graceSeconds: String(initial.graceSeconds),
+      cooldownSeconds: String(initial.cooldownSeconds),
+    },
+    validators: { onSubmit: schema },
+    onSubmit: async ({ value }) => {
+      try {
+        const saved = await unwrap(
+          api.admin.settings["ip-limit"].$put({
+            json: {
+              graceSeconds: Number(value.graceSeconds.trim()),
+              cooldownSeconds: Number(value.cooldownSeconds.trim()),
+            },
+          }),
+        );
+        queryClient.setQueryData(ipLimitQuery.queryKey, saved);
+        toast.add({ type: "success", title: m.saved() });
+      } catch {
+        toast.add({ type: "error", title: m.error_generic() });
+      }
+    },
+  });
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <FieldSet className="min-w-0">
+        <FieldLegend>{m.settings_ip_limit()}</FieldLegend>
+        <FieldGroup>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:max-w-lg">
+            <form.Field name="graceSeconds">
+              {(field) => {
+                const invalid = !field.state.meta.isValid;
+                return (
+                  <Field data-invalid={invalid}>
+                    <FieldLabel htmlFor="ip-limit-grace">{m.settings_ip_limit_grace()}</FieldLabel>
+                    <InputGroup>
+                      <InputGroupInput
+                        id="ip-limit-grace"
+                        inputMode="numeric"
+                        value={field.state.value}
+                        aria-invalid={invalid}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                      />
+                      <InputGroupAddon align="inline-end">
+                        <InputGroupText>{m.settings_ip_limit_seconds()}</InputGroupText>
+                      </InputGroupAddon>
+                    </InputGroup>
+                    {invalid && <FieldError errors={field.state.meta.errors} />}
+                  </Field>
+                );
+              }}
+            </form.Field>
+            <form.Field name="cooldownSeconds">
+              {(field) => {
+                const invalid = !field.state.meta.isValid;
+                return (
+                  <Field data-invalid={invalid}>
+                    <FieldLabel htmlFor="ip-limit-cooldown">{m.settings_ip_limit_cooldown()}</FieldLabel>
+                    <InputGroup>
+                      <InputGroupInput
+                        id="ip-limit-cooldown"
+                        inputMode="numeric"
+                        value={field.state.value}
+                        aria-invalid={invalid}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                      />
+                      <InputGroupAddon align="inline-end">
+                        <InputGroupText>{m.settings_ip_limit_seconds()}</InputGroupText>
+                      </InputGroupAddon>
+                    </InputGroup>
+                    {invalid && <FieldError errors={field.state.meta.errors} />}
+                  </Field>
+                );
+              }}
+            </form.Field>
+          </div>
           <form.Subscribe selector={(s) => s.isSubmitting}>
             {(submitting) => (
               <Button type="submit" className="w-fit" disabled={submitting}>

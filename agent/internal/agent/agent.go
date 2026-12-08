@@ -72,6 +72,8 @@ type Agent struct {
 	UsageInterval time.Duration
 	// Online 提供每个用户的在线 IP 数，随状态上报；为 nil 时不上报
 	Online OnlineSource
+	// IPLimitInterval 是在线 IP 上限检测间隔（ADR-0013），默认 10 秒
+	IPLimitInterval time.Duration
 	// SelfSigned 是本节点自签证书的公开部分，随 hello 上报（ADR-0002）；为 nil 时不上报
 	SelfSigned *protocol.SelfSignedCertificate
 	// CSR 响应控制面的 csr_request；为 nil 时忽略该请求
@@ -112,6 +114,10 @@ type Agent struct {
 	usageEvents chan usageEvent
 	// capChanged 通知 worker 节点超限状态可能变化，需要停止或重新启动 Xray
 	capChanged chan struct{}
+	// ipLimitChanged 通知 worker 本地在线 IP 冷却表发生变化，需要热更新 Xray 用户集
+	ipLimitChanged chan struct{}
+	// ipLimiter 在本地维护在线 IP 上限的宽限期与冷却暂停表（ADR-0013）
+	ipLimiter *ipLimiter
 	// capped 为 true 时 Xray 因节点超限而停止
 	capped atomic.Bool
 	// ipState 保存双栈公网地址探测的失败计数与清理状态
@@ -170,6 +176,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.work = make(chan any, 64)
 	a.usageEvents = make(chan usageEvent, 64)
 	a.capChanged = make(chan struct{}, 1)
+	a.ipLimitChanged = make(chan struct{}, 1)
+	if a.ipLimiter == nil {
+		a.ipLimiter = newIPLimiter()
+	}
 	if a.NodeTraffic != nil {
 		// 先按本地状态统计一次（含 Agent 停止期间的流量），超限的节点在启动时就不拉起 Xray
 		if st := a.applied.State; st != nil {
@@ -182,6 +192,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	go a.worker(ctx)
 	go a.usageLoop(ctx)
+	go a.ipLimitLoop(ctx)
 
 	backoff := minBackoff
 	for {
@@ -399,6 +410,8 @@ func (a *Agent) worker(ctx context.Context) {
 	a.mu.Unlock()
 	expiry := time.NewTimer(time.Hour)
 	expiry.Stop()
+	cooldown := time.NewTimer(time.Hour)
+	cooldown.Stop()
 	armExpiry := func() {
 		a.mu.Lock()
 		st := a.applied.State
@@ -411,6 +424,15 @@ func (a *Agent) worker(ctx context.Context) {
 			expiry.Reset(d)
 		}
 	}
+	armCooldown := func() {
+		cooldown.Stop()
+		if a.ipLimiter == nil {
+			return
+		}
+		if d, ok := a.ipLimiter.NextExpiry(a.Now()); ok {
+			cooldown.Reset(d)
+		}
+	}
 	if local.State != nil {
 		// 先按本地状态拉起 Xray，不等待控制面（ADR-0004）
 		if err := a.applyXray(ctx, *local.State); err != nil {
@@ -418,6 +440,7 @@ func (a *Agent) worker(ctx context.Context) {
 		}
 		a.syncHelper(*local.State)
 		armExpiry()
+		armCooldown()
 	}
 
 	var retry *pending
@@ -439,6 +462,33 @@ func (a *Agent) worker(ctx context.Context) {
 				}
 			}
 			armExpiry()
+			continue
+		case <-cooldown.C:
+			// 冷却到期：按最新期望状态恢复未到期用户，不改变已应用的 revision（ADR-0013）
+			if a.ipLimiter != nil {
+				a.ipLimiter.Expire(a.Now())
+			}
+			a.mu.Lock()
+			st := a.applied.State
+			a.mu.Unlock()
+			if st != nil {
+				if err := a.applyXray(ctx, *st); err != nil {
+					a.Log.Error("apply ip limit cooldown expiry", "err", err)
+				}
+			}
+			armCooldown()
+			continue
+		case <-a.ipLimitChanged:
+			// 在线 IP 上限冷却表变化：热增删用户，不改变已应用的 revision（ADR-0013）
+			a.mu.Lock()
+			st := a.applied.State
+			a.mu.Unlock()
+			if st != nil {
+				if err := a.applyXray(ctx, *st); err != nil {
+					a.Log.Error("apply ip limit update", "err", err)
+				}
+			}
+			armCooldown()
 			continue
 		case <-a.capChanged:
 			// 节点超限或解除：按已应用的状态停止或重新启动 Xray，不改变 revision
@@ -485,6 +535,7 @@ func (a *Agent) worker(ctx context.Context) {
 
 		ack, retryAfter := a.applyRevision(ctx, next.revision, next.state)
 		armExpiry()
+		armCooldown()
 		a.send(ctx, ack)
 		timer.Stop()
 		retry = nil
@@ -528,7 +579,7 @@ func (a *Agent) hello() protocol.Hello {
 		Hostname:        hostname,
 
 		SelfSignedCertificate: a.SelfSigned,
-		Capabilities:          []string{protocol.CapabilityOutboundsV2},
+		Capabilities:          []string{protocol.CapabilityOutboundsV2, protocol.CapabilityIPLimitV2},
 	}
 }
 
@@ -597,6 +648,11 @@ func (a *Agent) status(ctx context.Context) protocol.Status {
 			st.OnlineIPs[id] += n
 		}
 	}
+	if a.ipLimiter != nil {
+		if limited := a.ipLimiter.LimitedUsers(now); len(limited) > 0 {
+			st.IPLimitedUsers = limited
+		}
+	}
 	return st
 }
 
@@ -606,6 +662,9 @@ func (a *Agent) applyRevision(ctx context.Context, revision int64, state protoco
 	current := a.revision()
 	if a.NodeTraffic != nil {
 		a.NodeTraffic.Configure(state.NodeTraffic, a.Now())
+	}
+	if a.ipLimiter != nil {
+		a.ipLimiter.Reconcile(state.Users, a.Now())
 	}
 	err := a.applyXray(ctx, state)
 	var versionErr *xray.VersionError
@@ -656,7 +715,12 @@ func (a *Agent) applyXray(ctx context.Context, state protocol.DesiredState) erro
 	if a.capped.Swap(false) {
 		a.Log.Info("node traffic below cap, starting xray")
 	}
-	return a.Xray.Apply(ctx, Effective(state, a.Now()))
+	now := a.Now()
+	var cooledDown map[string]bool
+	if a.ipLimiter != nil {
+		cooledDown = a.ipLimiter.ActiveCooldowns(now)
+	}
+	return a.Xray.Apply(ctx, EffectiveWithCooldowns(state, now, cooledDown))
 }
 
 // nodeTrafficLoop 定时统计节点流量；超限状态变化时通知 worker（断连时同样执行，ADR-0007）
@@ -713,10 +777,18 @@ const expiryRecheck = time.Minute
 
 // Effective 返回 now 时刻实际生效的期望状态：去掉已到期的用户。
 func Effective(state protocol.DesiredState, now time.Time) protocol.DesiredState {
+	return EffectiveWithCooldowns(state, now, nil)
+}
+
+// EffectiveWithCooldowns 返回 now 时刻实际生效的期望状态：去掉已到期或处于在线 IP 冷却暂停的用户。
+func EffectiveWithCooldowns(state protocol.DesiredState, now time.Time, cooledDown map[string]bool) protocol.DesiredState {
 	ms := now.UnixMilli()
 	users := make([]protocol.User, 0, len(state.Users))
 	for _, u := range state.Users {
 		if u.ExpiresAt != nil && ms >= *u.ExpiresAt {
+			continue
+		}
+		if cooledDown[u.ID] {
 			continue
 		}
 		users = append(users, u)

@@ -270,7 +270,9 @@ describe("流量视图", () => {
     );
     const live = (await (await pending).json()) as any;
     expect(live).toEqual({
-      nodes: [{ id: agent.nodeId, name: "Taipei", online: true, onlineIps: 3, liveBytes: 10 * MiB }],
+      nodes: [
+        { id: agent.nodeId, name: "Taipei", online: true, onlineIps: 3, ipLimitCooldown: null, liveBytes: 10 * MiB },
+      ],
       liveBytes: 10 * MiB,
     });
 

@@ -481,5 +481,20 @@
   "node_v2_outbounds_unsupported_description": "This node has custom outbounds, routing rules, or relay credentials configured, but its Agent does not support outbounds-v2 yet. Upgrade the Agent to v2 to activate them.",
   "node_chain_warnings_title": "Chain outbound target unreachable",
   "node_delete_referenced_by_outbound": "Node is referenced by chain outbounds: {refs}",
-  "inbound_delete_referenced_by_outbound": "Inbound is referenced by chain outbounds: {refs}"
+  "inbound_delete_referenced_by_outbound": "Inbound is referenced by chain outbounds: {refs}",
+  "user_max_online_ips": "Online IP limit",
+  "user_max_online_ips_invalid": "Enter an integer between 1 and 1000, or leave empty for unlimited",
+  "user_ip_limit_cooldown_title": "Online IP limit cooldown active",
+  "user_ip_limit_cooldown_badge": "Paused",
+  "user_ip_limit_cooldown_detail": "{active}/{limit} IPs until {until}",
+  "settings_ip_limit": "Online IP limit",
+  "settings_ip_limit_grace": "Grace period",
+  "settings_ip_limit_cooldown": "Cooldown period",
+  "settings_ip_limit_seconds": "s",
+  "settings_ip_limit_range_invalid": "Enter an integer between {min} and {max} seconds",
+  "notify_event_user_ip_limit_exceeded": "User exceeded online IP limit",
+  "node_event_ip_limit_exceeded": "Online IP limit",
+  "node_ip_limited_users_title": "Users paused by online IP limit",
+  "node_v2_ip_limit_unsupported_title": "Agent upgrade required",
+  "node_v2_ip_limit_unsupported_description": "Users granted access to this node have an online IP limit configured, but its Agent does not support ip-limit-v2 yet. Upgrade the Agent to v2 to enforce it."
 }

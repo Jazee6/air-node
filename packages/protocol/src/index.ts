@@ -132,6 +132,8 @@ export const DesiredUser = v.object({
   periodStart: v.pipe(v.number(), v.integer()),
   /** 落库阈值（实际流量字节）：未落库增量超过它时立即落库；null 表示只按小时落库 */
   flushThreshold: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  /** 单节点在线 IP 上限（IPv6 按 /64 聚合）；未设置或 null 表示不限（v2 ip-limit-v2，ADR-0013） */
+  maxOnlineIps: v.optional(v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1000)))),
 });
 export type DesiredUser = v.InferOutput<typeof DesiredUser>;
 
@@ -336,6 +338,15 @@ export const NodeTraffic = v.object({
 });
 export type NodeTraffic = v.InferOutput<typeof NodeTraffic>;
 
+/** 实例级在线 IP 上限宽限期与冷却期策略（v2 ip-limit-v2，ADR-0013） */
+export const IpLimitPolicy = v.object({
+  /** 连续超限达到此时长（秒）才触发冷却暂停 */
+  graceSeconds: v.pipe(v.number(), v.integer(), v.minValue(15), v.maxValue(600)),
+  /** 触发后暂停该用户新建连接的时长（秒） */
+  cooldownSeconds: v.pipe(v.number(), v.integer(), v.minValue(15), v.maxValue(600)),
+});
+export type IpLimitPolicy = v.InferOutput<typeof IpLimitPolicy>;
+
 export const DesiredState = v.pipe(
   v.object({
     xrayVersion: v.pipe(v.string(), v.regex(/^v\d+\.\d+\.\d+$/)),
@@ -356,6 +367,8 @@ export const DesiredState = v.pipe(
     defaultOutbound: v.optional(Id),
     /** 目标落地入站的中继凭据（ADR-0012）；v2 outbounds-v2 能力 */
     relayCredentials: v.optional(v.array(RelayCredential)),
+    /** 在线 IP 上限的宽限期与冷却期（ADR-0013）；v2 ip-limit-v2 能力 */
+    ipLimit: v.optional(IpLimitPolicy),
   }),
   v.check(
     (s) =>
@@ -511,6 +524,18 @@ export const NodeTrafficReport = v.object({
 });
 export type NodeTrafficReport = v.InferOutput<typeof NodeTrafficReport>;
 
+/** 当前节点上正处于在线 IP 上限冷却暂停中的用户摘要（v2 ip-limit-v2，不落 D1） */
+export const IpLimitedUser = v.object({
+  userId: Id,
+  /** 冷却暂停截止时刻（毫秒时间戳） */
+  until: Timestamp,
+  /** 触发冷却暂停时的去重活跃 IP 数 */
+  activeIps: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  /** 触发冷却暂停时的在线 IP 上限 */
+  limit: v.pipe(v.number(), v.integer(), v.minValue(1)),
+});
+export type IpLimitedUser = v.InferOutput<typeof IpLimitedUser>;
+
 /** A→C：每 60 秒一次的节点状态；DO 只保留最新一份 */
 export const StatusMessage = v.object({
   type: v.literal("status"),
@@ -528,6 +553,8 @@ export const StatusMessage = v.object({
   xray: v.object({ running: v.boolean(), version: v.nullable(v.string()) }),
   /** 每个用户的在线 IP 数（只含有在线 IP 的用户）；M2 Agent 不上报 */
   onlineIps: v.optional(v.record(Id, v.pipe(v.number(), v.integer(), v.minValue(0)))),
+  /** 当前处于在线 IP 上限冷却暂停中的用户摘要（ADR-0013）；v1 Agent 不上报 */
+  ipLimitedUsers: v.optional(v.pipe(v.array(IpLimitedUser), v.maxLength(5000))),
   /** helper 最近一次执行的结果；helper 从未运行或 M4 及之前的 Agent 不上报 */
   helper: v.optional(HelperStatus),
   /** 节点流量；控制面未下发 nodeTraffic、无法识别公网网卡或 M5 及之前的 Agent 不上报 */
@@ -536,6 +563,18 @@ export const StatusMessage = v.object({
   nodeTrafficError: v.optional(v.pipe(v.string(), v.maxLength(1024))),
 });
 export type StatusMessage = v.InferOutput<typeof StatusMessage>;
+
+/** A→C：Agent 本地触发在线 IP 上限冷却暂停时上报的事件（单用户单节点 10 分钟节流，ADR-0013） */
+export const IpLimitEventMessage = v.object({
+  type: v.literal("ip_limit_event"),
+  id: Id,
+  userId: Id,
+  activeIps: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  limit: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  cooldownSeconds: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  at: Timestamp,
+});
+export type IpLimitEventMessage = v.InferOutput<typeof IpLimitEventMessage>;
 
 /** (用户, 周期) 在当前账本纪元下的累计流量 */
 export const UsageEntry = v.object({
@@ -626,6 +665,7 @@ export const AgentMessage = v.variant("type", [
   UsageFlushMessage,
   LiveUsageMessage,
   CsrMessage,
+  IpLimitEventMessage,
 ]);
 export type AgentMessage = v.InferOutput<typeof AgentMessage>;
 

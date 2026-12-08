@@ -42,6 +42,9 @@ func fixtureTypes() map[string]func() any {
 		"desired-state-node-traffic.json": func() any { return &DesiredStateMessage{} },
 		"status-node-traffic.json":        func() any { return &Status{} },
 		"status-node-traffic-error.json":  func() any { return &Status{} },
+		"desired-state-ip-limit.json":     func() any { return &DesiredStateMessage{} },
+		"status-ip-limit.json":            func() any { return &Status{} },
+		"ip-limit-event.json":             func() any { return &IPLimitEvent{} },
 	}
 }
 

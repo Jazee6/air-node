@@ -113,6 +113,14 @@ type User struct {
 	PeriodStart int64 `json:"periodStart"`
 	// FlushThreshold 是落库阈值（实际流量字节）；nil 表示只按小时落库。
 	FlushThreshold *int64 `json:"flushThreshold"`
+	// MaxOnlineIPs 是单节点在线 IP 上限（IPv6 按 /64 聚合）；nil 表示不限（ADR-0013）。
+	MaxOnlineIPs *int `json:"maxOnlineIps,omitempty"`
+}
+
+// IPLimitPolicy 是实例级在线 IP 上限的宽限期与冷却期策略（ADR-0013）。
+type IPLimitPolicy struct {
+	GraceSeconds    int `json:"graceSeconds"`
+	CooldownSeconds int `json:"cooldownSeconds"`
 }
 
 type RoutingPolicy struct {
@@ -212,6 +220,8 @@ type DesiredState struct {
 	DefaultOutbound string `json:"defaultOutbound,omitempty"`
 	// RelayCredentials 是注入落地入站的中继凭据（outbounds-v2，ADR-0012）
 	RelayCredentials []RelayCredential `json:"relayCredentials,omitempty"`
+	// IPLimit 是在线 IP 上限的宽限期与冷却期（ip-limit-v2，ADR-0013）
+	IPLimit *IPLimitPolicy `json:"ipLimit,omitempty"`
 }
 
 // 计费方向
@@ -326,6 +336,25 @@ type XrayStatus struct {
 	Version *string `json:"version"`
 }
 
+// IPLimitedUser 是当前处于在线 IP 上限冷却暂停中的用户摘要（ADR-0013）。
+type IPLimitedUser struct {
+	UserID    string `json:"userId"`
+	Until     int64  `json:"until"`
+	ActiveIPs int    `json:"activeIps"`
+	Limit     int    `json:"limit"`
+}
+
+// IPLimitEvent（A→C）在 Agent 本地触发在线 IP 上限冷却暂停时上报（10 分钟节流，ADR-0013）。
+type IPLimitEvent struct {
+	Type            string `json:"type"`
+	ID              string `json:"id"`
+	UserID          string `json:"userId"`
+	ActiveIPs       int    `json:"activeIps"`
+	Limit           int    `json:"limit"`
+	CooldownSeconds int    `json:"cooldownSeconds"`
+	At              int64  `json:"at"`
+}
+
 type Status struct {
 	Type   string     `json:"type"`
 	ID     string     `json:"id"`
@@ -338,6 +367,8 @@ type Status struct {
 	Xray   XrayStatus `json:"xray"`
 	// OnlineIPs 是每个用户的在线 IP 数（只含有在线 IP 的用户）
 	OnlineIPs map[string]int `json:"onlineIps,omitempty"`
+	// IPLimitedUsers 是当前处于在线 IP 上限冷却暂停中的用户摘要（ip-limit-v2）
+	IPLimitedUsers []IPLimitedUser `json:"ipLimitedUsers,omitempty"`
 	// Helper 是 helper 最近一次执行的结果；helper 从未运行时为 nil
 	Helper *HelperStatus `json:"helper,omitempty"`
 	// NodeTraffic 是本节点的节点流量；未统计时为 nil

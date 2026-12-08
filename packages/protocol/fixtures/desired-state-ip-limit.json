@@ -1,0 +1,51 @@
+{
+  "type": "desired_state",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5U01",
+  "revision": 12,
+  "state": {
+    "xrayVersion": "v26.11.9",
+    "routing": {
+      "blockPrivate": true,
+      "blockBittorrent": true
+    },
+    "inbounds": [
+      {
+        "tag": "01JDV7Q4ZB8M6N1K2P3R4S5T81",
+        "protocol": "vless",
+        "port": 443,
+        "transport": {
+          "type": "raw"
+        },
+        "security": {
+          "type": "reality",
+          "target": "www.example.com:443",
+          "serverNames": ["www.example.com"],
+          "privateKey": "yBaw532IIUNuQWDTncozoBaLJmcd1JZzvsHUgVPxMk8",
+          "shortIds": ["6ba85179e30d4fc2"]
+        },
+        "flow": "xtls-rprx-vision"
+      }
+    ],
+    "users": [
+      {
+        "id": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+        "credential": "c1b2d3e4-0000-4000-8000-000000000001",
+        "expiresAt": null,
+        "periodStart": 1796054400000,
+        "flushThreshold": null,
+        "maxOnlineIps": 2
+      },
+      {
+        "id": "01JDV7Q4ZB8M6N1K2P3R4S5T72",
+        "credential": "c1b2d3e4-0000-4000-8000-000000000002",
+        "expiresAt": 1798732800000,
+        "periodStart": 1796054400000,
+        "flushThreshold": 5368709120
+      }
+    ],
+    "ipLimit": {
+      "graceSeconds": 60,
+      "cooldownSeconds": 120
+    }
+  }
+}

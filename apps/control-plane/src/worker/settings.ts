@@ -1,7 +1,12 @@
 import { eq, inArray } from "drizzle-orm";
 import { DEFAULT_ADMIN_PATH } from "../shared/admin-path.ts";
 import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from "../shared/notifications.ts";
-import { DEFAULT_SETTINGS, type InstanceSettings } from "../shared/settings.ts";
+import {
+  DEFAULT_IP_LIMIT_POLICY,
+  DEFAULT_SETTINGS,
+  type InstanceSettings,
+  type IpLimitPolicy,
+} from "../shared/settings.ts";
 import { getDb, schema } from "./db/index.ts";
 
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof InstanceSettings)[];
@@ -31,7 +36,9 @@ export type SettingKey =
   | "origin"
   | "notifications"
   | "notificationStatus"
-  | "vapid";
+  | "vapid"
+  /** 在线 IP 上限的宽限期与冷却期策略（ADR-0013） */
+  | "ipLimitPolicy";
 
 export async function readSetting<T>(d1: D1Database, key: SettingKey): Promise<T | undefined> {
   const row = await getDb(d1).select().from(schema.setting).where(eq(schema.setting.key, key)).get();
@@ -56,4 +63,9 @@ export async function readAdminPath(d1: D1Database): Promise<string> {
 export async function readNotificationSettings(d1: D1Database): Promise<NotificationSettings> {
   const stored = await readSetting<Partial<NotificationSettings>>(d1, "notifications");
   return { ...DEFAULT_NOTIFICATION_SETTINGS, ...stored };
+}
+
+export async function readIpLimitPolicy(d1: D1Database): Promise<IpLimitPolicy> {
+  const stored = await readSetting<Partial<IpLimitPolicy>>(d1, "ipLimitPolicy");
+  return { ...DEFAULT_IP_LIMIT_POLICY, ...stored };
 }

@@ -15,6 +15,8 @@ export const UserInput = v.object({
   resetCycle: ResetCycleInput,
   /** 到期时间（毫秒时间戳），null 表示永不到期 */
   expiresAt: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  /** 单节点在线 IP 上限（IPv6 按 /64 聚合），null 表示不限 */
+  maxOnlineIps: v.optional(v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1000))), null),
   disabled: v.boolean(),
   note: v.pipe(v.string(), v.maxLength(500)),
   groupIds: v.pipe(v.array(Id), v.maxLength(100)),

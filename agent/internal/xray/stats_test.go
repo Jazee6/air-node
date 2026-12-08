@@ -89,14 +89,45 @@ func TestParseUsersStats(t *testing.T) {
 		return appendMessage(b, 3, nil)
 	}
 	var resp []byte
-	for _, u := range [][]byte{user("u1", "1.1.1.1", "2.2.2.2"), user("u2", "3.3.3.3"), user("relay:out1", "4.4.4.4"), user("u3")} {
+	for _, u := range [][]byte{
+		// IPv4 去重、IPv4-mapped IPv6 与 IPv4 合并、同 /64 下多个 IPv6 /128 合并为 1
+		user("u1", "1.1.1.1", "::ffff:1.1.1.1", "2.2.2.2", "2001:db8:1234:5678::1", "2001:db8:1234:5678:abcd::99"),
+		// 不同 /64 分别计数
+		user("u2", "2001:db8:1234:5678::1", "2001:db8:1234:5679::1"),
+		user("relay:out1", "4.4.4.4"),
+		user("u3", "", "not-an-ip"),
+	} {
 		resp = appendMessage(resp, 1, u)
 	}
 	got, err := parseUsersStats(resp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]int{"u1": 2, "u2": 1}; !reflect.DeepEqual(got, want) {
+	if want := map[string]int{"u1": 3, "u2": 2}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestNormalizeOnlineIP(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"1.2.3.4", "1.2.3.4", true},
+		{"  1.2.3.4 ", "1.2.3.4", true},
+		{"::ffff:1.2.3.4", "1.2.3.4", true},
+		{"2001:db8:1234:5678::1", "2001:db8:1234:5678::/64", true},
+		{"2001:db8:1234:5678:ffff:ffff:ffff:ffff", "2001:db8:1234:5678::/64", true},
+		{"[2001:db8:1234:5678::2]:443", "2001:db8:1234:5678::/64", true},
+		{"2001:db8:1234:5678::1%eth0", "2001:db8:1234:5678::/64", true},
+		{"", "", false},
+		{"invalid", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeOnlineIP(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("NormalizeOnlineIP(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
 	}
 }

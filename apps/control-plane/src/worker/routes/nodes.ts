@@ -6,7 +6,7 @@ import {
   startOfDayAt,
   ulid,
 } from "@airnode/domain";
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
 import {
@@ -277,27 +277,36 @@ export const nodeRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const node = await db.select().from(schema.node).where(eq(schema.node.id, id)).get();
     if (!node) return c.json({ error: "not_found" }, 404);
-    const [inbounds, live, certs, settings, job, instance, allRules, relayChains] = await Promise.all([
-      db
-        .select()
-        .from(schema.inbound)
-        .where(eq(schema.inbound.nodeId, id))
-        .orderBy(asc(schema.inbound.sortOrder), asc(schema.inbound.createdAt)),
-      liveInfo(c.env, node),
-      db.select().from(schema.certificate).where(eq(schema.certificate.nodeId, id)),
-      readCertificateSettings(c.env.DB),
-      certificateJob(c.env, node.certificateJobId),
-      readSettings(c.env.DB),
-      db
-        .select()
-        .from(schema.routingRule)
-        .where(or(eq(schema.routingRule.nodeId, id), isNull(schema.routingRule.nodeId)))
-        .orderBy(asc(schema.routingRule.priority), asc(schema.routingRule.createdAt)),
-      db
-        .select({ id: schema.outbound.id })
-        .from(schema.outbound)
-        .where(and(eq(schema.outbound.type, "managed_chain"), eq(schema.outbound.targetNodeId, id))),
-    ]);
+    const [inbounds, live, certs, settings, job, instance, allRules, relayChains, limitedGrantedUser] =
+      await Promise.all([
+        db
+          .select()
+          .from(schema.inbound)
+          .where(eq(schema.inbound.nodeId, id))
+          .orderBy(asc(schema.inbound.sortOrder), asc(schema.inbound.createdAt)),
+        liveInfo(c.env, node),
+        db.select().from(schema.certificate).where(eq(schema.certificate.nodeId, id)),
+        readCertificateSettings(c.env.DB),
+        certificateJob(c.env, node.certificateJobId),
+        readSettings(c.env.DB),
+        db
+          .select()
+          .from(schema.routingRule)
+          .where(or(eq(schema.routingRule.nodeId, id), isNull(schema.routingRule.nodeId)))
+          .orderBy(asc(schema.routingRule.priority), asc(schema.routingRule.createdAt)),
+        db
+          .select({ id: schema.outbound.id })
+          .from(schema.outbound)
+          .where(and(eq(schema.outbound.type, "managed_chain"), eq(schema.outbound.targetNodeId, id))),
+        db
+          .select({ id: schema.user.id })
+          .from(schema.user)
+          .innerJoin(schema.userNodeGroup, eq(schema.userNodeGroup.userId, schema.user.id))
+          .innerJoin(schema.nodeGroupMember, eq(schema.nodeGroupMember.groupId, schema.userNodeGroup.groupId))
+          .where(and(eq(schema.nodeGroupMember.nodeId, id), isNotNull(schema.user.maxOnlineIps)))
+          .limit(1)
+          .get(),
+      ]);
     const traffic = (await nodeTrafficViews(c.env.DB, [node], instance.timezone)).get(node.id)!;
     const hosts = settings.zone && node.dnsLabel ? nodeHostnames(node.dnsLabel, settings.zone.name) : null;
 
@@ -335,6 +344,27 @@ export const nodeRoutes = new Hono<AppEnv>()
     const usesV2 = Boolean(node.defaultOutboundId) || compiled.length > 0 || relayChains.length > 0;
     const v2OutboundsUnsupported =
       usesV2 && node.agentPublicKey !== null && !live.capabilities.includes("outbounds-v2");
+    const v2IpLimitUnsupported =
+      Boolean(limitedGrantedUser) && node.agentPublicKey !== null && !live.capabilities.includes("ip-limit-v2");
+
+    // 当前处于在线 IP 上限冷却暂停中的用户摘要（读 DO status，不落 D1；仅非空时查用户名）
+    const now = Date.now();
+    const rawLimited = live.online ? (live.status?.ipLimitedUsers ?? []).filter((u) => u.until > now) : [];
+    const limitedUserNames =
+      rawLimited.length > 0
+        ? new Map(
+            (
+              await db
+                .select({ id: schema.user.id, name: schema.user.name })
+                .from(schema.user)
+                .where(inArray(schema.user.id, [...new Set(rawLimited.map((u) => u.userId))].slice(0, 90)))
+            ).map((u) => [u.id, u.name]),
+          )
+        : new Map<string, string>();
+    const ipLimitedUsers = rawLimited.map((u) => ({
+      ...u,
+      userName: limitedUserNames.get(u.userId) ?? u.userId,
+    }));
 
     return c.json({
       ...presentNode(node, live, traffic),
@@ -342,6 +372,8 @@ export const nodeRoutes = new Hono<AppEnv>()
       routingRules: nodeRules,
       chainWarnings,
       v2OutboundsUnsupported,
+      v2IpLimitUnsupported,
+      ipLimitedUsers,
       certificate: presentCertificate(certs.find((x) => x.source === "self-signed")),
       acmeCertificate: presentAcmeCertificate(certs.find((x) => x.source === "acme")),
       certificateJob: job && node.certificateJobAt ? { ...job, startedAt: node.certificateJobAt } : null,

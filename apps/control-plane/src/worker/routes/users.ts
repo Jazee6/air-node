@@ -86,6 +86,7 @@ function userValues(body: UserInput) {
     quotaBytes: body.quotaBytes,
     resetCycle: body.resetCycle,
     expiresAt: body.expiresAt === null ? null : new Date(body.expiresAt),
+    maxOnlineIps: body.maxOnlineIps,
     disabled: body.disabled,
     note: body.note,
   };

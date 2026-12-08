@@ -71,6 +71,11 @@ function UsersPage() {
         }`,
     },
     {
+      id: "maxOnlineIps",
+      header: m.user_max_online_ips(),
+      cell: ({ row }) => (row.original.maxOnlineIps === null ? m.user_quota_unlimited() : row.original.maxOnlineIps),
+    },
+    {
       id: "expiresAt",
       header: m.user_expires_at(),
       cell: ({ row }) => (row.original.expiresAt ? formatDateTime(row.original.expiresAt) : m.never()),

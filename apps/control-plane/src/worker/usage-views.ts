@@ -143,6 +143,8 @@ export type UserNodeLive = {
   online: boolean;
   /** 在线 IP 数；节点离线或 Agent 未上报时为 null */
   onlineIps: number | null;
+  /** 当前在该节点上处于在线 IP 上限冷却暂停的摘要（读 DO status，不落 D1） */
+  ipLimitCooldown: { until: number; activeIps: number; limit: number } | null;
   /** 未落库的计费流量（按节点当前倍率折算）；无法获取时为 null */
   liveBytes: number | null;
 };
@@ -186,11 +188,17 @@ export async function userLive(
       ]);
       const online = info?.online ?? false;
       const ips = online ? info?.status?.onlineIps : undefined;
+      const cooldown = online
+        ? (info?.status?.ipLimitedUsers?.find((x) => x.userId === user.id && x.until > now) ?? null)
+        : null;
       return {
         id: n.id,
         name: n.name,
         online,
         onlineIps: ips ? (ips[user.id] ?? 0) : null,
+        ipLimitCooldown: cooldown
+          ? { until: cooldown.until, activeIps: cooldown.activeIps, limit: cooldown.limit }
+          : null,
         liveBytes: entries ? Math.round(pendingRaw(entries, periodStart) * n.multiplier) : null,
       };
     }),

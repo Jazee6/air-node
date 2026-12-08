@@ -1,0 +1,9 @@
+{
+  "type": "ip_limit_event",
+  "id": "01JDV7Q4ZB8M6N1K2P3R4S5U03",
+  "userId": "01JDV7Q4ZB8M6N1K2P3R4S5T71",
+  "activeIps": 3,
+  "limit": 2,
+  "cooldownSeconds": 60,
+  "at": 1764806400000
+}

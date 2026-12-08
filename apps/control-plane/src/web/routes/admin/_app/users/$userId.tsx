@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowLeftIcon, ExternalLinkIcon, PencilIcon, RefreshCwIcon, UserXIcon } from "lucide-react";
+import { ArrowLeftIcon, ExternalLinkIcon, PencilIcon, RefreshCwIcon, ShieldAlertIcon, UserXIcon } from "lucide-react";
 import { useState } from "react";
 import { DataTable } from "@/components/data-table";
 import { NodeStatusBadge } from "@/components/node-status-badge";
@@ -10,6 +10,8 @@ import { StatCard } from "@/components/stat-card";
 import { UsageTrendCard } from "@/components/usage-trend";
 import { UserDialog } from "@/components/user-dialogs";
 import { UserStatusBadge } from "@/components/user-status-badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -97,7 +99,7 @@ function UserView({ user }: { user: UserItem }) {
         </Button>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           title={m.user_usage()}
           value={`${formatBytes(user.usageBytes)} / ${quota}`}
@@ -107,9 +109,37 @@ function UserView({ user }: { user: UserItem }) {
               : undefined
           }
         />
+        <StatCard
+          title={m.user_max_online_ips()}
+          value={user.maxOnlineIps === null ? m.user_quota_unlimited() : String(user.maxOnlineIps)}
+        />
         <StatCard title={m.user_expires_at()} value={user.expiresAt ? formatDateTime(user.expiresAt) : m.never()} />
         <StatCard title={m.portal_next_reset()} value={user.period.end ? formatDateTime(user.period.end) : m.never()} />
       </div>
+
+      {live.data && live.data.nodes.some((n) => n.ipLimitCooldown !== null) && (
+        <Alert>
+          <ShieldAlertIcon />
+          <AlertTitle>{m.user_ip_limit_cooldown_title()}</AlertTitle>
+          <AlertDescription>
+            {live.data.nodes
+              .filter((n) => n.ipLimitCooldown !== null)
+              .map((n) => (
+                <p key={n.id}>
+                  <Link to="/admin/nodes/$nodeId" params={{ nodeId: n.id }} className="font-medium hover:underline">
+                    {n.name}
+                  </Link>
+                  {": "}
+                  {m.user_ip_limit_cooldown_detail({
+                    active: String(n.ipLimitCooldown!.activeIps),
+                    limit: String(n.ipLimitCooldown!.limit),
+                    until: formatDateTime(n.ipLimitCooldown!.until),
+                  })}
+                </p>
+              ))}
+          </AlertDescription>
+        </Alert>
+      )}
 
       <section className="flex min-w-0 flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
@@ -154,7 +184,24 @@ function LiveTable({ nodes }: { nodes: UserLive["nodes"] }) {
     {
       id: "ips",
       header: m.node_online_ips(),
-      cell: ({ row }) => row.original.onlineIps ?? "—",
+      cell: ({ row }) => {
+        const cooldown = row.original.ipLimitCooldown;
+        return (
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{row.original.onlineIps ?? "—"}</span>
+            {cooldown && (
+              <Badge variant="warning">
+                {m.user_ip_limit_cooldown_badge()} ·{" "}
+                {m.user_ip_limit_cooldown_detail({
+                  active: String(cooldown.activeIps),
+                  limit: String(cooldown.limit),
+                  until: formatDateTime(cooldown.until),
+                })}
+              </Badge>
+            )}
+          </div>
+        );
+      },
     },
     {
       id: "live",

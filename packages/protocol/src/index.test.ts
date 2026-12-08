@@ -36,6 +36,9 @@ const SCHEMAS: Record<string, v.GenericSchema> = {
   "desired-state-node-traffic.json": ControlMessage,
   "status-node-traffic.json": AgentMessage,
   "status-node-traffic-error.json": AgentMessage,
+  "desired-state-ip-limit.json": ControlMessage,
+  "status-ip-limit.json": AgentMessage,
+  "ip-limit-event.json": AgentMessage,
 };
 
 describe("golden fixtures", () => {
@@ -117,6 +120,20 @@ describe("消息校验", () => {
     const emptyRule = structuredClone(fixture("desired-state-outbounds.json")) as any;
     emptyRule.state.routingRules = [{ outboundTag: "direct" }];
     expect(v.safeParse(ControlMessage, emptyRule).success).toBe(false);
+  });
+
+  it("拒绝非法在线 IP 上限与宽限/冷却策略", () => {
+    const badLimit = structuredClone(fixture("desired-state-ip-limit.json")) as any;
+    badLimit.state.users[0].maxOnlineIps = 0;
+    expect(v.safeParse(ControlMessage, badLimit).success).toBe(false);
+
+    const badPolicy = structuredClone(fixture("desired-state-ip-limit.json")) as any;
+    badPolicy.state.ipLimit.graceSeconds = 5;
+    expect(v.safeParse(ControlMessage, badPolicy).success).toBe(false);
+
+    const badEvent = structuredClone(fixture("ip-limit-event.json")) as any;
+    badEvent.limit = 0;
+    expect(v.safeParse(AgentMessage, badEvent).success).toBe(false);
   });
 
   it("签名内容为 nodeId|timestamp|path", () => {

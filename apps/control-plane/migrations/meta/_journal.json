@@ -92,6 +92,13 @@
       "when": 1796635000000,
       "tag": "0012_v2_outbounds_routing",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1796700000000,
+      "tag": "0013_v2_ip_limit",
+      "breakpoints": true
     }
   ]
 }

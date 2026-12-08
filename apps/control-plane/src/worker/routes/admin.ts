@@ -5,12 +5,12 @@ import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
 import { AdminPath } from "../../shared/admin-path.ts";
-import { InstanceSettings } from "../../shared/settings.ts";
+import { InstanceSettings, IpLimitPolicy } from "../../shared/settings.ts";
 import { clearSessionCookie, requireAdmin } from "../auth/session.ts";
 import { RP_NAME, consumeChallenge, relyingParty, saveChallenge } from "../auth/webauthn.ts";
 import { getDb, schema } from "../db/index.ts";
 import { vValidator } from "../lib/validator.ts";
-import { readAdminPath, readSettings, writeSetting, writeSettings } from "../settings.ts";
+import { readAdminPath, readIpLimitPolicy, readSettings, writeSetting, writeSettings } from "../settings.ts";
 import { enrolledNodeIds, pushDesiredState } from "../desired-state.ts";
 import { certificateRoutes } from "./certificates.ts";
 import { nodeRoutes } from "./nodes.ts";
@@ -174,6 +174,17 @@ export const adminRoutes = new Hono<AppEnv>()
     const { adminPath } = c.req.valid("json");
     await writeSetting(c.env.DB, "adminPath", adminPath);
     return c.json({ adminPath });
+  })
+  // 在线 IP 上限策略（ADR-0013）：宽限期与冷却期
+  .get("/settings/ip-limit", async (c) => c.json(await readIpLimitPolicy(c.env.DB)))
+  .put("/settings/ip-limit", vValidator("json", IpLimitPolicy), async (c) => {
+    const policy = c.req.valid("json");
+    const before = await readIpLimitPolicy(c.env.DB);
+    await writeSetting(c.env.DB, "ipLimitPolicy", policy);
+    if (before.graceSeconds !== policy.graceSeconds || before.cooldownSeconds !== policy.cooldownSeconds) {
+      await pushDesiredState(c.env, await enrolledNodeIds(c.env.DB));
+    }
+    return c.json(policy);
   })
   .route("/", notificationRoutes)
   .route("/", certificateRoutes)
