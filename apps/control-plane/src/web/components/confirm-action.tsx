@@ -19,12 +19,14 @@ export function ConfirmAction({
   title,
   description,
   confirmLabel,
+  variant = "destructive",
   onConfirm,
 }: {
   trigger: ReactElement;
   title: string;
   description: string;
   confirmLabel: string;
+  variant?: "default" | "destructive";
   onConfirm: () => Promise<unknown>;
 }) {
   const [open, setOpen] = useState(false);
@@ -52,7 +54,7 @@ export function ConfirmAction({
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>{m.cancel()}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={pending} onClick={() => void confirm()}>
+          <AlertDialogAction variant={variant} disabled={pending} onClick={() => void confirm()}>
             {pending && <Spinner />}
             {confirmLabel}
           </AlertDialogAction>

@@ -31,8 +31,11 @@ export async function writeEvents(d1: D1Database, events: DomainEvent[]): Promis
   if (events.length === 0) return [];
   const db = getDb(d1);
   const rows = events.map((e) => eventRow(e));
-  const [first, ...rest] = rows.map((row) => db.insert(schema.events).values(row));
-  await db.batch([first!, ...rest]);
+  for (let i = 0; i < rows.length; i += 50) {
+    const part = rows.slice(i, i + 50);
+    const [first, ...rest] = part.map((row) => db.insert(schema.events).values(row));
+    await db.batch([first!, ...rest]);
+  }
   return rows;
 }
 

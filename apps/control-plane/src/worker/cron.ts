@@ -1,4 +1,4 @@
-import { currentPeriod, startOfDayAt, userStatus } from "@airnode/domain";
+import { currentPeriod, effectivePeriodStart, startOfDayAt, userStatus } from "@airnode/domain";
 import { isNotNull, lt } from "drizzle-orm";
 import { getDb, schema } from "./db/index.ts";
 import { reconcileCertificates } from "./certificates.ts";
@@ -59,13 +59,22 @@ export async function checkTransitions(env: Env, windowEnd: number) {
   const candidates: Candidate[] = [];
   for (const u of users) {
     const anchor = u.periodAnchor.getTime();
+    const resetAt = u.usageResetAt?.getTime() ?? null;
     const period = currentPeriod(u.resetCycle, anchor, windowEnd, settings.timezone);
     const expiresAt = u.expiresAt?.getTime() ?? null;
     if (inWindow(period.start)) {
-      const prev = currentPeriod(u.resetCycle, anchor, period.start - 1, settings.timezone);
-      candidates.push({ user: u, at: period.start, before: prev.start, after: period.start });
+      const before = effectivePeriodStart(
+        u.resetCycle,
+        anchor,
+        period.start - 1,
+        settings.timezone,
+        resetAt !== null && resetAt < period.start ? resetAt : null,
+      );
+      const after = effectivePeriodStart(u.resetCycle, anchor, windowEnd, settings.timezone, resetAt);
+      candidates.push({ user: u, at: period.start, before, after });
     } else if (inWindow(expiresAt)) {
-      candidates.push({ user: u, at: expiresAt!, before: period.start, after: period.start });
+      const eff = effectivePeriodStart(u.resetCycle, anchor, windowEnd, settings.timezone, resetAt);
+      candidates.push({ user: u, at: expiresAt!, before: eff, after: eff });
     }
   }
   if (candidates.length === 0) return;

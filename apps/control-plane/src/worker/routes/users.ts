@@ -1,12 +1,13 @@
-import { currentPeriod, ulid, userStatus } from "@airnode/domain";
-import { asc, eq, inArray } from "drizzle-orm";
+import { effectivePeriod, ulid, userStatus } from "@airnode/domain";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import * as v from "valibot";
+import { type BatchFailure, type BatchResult, UserBatchInput } from "../../shared/batch.ts";
 import { NodeGroupInput, UserInput } from "../../shared/users.ts";
 import { type Db, getDb, schema } from "../db/index.ts";
-import { groupNodeIds, pushDesiredState, reachableNodeIds } from "../desired-state.ts";
+import { groupNodeIds, pushDesiredState, pushDesiredStateBounded, reachableNodeIds } from "../desired-state.ts";
 import { randomToken } from "../lib/crypto.ts";
-import { availabilityEvent, writeEvents } from "../events.ts";
+import { availabilityEvent, type DomainEvent, writeEvents } from "../events.ts";
 import { vValidator } from "../lib/validator.ts";
 import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
@@ -28,7 +29,13 @@ export function presentUser(
     { disabled: u.disabled, expiresAt, quotaBytes: u.quotaBytes, usageBytes: extra.usageBytes },
     extra.now,
   );
-  const period = currentPeriod(u.resetCycle, u.periodAnchor.getTime(), extra.now, extra.timezone);
+  const period = effectivePeriod(
+    u.resetCycle,
+    u.periodAnchor.getTime(),
+    extra.now,
+    extra.timezone,
+    u.usageResetAt?.getTime() ?? null,
+  );
   const { proxyCredential: _secret, ...rest } = u;
   return { ...rest, status, usageBytes: extra.usageBytes, groupIds: extra.groupIds, period };
 }
@@ -108,6 +115,14 @@ async function statusOf(d1: D1Database, u: UserRow, now = Date.now()) {
 }
 
 const union = (...sets: Iterable<string>[]) => new Set(sets.flatMap((s) => [...s]));
+const DAY_MS = 86_400_000;
+
+async function execBatch(db: Db, stmts: readonly Parameters<Db["batch"]>[0][number][]) {
+  for (const part of chunks(stmts, 100)) {
+    const [first, ...rest] = part;
+    await db.batch([first!, ...rest]);
+  }
+}
 
 export const userRoutes = new Hono<AppEnv>()
   // ---- 用户 ----
@@ -147,6 +162,198 @@ export const userRoutes = new Hono<AppEnv>()
     ]);
     await pushDesiredState(c.env, await reachableNodeIds(c.env.DB, [id]));
     return c.json({ id }, 201);
+  })
+  /** 批量用户操作（architecture §5.4，单次上限 200）：逐项校验 + 分批写库 + 分段推送 DO */
+  .post("/users/batch", vValidator("json", UserBatchInput), async (c) => {
+    const { ids: rawIds, action } = c.req.valid("json");
+    const ids = [...new Set(rawIds)];
+    const db = getDb(c.env.DB);
+    const now = Date.now();
+    const [foundRows, settings] = await Promise.all([
+      Promise.all(
+        chunks(ids, 90).map((part) => db.select().from(schema.user).where(inArray(schema.user.id, part))),
+      ).then((r) => r.flat()),
+      readSettings(c.env.DB),
+    ]);
+    const userById = new Map(foundRows.map((u) => [u.id, u]));
+    const failed: BatchFailure[] = [];
+    const presentUsers: UserRow[] = [];
+    for (const id of ids) {
+      const u = userById.get(id);
+      if (!u) failed.push({ id, reason: "not_found" });
+      else presentUsers.push(u);
+    }
+    if (presentUsers.length === 0) {
+      return c.json<BatchResult>({ succeeded: [], failed });
+    }
+
+    // 针对增减节点组，先核实目标节点组存在
+    let targetGroupIds: string[] = [];
+    if (action.type === "add_groups" || action.type === "remove_groups") {
+      targetGroupIds = await existingGroupIds(db, action.groupIds);
+      if (targetGroupIds.length === 0) {
+        return c.json({ error: "group_not_found" }, 400);
+      }
+    }
+
+    // 筛选可执行的合法项（如 extend 续期跳过未设置到期时间的用户）
+    const validUsers: UserRow[] = [];
+    for (const u of presentUsers) {
+      if (action.type === "renew" && u.expiresAt === null) {
+        failed.push({ id: u.id, reason: "never_expires" });
+        continue;
+      }
+      validUsers.push(u);
+    }
+    if (validUsers.length === 0) {
+      return c.json<BatchResult>({ succeeded: [], failed });
+    }
+
+    const validIds = validUsers.map((u) => u.id);
+    const needsStatusDiff =
+      action.type === "enable" ||
+      action.type === "disable" ||
+      action.type === "renew" ||
+      action.type === "renew_set" ||
+      action.type === "set_quota" ||
+      action.type === "reset_usage";
+
+    const [nodesBefore, usageBeforeMap] = await Promise.all([
+      reachableNodeIds(c.env.DB, validIds),
+      needsStatusDiff
+        ? usageOf(c.env.DB, validUsers, settings.timezone, now)
+        : Promise.resolve(new Map<string, number>()),
+    ]);
+
+    const stmts: Parameters<Db["batch"]>[0][number][] = [];
+    const nextUsers = new Map<string, UserRow>();
+
+    switch (action.type) {
+      case "enable":
+      case "disable": {
+        const disabled = action.type === "disable";
+        for (const part of chunks(validIds, 90)) {
+          stmts.push(db.update(schema.user).set({ disabled }).where(inArray(schema.user.id, part)));
+        }
+        for (const u of validUsers) nextUsers.set(u.id, { ...u, disabled });
+        break;
+      }
+      case "add_groups": {
+        const pairs = validIds.flatMap((userId) => targetGroupIds.map((groupId) => ({ userId, groupId })));
+        for (const part of chunks(pairs, 45)) {
+          stmts.push(db.insert(schema.userNodeGroup).values(part).onConflictDoNothing());
+        }
+        break;
+      }
+      case "remove_groups": {
+        for (const uPart of chunks(validIds, 50)) {
+          for (const gPart of chunks(targetGroupIds, 40)) {
+            stmts.push(
+              db
+                .delete(schema.userNodeGroup)
+                .where(and(inArray(schema.userNodeGroup.userId, uPart), inArray(schema.userNodeGroup.groupId, gPart))),
+            );
+          }
+        }
+        break;
+      }
+      case "renew": {
+        const deltaMs = action.days * DAY_MS;
+        for (const u of validUsers) {
+          const base = Math.max(u.expiresAt!.getTime(), now);
+          const expiresAt = new Date(base + deltaMs);
+          stmts.push(db.update(schema.user).set({ expiresAt }).where(eq(schema.user.id, u.id)));
+          nextUsers.set(u.id, { ...u, expiresAt });
+        }
+        break;
+      }
+      case "renew_set": {
+        const expiresAt = action.expiresAt === null ? null : new Date(action.expiresAt);
+        for (const part of chunks(validIds, 90)) {
+          stmts.push(db.update(schema.user).set({ expiresAt }).where(inArray(schema.user.id, part)));
+        }
+        for (const u of validUsers) nextUsers.set(u.id, { ...u, expiresAt });
+        break;
+      }
+      case "set_quota": {
+        for (const part of chunks(validIds, 90)) {
+          stmts.push(
+            db.update(schema.user).set({ quotaBytes: action.quotaBytes }).where(inArray(schema.user.id, part)),
+          );
+        }
+        for (const u of validUsers) nextUsers.set(u.id, { ...u, quotaBytes: action.quotaBytes });
+        break;
+      }
+      case "set_max_online_ips": {
+        for (const part of chunks(validIds, 90)) {
+          stmts.push(
+            db.update(schema.user).set({ maxOnlineIps: action.maxOnlineIps }).where(inArray(schema.user.id, part)),
+          );
+        }
+        break;
+      }
+      case "reset_usage": {
+        const resetAt = new Date(now);
+        for (const part of chunks(validIds, 90)) {
+          stmts.push(db.update(schema.user).set({ usageResetAt: resetAt }).where(inArray(schema.user.id, part)));
+        }
+        for (const u of validUsers) nextUsers.set(u.id, { ...u, usageResetAt: resetAt });
+        break;
+      }
+      case "delete": {
+        for (const part of chunks(validIds, 90)) {
+          stmts.push(db.delete(schema.user).where(inArray(schema.user.id, part)));
+          stmts.push(db.delete(schema.usagePeriod).where(inArray(schema.usagePeriod.userId, part)));
+          stmts.push(db.delete(schema.usageHourly).where(inArray(schema.usageHourly.userId, part)));
+          stmts.push(db.delete(schema.usageDaily).where(inArray(schema.usageDaily.userId, part)));
+        }
+        break;
+      }
+    }
+
+    await execBatch(db, stmts);
+
+    const events: DomainEvent[] = [];
+    if (needsStatusDiff) {
+      for (const u of validUsers) {
+        const afterUser = nextUsers.get(u.id)!;
+        const usageBefore = usageBeforeMap.get(u.id) ?? 0;
+        const usageAfter = action.type === "reset_usage" ? 0 : usageBefore;
+        const before = userStatus(
+          {
+            disabled: u.disabled,
+            expiresAt: u.expiresAt?.getTime() ?? null,
+            quotaBytes: u.quotaBytes,
+            usageBytes: usageBefore,
+          },
+          now,
+        );
+        const after = userStatus(
+          {
+            disabled: afterUser.disabled,
+            expiresAt: afterUser.expiresAt?.getTime() ?? null,
+            quotaBytes: afterUser.quotaBytes,
+            usageBytes: usageAfter,
+          },
+          now,
+        );
+        const event = availabilityEvent(u.id, before, after);
+        if (event) events.push(event);
+      }
+    }
+
+    const nodesAfter = action.type === "delete" ? new Set<string>() : await reachableNodeIds(c.env.DB, validIds);
+    const affectedNodes = union(nodesBefore, nodesAfter);
+    const [pushResult] = await Promise.all([
+      pushDesiredStateBounded(c.env, affectedNodes),
+      writeEvents(c.env.DB, events),
+    ]);
+
+    return c.json<BatchResult>({
+      succeeded: validIds,
+      failed,
+      ...(pushResult.pendingPushNodeIds.length > 0 ? { pendingPushNodeIds: pushResult.pendingPushNodeIds } : {}),
+    });
   })
   .get("/users/:id", vValidator("param", IdParam), async (c) => {
     const { id } = c.req.valid("param");

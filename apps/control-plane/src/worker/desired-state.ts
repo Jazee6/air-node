@@ -1,7 +1,7 @@
 import {
   collectReferencedOutboundIds,
   compileNodeRoutingRules,
-  currentPeriod,
+  effectivePeriodStart,
   flushThreshold,
   isAvailable,
   MAX_EFFECTIVE_RULES_PER_NODE,
@@ -21,6 +21,7 @@ import { type Db, getDb, schema } from "./db/index.ts";
 import { resolveOutbounds } from "./outbounds.ts";
 import { readRoutingPolicy } from "./routing-policy.ts";
 import { readIpLimitPolicy, readSettings } from "./settings.ts";
+import { BATCH_DO_PUSH_LIMIT } from "../shared/batch.ts";
 import { TUNING_OFF } from "../shared/tuning.ts";
 import { desiredNodeTraffic, nodeTrafficColumns, overCapNodeIds } from "./node-traffic.ts";
 import { chunks, usageOf } from "./usage.ts";
@@ -37,6 +38,7 @@ async function grantedUsers(db: Db, nodeId: string) {
       quotaBytes: schema.user.quotaBytes,
       resetCycle: schema.user.resetCycle,
       periodAnchor: schema.user.periodAnchor,
+      usageResetAt: schema.user.usageResetAt,
     })
     .from(schema.user)
     .innerJoin(schema.userNodeGroup, eq(schema.userNodeGroup.userId, schema.user.id))
@@ -147,7 +149,13 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
       id: u.id,
       credential: u.proxyCredential,
       expiresAt: u.expiresAt?.getTime() ?? null,
-      periodStart: currentPeriod(u.resetCycle, u.periodAnchor.getTime(), now, settings.timezone).start,
+      periodStart: effectivePeriodStart(
+        u.resetCycle,
+        u.periodAnchor.getTime(),
+        now,
+        settings.timezone,
+        u.usageResetAt?.getTime() ?? null,
+      ),
       flushThreshold: flushThreshold(u.quotaBytes, usage.get(u.id) ?? 0, counts.get(u.id) ?? 1, multiplier),
       ...(u.maxOnlineIps !== null ? { maxOnlineIps: u.maxOnlineIps } : {}),
     }))
@@ -323,6 +331,49 @@ export function nodeConnection(env: Env, nodeId: string) {
 export async function pushDesiredState(env: Env, nodeIds: Iterable<string>) {
   const results = await Promise.allSettled([...new Set(nodeIds)].map((id) => nodeConnection(env, id).push(id)));
   for (const r of results) if (r.status === "rejected") console.error("push desired state failed", r.reason);
+}
+
+/**
+ * 批量操作专用的分段推送（architecture §5.4）：
+ * 先按节点去重并过滤出已接入节点，单次最多扇出 limit（默认 40）个 DO 子请求；
+ * 超出上限的节点返回在 pendingPushNodeIds 中，由前端自动分片续推。
+ */
+export async function pushDesiredStateBounded(
+  env: Env,
+  nodeIds: Iterable<string>,
+  limit = BATCH_DO_PUSH_LIMIT,
+): Promise<{ pushed: string[]; failed: Array<{ id: string; reason: string }>; pendingPushNodeIds: string[] }> {
+  const unique = [...new Set(nodeIds)];
+  if (unique.length === 0) return { pushed: [], failed: [], pendingPushNodeIds: [] };
+  const db = getDb(env.DB);
+  const enrolled = (
+    await Promise.all(
+      chunks(unique, 90).map((part) =>
+        db
+          .select({ id: schema.node.id })
+          .from(schema.node)
+          .where(and(inArray(schema.node.id, part), isNotNull(schema.node.agentPublicKey))),
+      ),
+    )
+  )
+    .flat()
+    .map((r) => r.id);
+  const enrolledSet = new Set(enrolled);
+  const ordered = unique.filter((id) => enrolledSet.has(id));
+  const batch = ordered.slice(0, limit);
+  const pendingPushNodeIds = ordered.slice(limit);
+  const settled = await Promise.allSettled(batch.map((id) => nodeConnection(env, id).push(id)));
+  const pushed: string[] = [];
+  const failed: Array<{ id: string; reason: string }> = [];
+  for (let i = 0; i < batch.length; i++) {
+    const r = settled[i]!;
+    if (r.status === "fulfilled") pushed.push(batch[i]!);
+    else {
+      console.error("push desired state failed", batch[i], r.reason);
+      failed.push({ id: batch[i]!, reason: "push_failed" });
+    }
+  }
+  return { pushed, failed, pendingPushNodeIds };
 }
 
 /** 所有已接入的节点 */

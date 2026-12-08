@@ -28,6 +28,8 @@ export const NotificationSettings = v.pipe(
   v.object({
     /** 所有通知渠道共用的事件选择 */
     events: v.array(v.picklist(NOTIFICATION_EVENT_TYPES)),
+    /** 全局聚合通知开关（默认开启）：5 分钟窗口内按渠道折叠合并发送（ADR-0009） */
+    aggregate: v.optional(v.boolean(), true),
     email: v.object({ enabled: v.boolean(), to: EmailAddress, from: EmailAddress }),
     push: v.object({ enabled: v.boolean() }),
   }),
@@ -40,6 +42,7 @@ export type NotificationSettings = v.InferOutput<typeof NotificationSettings>;
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   events: [...NOTIFICATION_EVENT_TYPES],
+  aggregate: true,
   email: { enabled: false, to: "", from: "" },
   push: { enabled: false },
 };

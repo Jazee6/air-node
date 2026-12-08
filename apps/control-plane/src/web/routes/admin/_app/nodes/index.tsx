@@ -1,14 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import type { ColumnDef } from "@tanstack/react-table";
+import type { ColumnDef, RowSelectionState } from "@tanstack/react-table";
 import { PlusIcon, ServerIcon } from "lucide-react";
 import { useState } from "react";
 import { DataTable } from "@/components/data-table";
+import { NodeBatchBar } from "@/components/node-batch-bar";
 import { CreateNodeDialog } from "@/components/node-dialogs";
 import { NodeStatusBadge } from "@/components/node-status-badge";
 import { QueryError } from "@/components/query-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -26,8 +28,29 @@ export const Route = createFileRoute("/admin/_app/nodes/")({
 function NodesPage() {
   const { data, isPending, isError, refetch } = useQuery(nodesQuery);
   const [creating, setCreating] = useState(false);
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const nodeNames = new Map((data ?? []).map((n) => [n.id, n.name]));
+  const selectedIds = (data ?? []).filter((n) => rowSelection[n.id]).map((n) => n.id);
 
   const columns: ColumnDef<NodeListItem>[] = [
+    {
+      id: "select",
+      header: ({ table }) => (
+        <Checkbox
+          aria-label={m.batch_select_all()}
+          checked={table.getIsAllRowsSelected()}
+          indeterminate={table.getIsSomeRowsSelected() && !table.getIsAllRowsSelected()}
+          onCheckedChange={(checked) => table.toggleAllRowsSelected(Boolean(checked))}
+        />
+      ),
+      cell: ({ row }) => (
+        <Checkbox
+          aria-label={m.batch_select_row({ name: row.original.name })}
+          checked={row.getIsSelected()}
+          onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
+        />
+      ),
+    },
     {
       accessorKey: "name",
       header: m.name(),
@@ -81,11 +104,14 @@ function NodesPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageTitle>{m.nav_nodes()}</PageTitle>
       {data && data.length > 0 && (
-        <div className="flex justify-end">
-          <Button onClick={() => setCreating(true)}>
-            <PlusIcon />
-            {m.node_add()}
-          </Button>
+        <div className="flex flex-col gap-3">
+          <div className="flex justify-end">
+            <Button onClick={() => setCreating(true)}>
+              <PlusIcon />
+              {m.node_add()}
+            </Button>
+          </div>
+          <NodeBatchBar selectedIds={selectedIds} nodeNames={nodeNames} onClear={() => setRowSelection({})} />
         </div>
       )}
       {isError ? (
@@ -108,7 +134,13 @@ function NodesPage() {
           </EmptyContent>
         </Empty>
       ) : (
-        <DataTable columns={columns} data={data} />
+        <DataTable
+          columns={columns}
+          data={data}
+          getRowId={(row) => row.id}
+          rowSelection={rowSelection}
+          onRowSelectionChange={setRowSelection}
+        />
       )}
       <CreateNodeDialog open={creating} onOpenChange={setCreating} />
     </div>

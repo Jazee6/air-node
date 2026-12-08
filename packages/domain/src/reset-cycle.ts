@@ -125,3 +125,34 @@ export function currentPeriod(cycle: ResetCycle, anchor: number, now: number, ti
     }
   }
 }
+
+/**
+ * 有效重置周期起点（v2 architecture §5.4）：
+ * effectivePeriodStart = max(cyclePeriodStart(cycle, anchor, now), usageResetAt ?? -∞)。
+ * 用于手工/批量重置用户本周期已用流量，与 ADR-0005 周期切换机制零竞态衔接。
+ */
+export function effectivePeriodStart(
+  cycle: ResetCycle,
+  anchor: number,
+  now: number,
+  timeZone: string,
+  usageResetAt?: number | null,
+): number {
+  const cycleStart = currentPeriod(cycle, anchor, now, timeZone).start;
+  return usageResetAt != null ? Math.max(cycleStart, usageResetAt) : cycleStart;
+}
+
+/** 有效重置周期：起点取 max(自然周期起点, usageResetAt)，下一次自然重置时刻 end 保持不变 */
+export function effectivePeriod(
+  cycle: ResetCycle,
+  anchor: number,
+  now: number,
+  timeZone: string,
+  usageResetAt?: number | null,
+): Period {
+  const period = currentPeriod(cycle, anchor, now, timeZone);
+  return {
+    start: usageResetAt != null ? Math.max(period.start, usageResetAt) : period.start,
+    end: period.end,
+  };
+}

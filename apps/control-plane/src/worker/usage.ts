@@ -1,6 +1,6 @@
 import {
   applyFlush,
-  currentPeriod,
+  effectivePeriodStart,
   type ResetCycle,
   remainingBucket,
   startOfHour,
@@ -56,9 +56,9 @@ export async function billedByPeriod(d1: D1Database, pairs: readonly PeriodPair[
   return result;
 }
 
-export type UsageSubject = { id: string; resetCycle: ResetCycle; periodAnchor: Date };
+export type UsageSubject = { id: string; resetCycle: ResetCycle; periodAnchor: Date; usageResetAt?: Date | null };
 
-/** 用户在 now 所在重置周期内的已用流量（字节）= Σ usage_period.billedBytes（同一 periodStart） */
+/** 用户在 now 所在有效重置周期内的已用流量（字节）= Σ usage_period.billedBytes（同一 periodStart） */
 export async function usageOf(
   d1: D1Database,
   users: readonly UsageSubject[],
@@ -67,7 +67,13 @@ export async function usageOf(
 ): Promise<Map<string, number>> {
   const pairs = users.map((u) => ({
     userId: u.id,
-    periodStart: currentPeriod(u.resetCycle, u.periodAnchor.getTime(), now, timezone).start,
+    periodStart: effectivePeriodStart(
+      u.resetCycle,
+      u.periodAnchor.getTime(),
+      now,
+      timezone,
+      u.usageResetAt?.getTime() ?? null,
+    ),
   }));
   const billed = await billedByPeriod(d1, pairs);
   return new Map(pairs.map((p) => [p.userId, billed.get(pairKey(p.userId, p.periodStart)) ?? 0]));
@@ -160,8 +166,14 @@ export async function recordUsageFlush(
           }),
       );
     }
-    const period = currentPeriod(user.resetCycle, user.periodAnchor.getTime(), now, settings.timezone);
-    if (period.start === e.periodStart && res.billedDelta > 0) {
+    const currentStart = effectivePeriodStart(
+      user.resetCycle,
+      user.periodAnchor.getTime(),
+      now,
+      settings.timezone,
+      user.usageResetAt?.getTime() ?? null,
+    );
+    if (currentStart === e.periodStart && res.billedDelta > 0) {
       currentDelta.set(e.userId, (currentDelta.get(e.userId) ?? 0) + res.billedDelta);
     }
   }

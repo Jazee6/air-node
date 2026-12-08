@@ -1,15 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import type { ColumnDef } from "@tanstack/react-table";
+import type { ColumnDef, RowSelectionState } from "@tanstack/react-table";
 import { PencilIcon, PlusIcon, RotateCcwKeyIcon, Trash2Icon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import { ConfirmAction } from "@/components/confirm-action";
 import { CopyButton } from "@/components/copy-field";
 import { DataTable } from "@/components/data-table";
 import { QueryError } from "@/components/query-error";
+import { UserBatchBar } from "@/components/user-batch-bar";
 import { UserDialog } from "@/components/user-dialogs";
 import { UserStatusBadge } from "@/components/user-status-badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
@@ -31,8 +33,11 @@ function UsersPage() {
   const { data, isPending, isError, refetch } = useQuery(usersQuery);
   const groups = useQuery(nodeGroupsQuery);
   const [creating, setCreating] = useState(false);
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const editing = useDialog<UserItem>();
   const groupNames = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
+  const userNames = new Map((data ?? []).map((u) => [u.id, u.name]));
+  const selectedIds = (data ?? []).filter((u) => rowSelection[u.id]).map((u) => u.id);
 
   const resetToken = useMutation({
     mutationFn: (id: string) => unwrap(api.admin.users[":id"]["reset-token"].$post({ param: { id } })),
@@ -52,6 +57,24 @@ function UsersPage() {
   });
 
   const columns: ColumnDef<UserItem>[] = [
+    {
+      id: "select",
+      header: ({ table }) => (
+        <Checkbox
+          aria-label={m.batch_select_all()}
+          checked={table.getIsAllRowsSelected()}
+          indeterminate={table.getIsSomeRowsSelected() && !table.getIsAllRowsSelected()}
+          onCheckedChange={(checked) => table.toggleAllRowsSelected(Boolean(checked))}
+        />
+      ),
+      cell: ({ row }) => (
+        <Checkbox
+          aria-label={m.batch_select_row({ name: row.original.name })}
+          checked={row.getIsSelected()}
+          onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
+        />
+      ),
+    },
     {
       accessorKey: "name",
       header: m.name(),
@@ -124,11 +147,14 @@ function UsersPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageTitle>{m.nav_users()}</PageTitle>
       {data && data.length > 0 && (
-        <div className="flex justify-end">
-          <Button onClick={() => setCreating(true)}>
-            <PlusIcon />
-            {m.user_add()}
-          </Button>
+        <div className="flex flex-col gap-3">
+          <div className="flex justify-end">
+            <Button onClick={() => setCreating(true)}>
+              <PlusIcon />
+              {m.user_add()}
+            </Button>
+          </div>
+          <UserBatchBar selectedIds={selectedIds} userNames={userNames} onClear={() => setRowSelection({})} />
         </div>
       )}
       {isError ? (
@@ -151,7 +177,13 @@ function UsersPage() {
           </EmptyContent>
         </Empty>
       ) : (
-        <DataTable columns={columns} data={data} />
+        <DataTable
+          columns={columns}
+          data={data}
+          getRowId={(row) => row.id}
+          rowSelection={rowSelection}
+          onRowSelectionChange={setRowSelection}
+        />
       )}
       <UserDialog open={creating} onOpenChange={setCreating} />
       <UserDialog user={editing.target ?? undefined} open={editing.open} onOpenChange={editing.onOpenChange} />

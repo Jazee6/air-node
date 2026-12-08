@@ -107,6 +107,7 @@ function NotificationForm({ initial }: { initial: NotificationSettings }) {
   const schema = v.pipe(
     v.object({
       events: v.array(v.picklist(NOTIFICATION_EVENT_TYPES)),
+      aggregate: v.boolean(),
       email: v.object({ enabled: v.boolean(), to: email, from: email }),
       push: v.object({ enabled: v.boolean() }),
     }),
@@ -167,6 +168,17 @@ function NotificationForm({ initial }: { initial: NotificationSettings }) {
                 ))}
               </FieldGroup>
             </FieldSet>
+          )}
+        </form.Field>
+        <form.Field name="aggregate">
+          {(field) => (
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel htmlFor="notify-aggregate">{m.notify_aggregate()}</FieldLabel>
+                <FieldDescription>{m.notify_aggregate_description()}</FieldDescription>
+              </FieldContent>
+              <Switch id="notify-aggregate" checked={field.state.value} onCheckedChange={field.handleChange} />
+            </Field>
           )}
         </form.Field>
         <form.Field name="email.enabled">

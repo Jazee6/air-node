@@ -1,8 +1,9 @@
 import {
   bucketize,
-  currentPeriod,
   dayStarts,
+  effectivePeriodStart,
   HOUR_MS,
+  type ResetCycle,
   startOfHour,
   type UsagePoint,
   userStatus,
@@ -160,11 +161,17 @@ export function pendingRaw(entries: readonly UsageEntry[], periodStart: number):
  */
 export async function userLive(
   env: Env,
-  user: { id: string; resetCycle: Parameters<typeof currentPeriod>[0]; periodAnchor: Date },
+  user: { id: string; resetCycle: ResetCycle; periodAnchor: Date; usageResetAt?: Date | null },
   now = Date.now(),
 ) {
   const { timezone } = await readSettings(env.DB);
-  const periodStart = currentPeriod(user.resetCycle, user.periodAnchor.getTime(), now, timezone).start;
+  const periodStart = effectivePeriodStart(
+    user.resetCycle,
+    user.periodAnchor.getTime(),
+    now,
+    timezone,
+    user.usageResetAt?.getTime() ?? null,
+  );
   const ids = [...(await reachableNodeIds(env.DB, [user.id]))];
   if (ids.length === 0) return { nodes: [] as UserNodeLive[], liveBytes: 0 };
   const nodes = (

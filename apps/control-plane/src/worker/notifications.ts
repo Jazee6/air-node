@@ -1,4 +1,4 @@
-import { eq, gt, inArray, lt, or } from "drizzle-orm";
+import { asc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import { ulid } from "@airnode/domain";
 import {
   NOTIFICATION_EVENT_TYPES,
@@ -6,38 +6,62 @@ import {
   type NotificationSettings,
   type NotificationStatus,
 } from "../shared/notifications.ts";
-import type { Locale } from "../shared/settings.ts";
 import { getDb, schema } from "./db/index.ts";
 import { type DomainEvent, type EventRow, writeEvents } from "./events.ts";
 import { generateVapidKeys, sendPush, type VapidKeys } from "./lib/webpush.ts";
+import {
+  type EmailMessage,
+  type MessageContext,
+  type NotificationEventInput,
+  type NotificationMessage,
+  renderEmailPayload,
+  renderMessage,
+  renderPushPayload,
+  renderTestEmailPayload,
+  renderTestPushPayload,
+} from "./notification-format.ts";
 import { readAdminPath, readNotificationSettings, readSetting, readSettings, writeSetting } from "./settings.ts";
 import { chunks } from "./usage.ts";
+
+export { renderMessage, type NotificationMessage };
 
 /** 投递失败后，Cron 每 5 分钟重试，超过这个时长仍未送达则放弃 */
 export const DELIVERY_GIVE_UP_MS = 60 * 60_000;
 
 const NOTIFIABLE = new Set<string>(NOTIFICATION_EVENT_TYPES);
 
+/** 新入队即时通知的首次投递宽限期：避免 Cron 与 publishEvents 的异步首次投递重叠导致重复发送 */
+const RETRY_GRACE_MS = 30_000;
+/** 单次 Cron 最多投递目标/记录数，控制外部子请求数在 Workers 免费套餐 50 次上限以内 */
+const RETRY_BATCH_LIMIT = 25;
+/** 聚合模式单次 Cron 最多读取的待发记录行数，保护 D1 读量与 Worker 内存 */
+export const AGGREGATE_READ_LIMIT = 500;
+
 type Waiter = { waitUntil(promise: Promise<unknown>): void };
 
 /**
- * 写入领域事件，并为管理员选中的事件安排通知（ADR-0009）：立即尝试投递，
- * 失败的由 Cron 重试。投递失败不影响事件本身的写入。
+ * 写入领域事件，并为管理员选中的事件安排通知（ADR-0009）：
+ * - 开启聚合通知（默认）时仅入队 notification_delivery，由每 5 分钟 Cron 按目标动态折叠合并投递；
+ * - 关闭聚合时立即尝试逐条投递，失败的由 Cron 重试。
+ * 投递失败不影响事件本身的写入。
  */
 export async function publishEvents(env: Env, events: DomainEvent[], ctx?: Waiter) {
   const rows = await writeEvents(env.DB, events);
   const notifiable = rows.filter((r) => NOTIFIABLE.has(r.type));
   if (notifiable.length === 0) return;
-  const work = enqueue(env, notifiable)
-    .then((ids) => deliver(env, ids))
-    .catch((error) => console.error("notification failed", error));
+  const work = (async () => {
+    const settings = await readNotificationSettings(env.DB);
+    const ids = await enqueue(env, notifiable, settings);
+    if (!settings.aggregate && ids.length > 0) {
+      await deliverImmediate(env, ids);
+    }
+  })().catch((error) => console.error("notification failed", error));
   if (ctx) ctx.waitUntil(work);
   else await work;
 }
 
 /** 为事件生成待投递记录，返回记录 ID */
-async function enqueue(env: Env, rows: EventRow[]): Promise<string[]> {
-  const settings = await readNotificationSettings(env.DB);
+async function enqueue(env: Env, rows: EventRow[], settings: NotificationSettings): Promise<string[]> {
   const selected = rows.filter((r) => (settings.events as string[]).includes(r.type));
   if (selected.length === 0) return [];
   const targets = await deliveryTargets(env.DB, settings);
@@ -59,36 +83,52 @@ async function deliveryTargets(d1: D1Database, settings: NotificationSettings): 
   return targets;
 }
 
-/** 新入队通知的首次投递宽限期：避免 Cron 与 publishEvents 的异步首次投递重叠导致重复发送 */
-const RETRY_GRACE_MS = 30_000;
-/** 单次 Cron 最多重试条数，控制外部子请求数在 Workers 免费套餐 50 次上限以内 */
-const RETRY_BATCH_LIMIT = 25;
-
-/** Cron：放弃超过 1 小时仍未送达的通知，重试其余的 */
+/**
+ * Cron（每 5 分钟）：先清理超过 1 小时仍未送达的记录，再按当前聚合开关动态投递（ADR-0009）：
+ * - 开启聚合时：按 target 分组拉取待发记录，动态折叠为 1 条消息发送；成功整批删除，失败递增 attempts 并在下个窗口与新事件动态再聚合重试；
+ * - 关闭聚合时：逐条重试待发与排队记录，动态切换开关无缝衔接且不丢事件。
+ */
 export async function retryNotifications(env: Env, now = Date.now()) {
   const db = getDb(env.DB);
   const d = schema.notificationDelivery;
   await db.delete(d).where(lt(d.createdAt, new Date(now - DELIVERY_GIVE_UP_MS)));
-  const pending = await db
-    .select({ id: d.id })
-    .from(d)
-    .where(or(gt(d.attempts, 0), lt(d.createdAt, new Date(now - RETRY_GRACE_MS))))
-    .limit(RETRY_BATCH_LIMIT);
-  if (pending.length > 0)
-    await deliver(
-      env,
-      pending.map((p) => p.id),
-    );
+
+  const settings = await readNotificationSettings(env.DB);
+  if (!settings.aggregate) {
+    const pending = await db
+      .select({ id: d.id })
+      .from(d)
+      .where(or(gt(d.attempts, 0), lt(d.createdAt, new Date(now - RETRY_GRACE_MS))))
+      .orderBy(asc(d.createdAt), asc(d.id))
+      .limit(RETRY_BATCH_LIMIT);
+    if (pending.length > 0) {
+      await deliverImmediate(
+        env,
+        pending.map((p) => p.id),
+        now,
+      );
+    }
+    return;
+  }
+
+  await deliverAggregated(env, settings, now);
 }
 
 // ---------------- 投递 ----------------
 
-export type NotificationMessage = { title: string; body: string; url: string | null };
-
 type SendResult = { ok: true } | { ok: false; error: string; gone?: boolean };
 
-/** 投递指定的待投递记录：送达后删除；失败的记录错误，留给 Cron 重试 */
-async function deliver(env: Env, ids: string[]) {
+function toEventInput(event: typeof schema.events.$inferSelect): NotificationEventInput {
+  return {
+    id: event.id,
+    type: event.type,
+    payload: event.payload,
+    createdAt: event.createdAt.getTime(),
+  };
+}
+
+/** 即时逐条投递指定的待投递记录：送达后删除；失败的记录错误，留给 Cron 重试 */
+async function deliverImmediate(env: Env, ids: string[], now = Date.now()) {
   if (ids.length === 0) return;
   const db = getDb(env.DB);
   const d = schema.notificationDelivery;
@@ -105,35 +145,36 @@ async function deliver(env: Env, ids: string[]) {
   ).flat();
   if (rows.length === 0) return;
 
-  const ctx = await messageContext(
-    env.DB,
-    rows.map((r) => r.event.payload as { nodeId?: string; userId?: string }),
-  );
-  const settings = await readNotificationSettings(env.DB);
-  const devices = await db.select().from(schema.pushDevice);
+  const [ctx, settings, devices, vapid] = await Promise.all([
+    messageContext(
+      env.DB,
+      rows.map((r) => r.event.payload as { nodeId?: string; userId?: string }),
+    ),
+    readNotificationSettings(env.DB),
+    db.select().from(schema.pushDevice),
+    readSetting<VapidKeys>(env.DB, "vapid"),
+  ]);
   const deviceById = new Map(devices.map((dev) => [dev.id, dev]));
-  const vapid = await readSetting<VapidKeys>(env.DB, "vapid");
   const outcome: Record<NotificationChannel, { ok: number; error: string | null }> = {
     email: { ok: 0, error: null },
     push: { ok: 0, error: null },
   };
 
   for (const { delivery, event } of rows) {
-    const message = renderMessage(event.type, event.payload, event.createdAt.getTime(), ctx);
+    const input = [toEventInput(event)];
     let result: SendResult;
     let channel: NotificationChannel;
     if (delivery.target === "email") {
       channel = "email";
-      result = await sendEmail(env, settings, message);
+      result = await sendEmail(env, settings, renderEmailPayload(input, ctx));
     } else {
       channel = "push";
       const device = deviceById.get(delivery.target.slice("push:".length));
       result =
         device && vapid
-          ? await pushTo(device, vapid, ctx.origin, message)
+          ? await pushTo(device, vapid, ctx.origin, renderPushPayload(input, ctx))
           : { ok: false, error: "device_removed", gone: true };
       if (!result.ok && result.gone) {
-        // 推送服务已注销该订阅，或设备已被移除：不再重试，并同步从内存 Map 移除避免同批重复尝试
         if (device) {
           deviceById.delete(device.id);
           await removePushDevice(env.DB, device.id);
@@ -154,7 +195,103 @@ async function deliver(env: Env, ids: string[]) {
         .where(eq(d.id, delivery.id));
     }
   }
-  await updateStatus(env.DB, outcome);
+  await updateStatus(env.DB, outcome, now);
+}
+
+/** 聚合投递：按 target 分组拉取待发记录（带单批读量上限），动态折叠为 1 条消息发送 */
+async function deliverAggregated(env: Env, settings: NotificationSettings, now = Date.now()) {
+  const db = getDb(env.DB);
+  const d = schema.notificationDelivery;
+  const rows = await db
+    .select({ delivery: d, event: schema.events })
+    .from(d)
+    .innerJoin(schema.events, eq(d.eventId, schema.events.id))
+    .orderBy(asc(schema.events.createdAt), asc(d.id))
+    .limit(AGGREGATE_READ_LIMIT);
+  if (rows.length === 0) return;
+
+  // 按 target 分组，单次 Cron 最多处理 RETRY_BATCH_LIMIT 个目标，溢出留待下一周期
+  const byTarget = new Map<string, typeof rows>();
+  for (const row of rows) {
+    let list = byTarget.get(row.delivery.target);
+    if (!list) {
+      if (byTarget.size >= RETRY_BATCH_LIMIT) continue;
+      list = [];
+      byTarget.set(row.delivery.target, list);
+    }
+    list.push(row);
+  }
+  const selectedRows = [...byTarget.values()].flat();
+
+  const [ctx, devices, vapid] = await Promise.all([
+    messageContext(
+      env.DB,
+      selectedRows.map((r) => r.event.payload as { nodeId?: string; userId?: string }),
+    ),
+    db.select().from(schema.pushDevice),
+    readSetting<VapidKeys>(env.DB, "vapid"),
+  ]);
+  const deviceById = new Map(devices.map((dev) => [dev.id, dev]));
+  const outcome: Record<NotificationChannel, { ok: number; error: string | null }> = {
+    email: { ok: 0, error: null },
+    push: { ok: 0, error: null },
+  };
+
+  for (const [target, group] of byTarget) {
+    const inputs = group.map((r) => toEventInput(r.event));
+    const deliveryIds = group.map((r) => r.delivery.id);
+    let result: SendResult;
+    let channel: NotificationChannel;
+
+    if (target === "email") {
+      channel = "email";
+      result = await sendEmail(env, settings, renderEmailPayload(inputs, ctx));
+    } else {
+      channel = "push";
+      const deviceId = target.slice("push:".length);
+      const device = deviceById.get(deviceId);
+      result =
+        device && vapid
+          ? await pushTo(device, vapid, ctx.origin, renderPushPayload(inputs, ctx))
+          : { ok: false, error: "device_removed", gone: true };
+      if (!result.ok && result.gone) {
+        if (device) {
+          deviceById.delete(device.id);
+          await removePushDevice(env.DB, device.id);
+        } else {
+          await deleteDeliveries(db, deliveryIds);
+        }
+        continue;
+      }
+    }
+
+    if (result.ok) {
+      outcome[channel].ok++;
+      await deleteDeliveries(db, deliveryIds);
+    } else {
+      outcome[channel].error = result.error;
+      await markDeliveriesFailed(db, deliveryIds, result.error);
+    }
+  }
+
+  await updateStatus(env.DB, outcome, now);
+}
+
+async function deleteDeliveries(db: ReturnType<typeof getDb>, ids: readonly string[]) {
+  const d = schema.notificationDelivery;
+  for (const part of chunks(ids, 90)) {
+    await db.delete(d).where(inArray(d.id, part));
+  }
+}
+
+async function markDeliveriesFailed(db: ReturnType<typeof getDb>, ids: readonly string[], error: string) {
+  const d = schema.notificationDelivery;
+  for (const part of chunks(ids, 90)) {
+    await db
+      .update(d)
+      .set({ attempts: sql`${d.attempts} + 1`, lastError: error })
+      .where(inArray(d.id, part));
+  }
 }
 
 /** 记录各渠道最近一次投递失败；某渠道全部送达时清除 */
@@ -194,15 +331,17 @@ function errorMessage(error: unknown): string {
   return String(error).slice(0, 500);
 }
 
-async function sendEmail(env: Env, settings: NotificationSettings, message: NotificationMessage): Promise<SendResult> {
+async function sendEmail(env: Env, settings: NotificationSettings, email: EmailMessage): Promise<SendResult> {
   const { to, from } = settings.email;
   if (!to || !from) return { ok: false, error: "email_not_configured" };
-  const text = message.url ? `${message.body}\n\n${message.url}` : message.body;
-  const html =
-    `<p>${escapeHtml(message.body).replaceAll("\n", "<br>")}</p>` +
-    (message.url ? `<p><a href="${escapeHtml(message.url)}">${escapeHtml(message.url)}</a></p>` : "");
   try {
-    await env.EMAIL.send({ to, from: { email: from, name: "AirNode" }, subject: message.title, text, html });
+    await env.EMAIL.send({
+      to,
+      from: { email: from, name: "AirNode" },
+      subject: email.subject,
+      text: email.text,
+      html: email.html,
+    });
     return { ok: true };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
@@ -225,10 +364,6 @@ async function pushTo(
   }
 }
 
-function escapeHtml(s: string): string {
-  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-}
-
 /** 浏览器推送的 VAPID 密钥：首次需要时生成，并发生成时以先写入的为准 */
 export async function ensureVapidKeys(d1: D1Database): Promise<VapidKeys> {
   const existing = await readSetting<VapidKeys>(d1, "vapid");
@@ -240,17 +375,17 @@ export async function ensureVapidKeys(d1: D1Database): Promise<VapidKeys> {
 
 // ---------------- 测试通知 ----------------
 
-/** 立即向一个渠道发送测试通知（不经过事件选择），并据结果更新渠道状态 */
+/** 立即向一个渠道发送测试通知（始终绕过聚合与事件选择），并据结果更新渠道状态 */
 export async function sendTestNotification(
   env: Env,
   channel: NotificationChannel,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const settings = await readNotificationSettings(env.DB);
   const ctx = await messageContext(env.DB, []);
-  const message = renderTestMessage(ctx);
+  const now = Date.now();
   let result: SendResult;
   if (channel === "email") {
-    result = await sendEmail(env, settings, message);
+    result = await sendEmail(env, settings, renderTestEmailPayload(ctx, now));
   } else {
     const [devices, vapid] = await Promise.all([
       getDb(env.DB).select().from(schema.pushDevice),
@@ -259,6 +394,7 @@ export async function sendTestNotification(
     if (devices.length === 0 || !vapid) {
       result = { ok: false, error: "no_push_devices" };
     } else {
+      const message = renderTestPushPayload(ctx, now);
       const results = await Promise.all(devices.map((dev) => pushTo(dev, vapid, ctx.origin, message)));
       await Promise.all(
         devices.map((dev, i) =>
@@ -268,25 +404,22 @@ export async function sendTestNotification(
       result = results.find((r) => !r.ok && !r.gone) ?? (results.some((r) => r.ok) ? { ok: true } : results[0]!);
     }
   }
-  await updateStatus(env.DB, {
-    email:
-      channel === "email" ? { ok: result.ok ? 1 : 0, error: result.ok ? null : result.error } : { ok: 0, error: null },
-    push:
-      channel === "push" ? { ok: result.ok ? 1 : 0, error: result.ok ? null : result.error } : { ok: 0, error: null },
-  });
+  await updateStatus(
+    env.DB,
+    {
+      email:
+        channel === "email"
+          ? { ok: result.ok ? 1 : 0, error: result.ok ? null : result.error }
+          : { ok: 0, error: null },
+      push:
+        channel === "push" ? { ok: result.ok ? 1 : 0, error: result.ok ? null : result.error } : { ok: 0, error: null },
+    },
+    now,
+  );
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
-// ---------------- 通知内容 ----------------
-
-type MessageContext = {
-  locale: Locale;
-  timezone: string;
-  origin: string | null;
-  adminPath: string;
-  nodeNames: Map<string, string>;
-  userNames: Map<string, string>;
-};
+// ---------------- 通知上下文 ----------------
 
 async function messageContext(
   d1: D1Database,
@@ -326,76 +459,5 @@ async function messageContext(
     adminPath,
     nodeNames: new Map(nodes.map((n) => [n.id, n.name])),
     userNames: new Map(users.map((u) => [u.id, u.name])),
-  };
-}
-
-const TITLES: Record<Locale, Record<string, (node: string) => string>> = {
-  zh: {
-    "node.offline": (n) => `节点 ${n} 已离线`,
-    "node.online": (n) => `节点 ${n} 已恢复在线`,
-    "node.over_cap": (n) => `节点 ${n} 已超限，停止服务`,
-    "node.cap_restored": (n) => `节点 ${n} 已解除超限`,
-    "node.traffic_warning": (n) => `节点 ${n} 的节点流量已达上限的 90%`,
-    "certificate.failed": (n) => `节点 ${n} 的证书签发失败`,
-  },
-  en: {
-    "node.offline": (n) => `Node ${n} is offline`,
-    "node.online": (n) => `Node ${n} is back online`,
-    "node.over_cap": (n) => `Node ${n} reached its traffic cap and stopped serving`,
-    "node.cap_restored": (n) => `Node ${n} is no longer over its traffic cap`,
-    "node.traffic_warning": (n) => `Node ${n} has used 90% of its traffic cap`,
-    "certificate.failed": (n) => `Certificate issuance failed for node ${n}`,
-  },
-};
-
-function formatTime(at: number, ctx: MessageContext): string {
-  return new Intl.DateTimeFormat(ctx.locale === "zh" ? "zh-CN" : "en-US", {
-    timeZone: ctx.timezone,
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(at);
-}
-
-function adminUrl(ctx: MessageContext, path: string): string | null {
-  return ctx.origin ? `${ctx.origin}${ctx.adminPath}${path}` : null;
-}
-
-export function renderMessage(type: string, payload: unknown, at: number, ctx: MessageContext): NotificationMessage {
-  const p = (payload ?? {}) as {
-    nodeId?: string;
-    userId?: string;
-    error?: string;
-    activeIps?: number;
-    limit?: number;
-    cooldownSeconds?: number;
-  };
-  const node = p.nodeId ? (ctx.nodeNames.get(p.nodeId) ?? p.nodeId) : "";
-  if (type === "user.ip_limit_exceeded") {
-    const user = p.userId ? (ctx.userNames.get(p.userId) ?? p.userId) : "";
-    const title =
-      ctx.locale === "zh"
-        ? `用户 ${user} 在节点 ${node} 触发在线 IP 上限`
-        : `User ${user} exceeded online IP limit on node ${node}`;
-    const detail =
-      ctx.locale === "zh"
-        ? `在线 IP ${p.activeIps ?? 0} / 上限 ${p.limit ?? 0}，暂停 ${p.cooldownSeconds ?? 60} 秒`
-        : `${p.activeIps ?? 0} online IPs / limit ${p.limit ?? 0}, paused for ${p.cooldownSeconds ?? 60}s`;
-    return {
-      title,
-      body: [formatTime(at, ctx), detail].join("\n"),
-      url: adminUrl(ctx, p.userId ? `/users/${p.userId}` : p.nodeId ? `/nodes/${p.nodeId}` : ""),
-    };
-  }
-  const title = TITLES[ctx.locale][type]?.(node) ?? type;
-  const lines = [formatTime(at, ctx)];
-  if (p.error) lines.push(p.error);
-  return { title, body: lines.join("\n"), url: adminUrl(ctx, p.nodeId ? `/nodes/${p.nodeId}` : "") };
-}
-
-function renderTestMessage(ctx: MessageContext): NotificationMessage {
-  return {
-    title: ctx.locale === "zh" ? "AirNode 测试通知" : "AirNode test notification",
-    body: formatTime(Date.now(), ctx),
-    url: adminUrl(ctx, "/settings/notifications"),
   };
 }

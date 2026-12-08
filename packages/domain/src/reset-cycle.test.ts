@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { currentPeriod, startOfZonedDay } from "./reset-cycle.ts";
+import { currentPeriod, effectivePeriod, effectivePeriodStart, startOfZonedDay } from "./reset-cycle.ts";
+import { userStatus } from "./user-status.ts";
 
 const SH = "Asia/Shanghai";
 const at = (iso: string) => Date.parse(iso);
@@ -85,7 +86,75 @@ describe("currentPeriod", () => {
 
   it("never：从 anchor 所在日起永不结束", () => {
     expect(currentPeriod({ type: "never" }, at("2026-11-01T10:00:00Z"), at("2027-05-01T00:00:00Z"), "UTC")).toEqual({
-      start: at("2026-11-01T00:00:00Z"),
+      start: at("2026-11-01T10:00:00Z") - 10 * 3_600_000,
+      end: null,
+    });
+  });
+});
+
+describe("effectivePeriodStart 与 usageResetAt", () => {
+  const cycle = { type: "monthly" as const, day: 1 };
+  const anchor = at("2026-10-01T00:00:00Z");
+
+  it("未重置或重置早于当前自然周期起点时，沿用自然周期起点", () => {
+    const now = at("2026-12-10T00:00:00Z");
+    const cycleStart = at("2026-12-01T00:00:00Z");
+    expect(effectivePeriodStart(cycle, anchor, now, "UTC", null)).toBe(cycleStart);
+    expect(effectivePeriodStart(cycle, anchor, now, "UTC", undefined)).toBe(cycleStart);
+    // 上个周期的重置时刻不会影响新自然周期
+    expect(effectivePeriodStart(cycle, anchor, now, "UTC", at("2026-11-20T12:00:00Z"))).toBe(cycleStart);
+  });
+
+  it("本周期内重置后有效周期起点推进至 usageResetAt，且自然结束时间不变", () => {
+    const resetAt = at("2026-12-10T08:30:00Z");
+    const now = at("2026-12-10T08:31:00Z");
+    expect(effectivePeriodStart(cycle, anchor, now, "UTC", resetAt)).toBe(resetAt);
+    expect(effectivePeriod(cycle, anchor, now, "UTC", resetAt)).toEqual({
+      start: resetAt,
+      end: at("2027-01-01T00:00:00Z"),
+    });
+  });
+
+  it("重置前后已用流量归零、迟到落库不污染新周期、超额用户自动恢复", () => {
+    const quotaBytes = 1000;
+    const beforeNow = at("2026-12-10T08:00:00Z");
+    const oldPeriodStart = effectivePeriodStart(cycle, anchor, beforeNow, "UTC", null);
+    const ledger = new Map<number, number>([[oldPeriodStart, 1000]]);
+
+    // 重置前处于超额状态
+    expect(
+      userStatus(
+        { disabled: false, expiresAt: null, quotaBytes, usageBytes: ledger.get(oldPeriodStart) ?? 0 },
+        beforeNow,
+      ),
+    ).toBe("over_quota");
+
+    // 管理员重置本周期已用流量
+    const resetAt = at("2026-12-10T08:30:00Z");
+    const afterNow = at("2026-12-10T08:30:05Z");
+    const newPeriodStart = effectivePeriodStart(cycle, anchor, afterNow, "UTC", resetAt);
+    expect(newPeriodStart).toBe(resetAt);
+    expect(newPeriodStart).toBeGreaterThan(oldPeriodStart);
+
+    // 迟到的旧周期落库归入 oldPeriodStart，不污染新周期
+    ledger.set(oldPeriodStart, (ledger.get(oldPeriodStart) ?? 0) + 500);
+    const usageAfterReset = ledger.get(newPeriodStart) ?? 0;
+    expect(usageAfterReset).toBe(0);
+
+    // 超额用户自动恢复为启用
+    expect(userStatus({ disabled: false, expiresAt: null, quotaBytes, usageBytes: usageAfterReset }, afterNow)).toBe(
+      "active",
+    );
+
+    // 进入下一个自然周期后自动回归自然周期起点
+    const nextCycleNow = at("2027-01-01T00:00:00Z");
+    expect(effectivePeriodStart(cycle, anchor, nextCycleNow, "UTC", resetAt)).toBe(at("2027-01-01T00:00:00Z"));
+  });
+
+  it("never 周期也支持通过 usageResetAt 重置已用流量", () => {
+    const resetAt = at("2027-01-15T00:00:00Z");
+    expect(effectivePeriod({ type: "never" }, anchor, at("2027-02-01T00:00:00Z"), "UTC", resetAt)).toEqual({
+      start: resetAt,
       end: null,
     });
   });

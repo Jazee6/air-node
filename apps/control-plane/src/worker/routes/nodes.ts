@@ -8,6 +8,7 @@ import {
   collectReferencedOutboundIds,
   compileNodeRoutingRules,
   dayStarts,
+  detectRoutingCycle,
   directedBytes,
   startOfDayAt,
   ulid,
@@ -25,6 +26,13 @@ import {
   networkOf,
   rangesOverlap,
 } from "../../shared/inbounds.ts";
+import {
+  BATCH_DO_PUSH_LIMIT,
+  type BatchFailure,
+  type BatchResult,
+  NodeBatchInput,
+  NodeBatchPushInput,
+} from "../../shared/batch.ts";
 import { CDN_HTTPS_PORTS } from "../../shared/certificates.ts";
 import { NOTIFICATION_EVENT_TYPES } from "../../shared/notifications.ts";
 import { RoutingPolicyInput } from "../../shared/routing-policy.ts";
@@ -37,7 +45,7 @@ import { certificateJob, nodeHostnames, reconcileCertificates, removeNodeDns } f
 import { ENROLLMENT_TOKEN_TTL_MS, RESERVED_PORTS, SPEEDTEST_MIN_REMAINING_BYTES } from "../constants.ts";
 import { type Db, getDb, schema } from "../db/index.ts";
 import type { InboundSecurity, InboundTransport } from "../db/schema.ts";
-import { enrolledNodeIds, nodeConnection, pushDesiredState } from "../desired-state.ts";
+import { enrolledNodeIds, nodeConnection, pushDesiredState, pushDesiredStateBounded } from "../desired-state.ts";
 import {
   inboundOutboundReferences,
   nodeOutboundReferences,
@@ -52,6 +60,7 @@ import { publishEvents } from "../notifications.ts";
 import { readRoutingPolicy, writeRoutingPolicy } from "../routing-policy.ts";
 import { readSettings } from "../settings.ts";
 import type { AppEnv } from "../types.ts";
+import { chunks } from "../usage.ts";
 
 const IdParam = v.object({ id: v.pipe(v.string(), v.minLength(1)) });
 const Name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64), v.regex(/^[^\r\n]+$/));
@@ -289,6 +298,202 @@ export const nodeRoutes = new Hono<AppEnv>()
       .values({ id, name, dnsLabel: randomHex(4), ...(trafficMultiplier === undefined ? {} : { trafficMultiplier }) });
     const enrollment = await newEnrollmentToken(db, id);
     return c.json({ id, enrollment }, 201);
+  })
+  /** 批量节点操作（architecture §5.4，单次上限 50）：逐项校验 + 分批写库 + 受控 DO 推送 */
+  .post("/nodes/batch", vValidator("json", NodeBatchInput), async (c) => {
+    const { ids: rawIds, action } = c.req.valid("json");
+    const ids = [...new Set(rawIds)];
+    const db = getDb(c.env.DB);
+    const foundRows = (
+      await Promise.all(
+        chunks(ids, 90).map((part) => db.select().from(schema.node).where(inArray(schema.node.id, part))),
+      )
+    ).flat();
+    const nodeById = new Map(foundRows.map((n) => [n.id, n]));
+    const failed: BatchFailure[] = [];
+    const presentNodes: NodeRow[] = [];
+    for (const id of ids) {
+      const n = nodeById.get(id);
+      if (!n) failed.push({ id, reason: "not_found" });
+      else presentNodes.push(n);
+    }
+    if (presentNodes.length === 0) {
+      return c.json<BatchResult>({ succeeded: [], failed });
+    }
+
+    switch (action.type) {
+      case "upgrade_agent": {
+        const latest = await latestAgentVersion();
+        if (!latest) return c.json({ error: "release_unavailable" }, 502);
+        const eligible: NodeRow[] = [];
+        for (const n of presentNodes) {
+          if (!n.enrolledAt) {
+            failed.push({ id: n.id, reason: "node_offline" });
+            continue;
+          }
+          if (!agentUpgradable(n.agentVersion, latest)) {
+            failed.push({ id: n.id, reason: "up_to_date" });
+            continue;
+          }
+          eligible.push(n);
+        }
+        // 单次请求遵守 Workers ≤ 40 DO 子请求上限
+        const toUpgrade = eligible.slice(0, BATCH_DO_PUSH_LIMIT);
+        for (const overflow of eligible.slice(BATCH_DO_PUSH_LIMIT)) {
+          failed.push({ id: overflow.id, reason: "batch_do_limit" });
+        }
+        const results = await Promise.allSettled(
+          toUpgrade.map(async (n) => ({ id: n.id, res: await nodeConnection(c.env, n.id).upgradeAgent(latest) })),
+        );
+        const succeeded: string[] = [];
+        for (let i = 0; i < toUpgrade.length; i++) {
+          const r = results[i]!;
+          const nid = toUpgrade[i]!.id;
+          if (r.status === "rejected") {
+            console.error("batch upgrade agent failed", nid, r.reason);
+            failed.push({ id: nid, reason: "upgrade_failed" });
+          } else if ("error" in r.value.res) {
+            failed.push({ id: nid, reason: r.value.res.error });
+          } else {
+            succeeded.push(nid);
+          }
+        }
+        return c.json<BatchResult>({ succeeded, failed });
+      }
+      case "reapply_tuning": {
+        const validIds: string[] = [];
+        for (const n of presentNodes) {
+          if (!n.agentPublicKey) {
+            failed.push({ id: n.id, reason: "node_offline" });
+            continue;
+          }
+          validIds.push(n.id);
+        }
+        if (validIds.length === 0) return c.json<BatchResult>({ succeeded: [], failed });
+        for (const part of chunks(validIds, 90)) {
+          await db
+            .update(schema.node)
+            .set({ tuningGeneration: sql`${schema.node.tuningGeneration} + 1` })
+            .where(inArray(schema.node.id, part));
+        }
+        const pushResult = await pushDesiredStateBounded(c.env, validIds);
+        return c.json<BatchResult>({
+          succeeded: validIds,
+          failed,
+          ...(pushResult.pendingPushNodeIds.length > 0 ? { pendingPushNodeIds: pushResult.pendingPushNodeIds } : {}),
+        });
+      }
+      case "add_groups":
+      case "remove_groups": {
+        const uniqueGroups = [...new Set(action.groupIds)];
+        const existingGroups = (
+          await Promise.all(
+            chunks(uniqueGroups, 90).map((part) =>
+              db.select({ id: schema.nodeGroup.id }).from(schema.nodeGroup).where(inArray(schema.nodeGroup.id, part)),
+            ),
+          )
+        )
+          .flat()
+          .map((g) => g.id);
+        if (existingGroups.length === 0) return c.json({ error: "group_not_found" }, 400);
+        const validIds = presentNodes.map((n) => n.id);
+        const stmts: Parameters<Db["batch"]>[0][number][] = [];
+        if (action.type === "add_groups") {
+          const pairs = validIds.flatMap((nodeId) => existingGroups.map((groupId) => ({ groupId, nodeId })));
+          for (const part of chunks(pairs, 45)) {
+            stmts.push(db.insert(schema.nodeGroupMember).values(part).onConflictDoNothing());
+          }
+        } else {
+          for (const nPart of chunks(validIds, 50)) {
+            for (const gPart of chunks(existingGroups, 40)) {
+              stmts.push(
+                db
+                  .delete(schema.nodeGroupMember)
+                  .where(
+                    and(inArray(schema.nodeGroupMember.nodeId, nPart), inArray(schema.nodeGroupMember.groupId, gPart)),
+                  ),
+              );
+            }
+          }
+        }
+        for (const part of chunks(stmts, 100)) {
+          const [first, ...rest] = part;
+          await db.batch([first!, ...rest]);
+        }
+        const pushResult = await pushDesiredStateBounded(c.env, validIds);
+        return c.json<BatchResult>({
+          succeeded: validIds,
+          failed,
+          ...(pushResult.pendingPushNodeIds.length > 0 ? { pendingPushNodeIds: pushResult.pendingPushNodeIds } : {}),
+        });
+      }
+      case "set_default_outbound": {
+        const { defaultOutboundId } = action;
+        if (defaultOutboundId !== null) {
+          const out = await db
+            .select({ id: schema.outbound.id })
+            .from(schema.outbound)
+            .where(eq(schema.outbound.id, defaultOutboundId))
+            .get();
+          if (!out) return c.json({ error: "outbound_not_found" }, 404);
+        }
+        // 逐节点独立做 DAG 环检测：成环项跳过并报告，其余合法项正常生效
+        const [allNodes, allOutbounds, allRules] = await Promise.all([
+          db.select({ id: schema.node.id, defaultOutboundId: schema.node.defaultOutboundId }).from(schema.node),
+          db
+            .select({ id: schema.outbound.id, type: schema.outbound.type, targetNodeId: schema.outbound.targetNodeId })
+            .from(schema.outbound),
+          db
+            .select({
+              nodeId: schema.routingRule.nodeId,
+              enabled: schema.routingRule.enabled,
+              action: schema.routingRule.action,
+              outboundId: schema.routingRule.outboundId,
+            })
+            .from(schema.routingRule),
+        ]);
+        const workingNodes = allNodes.map((n) => ({ ...n }));
+        const workingById = new Map(workingNodes.map((n) => [n.id, n]));
+        const validIds: string[] = [];
+        for (const n of presentNodes) {
+          const entry = workingById.get(n.id);
+          if (!entry) {
+            failed.push({ id: n.id, reason: "not_found" });
+            continue;
+          }
+          const prevOutbound = entry.defaultOutboundId;
+          entry.defaultOutboundId = defaultOutboundId;
+          const dag = detectRoutingCycle(workingNodes, allOutbounds, allRules);
+          if (dag.hasCycle) {
+            entry.defaultOutboundId = prevOutbound;
+            failed.push({ id: n.id, reason: "routing_cycle" });
+          } else {
+            validIds.push(n.id);
+          }
+        }
+        if (validIds.length > 0) {
+          for (const part of chunks(validIds, 90)) {
+            await db.update(schema.node).set({ defaultOutboundId }).where(inArray(schema.node.id, part));
+          }
+        }
+        const pushResult = await pushDesiredStateBounded(c.env, validIds);
+        return c.json<BatchResult>({
+          succeeded: validIds,
+          failed,
+          ...(pushResult.pendingPushNodeIds.length > 0 ? { pendingPushNodeIds: pushResult.pendingPushNodeIds } : {}),
+        });
+      }
+    }
+  })
+  /** 分段推送剩余受影响节点的期望状态（单次上限 40 个 DO） */
+  .post("/nodes/batch-push", vValidator("json", NodeBatchPushInput), async (c) => {
+    const { nodeIds } = c.req.valid("json");
+    const res = await pushDesiredStateBounded(c.env, nodeIds, BATCH_DO_PUSH_LIMIT);
+    return c.json<BatchResult>({
+      succeeded: res.pushed,
+      failed: res.failed,
+      ...(res.pendingPushNodeIds.length > 0 ? { pendingPushNodeIds: res.pendingPushNodeIds } : {}),
+    });
   })
   .get("/nodes/:id", vValidator("param", IdParam), async (c) => {
     const { id } = c.req.valid("param");

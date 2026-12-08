@@ -4,7 +4,7 @@ import {
   TEMPLATE_FORMATS,
   type TemplateFormat,
   type UserStatus,
-  currentPeriod,
+  effectivePeriod,
   filterForFormat,
   placeholderProxy,
   userStatus,
@@ -41,7 +41,13 @@ export async function userView(
   const usageBytes = usage.get(user.id) ?? 0;
   const expiresAt = user.expiresAt?.getTime() ?? null;
   const status = userStatus({ disabled: user.disabled, expiresAt, quotaBytes: user.quotaBytes, usageBytes }, now);
-  const period = currentPeriod(user.resetCycle, user.periodAnchor.getTime(), now, settings.timezone);
+  const period = effectivePeriod(
+    user.resetCycle,
+    user.periodAnchor.getTime(),
+    now,
+    settings.timezone,
+    user.usageResetAt?.getTime() ?? null,
+  );
   return { status, usageBytes, expiresAt, period, settings };
 }
 
