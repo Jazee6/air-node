@@ -27,7 +27,8 @@ import { StatCard } from "@/components/stat-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
@@ -190,7 +191,7 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
 
   if (!node.enrolled || !node.live.online) {
     return (
-      <Empty className="border py-12">
+      <Empty className="rounded-lg border py-12">
         <EmptyHeader>
           <EmptyMedia variant="icon">
             <ServerOffIcon />
@@ -224,14 +225,21 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      {/* 同步诊断区 */}
-      <section className="flex min-w-0 flex-col gap-4">
-        <h2 className="font-heading text-base font-semibold">{m.diag_sync_title()}</h2>
-
-        <Card>
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-sm font-medium">{m.diag_self_check()}</CardTitle>
-            <div className="flex flex-wrap items-center gap-2">
+      {/* 自检与日志 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>{m.diag_checks_and_logs()}</CardTitle>
+          <CardAction>
+            <ButtonGroup>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={runSync.isPending}
+                onClick={() => runSync.mutate({ kind: "self_check" })}
+              >
+                {activeSyncKind === "self_check" ? <Spinner /> : <StethoscopeIcon />}
+                {m.diag_self_check()}
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -250,32 +258,25 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
                 {activeSyncKind === "agent_logs" ? <Spinner /> : <FileTextIcon />}
                 {m.diag_agent_logs()}
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={runSync.isPending}
-                onClick={() => runSync.mutate({ kind: "self_check" })}
-              >
-                {activeSyncKind === "self_check" ? <Spinner /> : <StethoscopeIcon />}
-                {m.diag_self_check()}
-              </Button>
-            </div>
-          </CardHeader>
+            </ButtonGroup>
+          </CardAction>
+        </CardHeader>
+        {(logsResult || selfCheckResult) && (
+          <CardContent className="flex flex-col gap-4">
+            {selfCheckResult && <SelfCheckView result={selfCheckResult} />}
+            {logsResult && <LogsView result={logsResult} />}
+          </CardContent>
+        )}
+      </Card>
 
-          {(logsResult || selfCheckResult) && (
-            <CardContent className="flex flex-col gap-4">
-              {selfCheckResult && <SelfCheckView result={selfCheckResult} />}
-              {logsResult && <LogsView result={logsResult} />}
-            </CardContent>
-          )}
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-sm font-medium">{m.diag_outbound_ping()}</CardTitle>
+      {/* 出站连通性 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>{m.diag_outbound_ping()}</CardTitle>
+          <CardAction>
             <div className="flex flex-wrap items-center gap-2">
               <Select value={syncOutbound} onValueChange={(val) => val && setSyncOutbound(val)}>
-                <SelectTrigger className="w-48">
+                <SelectTrigger size="sm" className="w-44">
                   <SelectValue>{outboundName(syncOutbound)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -296,36 +297,35 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
                 {m.diag_ping_run()}
               </Button>
             </div>
-          </CardHeader>
-          {pingResult && (
-            <CardContent>
-              <OutboundPingView result={pingResult} outboundLabel={outboundName(pingResult.outboundTag)} />
-            </CardContent>
-          )}
-        </Card>
-      </section>
-
-      {/* 异步诊断区 */}
-      <section className="flex min-w-0 flex-col gap-4">
-        <h2 className="font-heading text-base font-semibold">{m.diag_async_title()}</h2>
-
-        {speedtestDisabledReason && (
-          <Alert>
-            <ShieldAlertIcon />
-            <AlertTitle>{m.diag_speedtest()}</AlertTitle>
-            <AlertDescription>{speedtestDisabledReason}</AlertDescription>
-          </Alert>
+          </CardAction>
+        </CardHeader>
+        {pingResult && (
+          <CardContent>
+            <OutboundPingView result={pingResult} outboundLabel={outboundName(pingResult.outboundTag)} />
+          </CardContent>
         )}
+      </Card>
 
-        <Card>
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+      {/* 流媒体解锁与带宽测速 */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            {m.diag_async_card_title()}
+            {isAsyncRunning && (
+              <Badge variant="secondary">
+                <Spinner className="size-3" />
+                {m.diag_running({ seconds: String(runningSeconds) })}
+              </Badge>
+            )}
+          </CardTitle>
+          <CardAction>
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 disabled={isAsyncRunning || startAsync.isPending}
                 value={asyncOutbound}
                 onValueChange={(val) => val && setAsyncOutbound(val)}
               >
-                <SelectTrigger className="w-48">
+                <SelectTrigger size="sm" className="w-44">
                   <SelectValue>{outboundName(asyncOutbound)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -336,84 +336,76 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
                   ))}
                 </SelectContent>
               </Select>
-              {isAsyncRunning && (
-                <Badge variant="secondary">
-                  <Spinner className="size-3" />
-                  {m.diag_running({ seconds: String(runningSeconds) })}
-                </Badge>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={isAsyncRunning || startAsync.isPending}
-                onClick={() => startAsync.mutate({ kind: "streaming_unlock", outboundTag: asyncOutbound })}
-              >
-                {startAsync.isPending && startAsync.variables?.kind === "streaming_unlock" ? (
-                  <Spinner />
-                ) : (
-                  <GlobeIcon />
-                )}
-                {m.diag_streaming_unlock()}
-              </Button>
-              {speedtestDisabledReason ? (
-                <Tooltip>
-                  <TooltipTrigger render={<span className="inline-flex" />}>
-                    <Button variant="outline" size="sm" disabled>
-                      <GaugeIcon />
-                      {m.diag_speedtest()}
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{speedtestDisabledReason}</TooltipContent>
-                </Tooltip>
-              ) : (
+              <ButtonGroup>
                 <Button
                   variant="outline"
                   size="sm"
                   disabled={isAsyncRunning || startAsync.isPending}
-                  onClick={() => startAsync.mutate({ kind: "speedtest", outboundTag: asyncOutbound })}
+                  onClick={() => startAsync.mutate({ kind: "streaming_unlock", outboundTag: asyncOutbound })}
                 >
-                  {startAsync.isPending && startAsync.variables?.kind === "speedtest" ? <Spinner /> : <GaugeIcon />}
-                  {m.diag_speedtest()}
+                  {startAsync.isPending && startAsync.variables?.kind === "streaming_unlock" ? (
+                    <Spinner />
+                  ) : (
+                    <GlobeIcon />
+                  )}
+                  {m.diag_streaming_unlock()}
                 </Button>
-              )}
+                {speedtestDisabledReason ? (
+                  <Tooltip>
+                    <TooltipTrigger render={<span className="inline-flex" />}>
+                      <Button variant="outline" size="sm" disabled>
+                        <GaugeIcon />
+                        {m.diag_speedtest()}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{speedtestDisabledReason}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isAsyncRunning || startAsync.isPending}
+                    onClick={() => startAsync.mutate({ kind: "speedtest", outboundTag: asyncOutbound })}
+                  >
+                    {startAsync.isPending && startAsync.variables?.kind === "speedtest" ? <Spinner /> : <GaugeIcon />}
+                    {m.diag_speedtest()}
+                  </Button>
+                )}
+              </ButtonGroup>
             </div>
-          </CardHeader>
+          </CardAction>
+        </CardHeader>
 
-          {asyncJob && (
-            <CardContent className="flex flex-col gap-4">
-              {asyncJob.status === "failed" && (
-                <Alert variant="destructive">
-                  <ShieldAlertIcon />
-                  <AlertTitle>
-                    {asyncJob.kind === "streaming_unlock" ? m.diag_streaming_unlock() : m.diag_speedtest()}
-                  </AlertTitle>
-                  <AlertDescription className="font-mono text-xs">
-                    {asyncJob.error ?? m.error_generic()}
-                  </AlertDescription>
-                </Alert>
-              )}
+        {asyncJob && (
+          <CardContent className="flex flex-col gap-4">
+            {asyncJob.status === "failed" && (
+              <Alert variant="destructive">
+                <ShieldAlertIcon />
+                <AlertTitle>
+                  {asyncJob.kind === "streaming_unlock" ? m.diag_streaming_unlock() : m.diag_speedtest()}
+                </AlertTitle>
+                <AlertDescription className="font-mono text-xs">{asyncJob.error ?? m.error_generic()}</AlertDescription>
+              </Alert>
+            )}
 
-              {asyncJob.status === "done" && asyncJob.kind === "streaming_unlock" && asyncJob.data && (
-                <StreamingUnlockView
-                  data={asyncJob.data as StreamingUnlockDiagnosticData}
-                  outboundLabel={outboundName(asyncJob.outboundTag)}
-                  durationMs={asyncJob.durationMs}
-                />
-              )}
+            {asyncJob.status === "done" && asyncJob.kind === "streaming_unlock" && asyncJob.data && (
+              <StreamingUnlockView
+                data={asyncJob.data as StreamingUnlockDiagnosticData}
+                outboundLabel={outboundName(asyncJob.outboundTag)}
+                durationMs={asyncJob.durationMs}
+              />
+            )}
 
-              {asyncJob.status === "done" && asyncJob.kind === "speedtest" && asyncJob.data && (
-                <SpeedtestView
-                  data={asyncJob.data as SpeedtestDiagnosticData}
-                  outboundLabel={outboundName(asyncJob.outboundTag)}
-                  durationMs={asyncJob.durationMs}
-                />
-              )}
-            </CardContent>
-          )}
-        </Card>
-      </section>
+            {asyncJob.status === "done" && asyncJob.kind === "speedtest" && asyncJob.data && (
+              <SpeedtestView
+                data={asyncJob.data as SpeedtestDiagnosticData}
+                outboundLabel={outboundName(asyncJob.outboundTag)}
+                durationMs={asyncJob.durationMs}
+              />
+            )}
+          </CardContent>
+        )}
+      </Card>
     </div>
   );
 }
@@ -437,7 +429,9 @@ function LogsView({ result }: { result: DiagnosticResultMessage }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium">{title}</span>
-          <Badge variant="outline">{formatBytes(data.bytes)}</Badge>
+          <Badge variant="outline" className="tabular-nums">
+            {formatBytes(data.bytes)}
+          </Badge>
           {data.truncated && <Badge variant="secondary">{m.diag_logs_truncated()}</Badge>}
         </div>
         {data.lines && (
@@ -469,7 +463,7 @@ function SelfCheckView({ result }: { result: DiagnosticResultMessage }) {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
           title={m.diag_self_check_xray()}
-          value={data.xray.running ? (data.xray.version ?? "OK") : m.node_xray_stopped()}
+          value={data.xray.running ? (data.xray.version ?? m.diag_self_check_ok()) : m.node_xray_stopped()}
         />
         <StatCard
           title={m.diag_self_check_clock_offset()}
@@ -479,12 +473,20 @@ function SelfCheckView({ result }: { result: DiagnosticResultMessage }) {
         />
         <StatCard
           title={m.diag_self_check_config()}
-          value={`${cfg.inboundsCount} in / ${cfg.outboundsCount} out`}
-          detail={`${cfg.routingRulesCount} rules · ${cfg.domainStrategy}`}
+          value={m.diag_self_check_io({
+            inbounds: String(cfg.inboundsCount),
+            outbounds: String(cfg.outboundsCount),
+          })}
+          detail={m.diag_self_check_rules({
+            rules: String(cfg.routingRulesCount),
+            strategy: cfg.domainStrategy,
+          })}
         />
         <StatCard
           title={m.diag_self_check_certs()}
-          value={data.certificates.acme ? "ACME" : data.certificates.selfSigned ? "Self-signed" : "—"}
+          value={
+            data.certificates.acme ? "ACME" : data.certificates.selfSigned ? m.diag_self_check_cert_self_signed() : "—"
+          }
           {...(data.certificates.acme
             ? { detail: formatDateTime(data.certificates.acme.notAfter) }
             : data.certificates.selfSigned
@@ -535,9 +537,13 @@ function OutboundPingView({ result, outboundLabel }: { result: DiagnosticResultM
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <StatCard title={m.diag_ping_connect()} value={data.connectMs !== undefined ? `${data.connectMs} ms` : "—"} />
         <StatCard title={m.diag_ping_ttfb()} value={data.ttfbMs !== undefined ? `${data.ttfbMs} ms` : "—"} />
-        <StatCard title={m.diag_ping_exit_ip()} value={data.exitIp ?? "—"} />
+        <StatCard title={m.diag_ping_exit_ip()} value={data.exitIp ?? "—"} valueClassName="font-mono text-base" />
       </div>
-      {data.error && <p className="font-mono text-xs text-destructive">{data.error}</p>}
+      {data.error && (
+        <Alert variant="destructive">
+          <AlertDescription className="font-mono text-xs">{data.error}</AlertDescription>
+        </Alert>
+      )}
     </div>
   );
 }
@@ -560,7 +566,11 @@ function StreamingUnlockView({
             {m.diag_ping_exit_ip()}: {data.exitIp}
           </Badge>
         )}
-        {durationMs !== null && <Badge variant="outline">{(durationMs / 1000).toFixed(1)}s</Badge>}
+        {durationMs !== null && (
+          <Badge variant="outline" className="tabular-nums">
+            {(durationMs / 1000).toFixed(1)}s
+          </Badge>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
         {data.items.map((item) => {
@@ -573,7 +583,7 @@ function StreamingUnlockView({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <Badge variant={meta.variant}>{meta.label}</Badge>
-                <span className="font-mono text-xs text-muted-foreground">{item.latencyMs} ms</span>
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">{item.latencyMs} ms</span>
               </div>
             </div>
           );
@@ -601,7 +611,11 @@ function SpeedtestView({
             {m.diag_ping_exit_ip()}: {data.exitIp}
           </Badge>
         )}
-        {durationMs !== null && <Badge variant="outline">{(durationMs / 1000).toFixed(1)}s</Badge>}
+        {durationMs !== null && (
+          <Badge variant="outline" className="tabular-nums">
+            {(durationMs / 1000).toFixed(1)}s
+          </Badge>
+        )}
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatCard
@@ -616,7 +630,11 @@ function SpeedtestView({
         />
         <StatCard title={m.diag_speedtest_total()} value={formatBytes(data.totalBytes)} detail={data.provider} />
       </div>
-      {data.error && <p className="font-mono text-xs text-destructive">{data.error}</p>}
+      {data.error && (
+        <Alert variant="destructive">
+          <AlertDescription className="font-mono text-xs">{data.error}</AlertDescription>
+        </Alert>
+      )}
     </div>
   );
 }

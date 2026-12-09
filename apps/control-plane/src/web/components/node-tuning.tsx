@@ -4,10 +4,12 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { CircleCheckIcon, CircleSlashIcon, CircleXIcon, RefreshCwIcon, WaypointsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { DataTable } from "@/components/data-table";
+import { QueryError } from "@/components/query-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -169,19 +171,31 @@ function NodeEventBadge({ type }: { type: string }) {
 }
 
 export function NodeEventsSection({ nodeId }: { nodeId: string }) {
-  const { data } = useQuery(nodeEventsQuery(nodeId));
+  const { data, isPending, isError, refetch } = useQuery(nodeEventsQuery(nodeId));
   const eventColumns: ColumnDef<NodeEvent>[] = [
     {
       id: "event",
       header: m.node_event(),
       cell: ({ row }) => <NodeEventBadge type={row.original.type} />,
     },
-    { id: "time", header: m.node_event_time(), cell: ({ row }) => formatDateTime(row.original.createdAt) },
+    {
+      id: "time",
+      header: m.node_event_time(),
+      cell: ({ row }) => (
+        <span className="text-muted-foreground tabular-nums">{formatDateTime(row.original.createdAt)}</span>
+      ),
+    },
   ];
   return (
     <section className="flex min-w-0 flex-col gap-3">
       <h2 className="font-heading text-base font-semibold">{m.node_events()}</h2>
-      <DataTable columns={eventColumns} data={data ?? []} />
+      {isError ? (
+        <QueryError onRetry={() => void refetch()} className="rounded-lg border" />
+      ) : isPending || !data ? (
+        <Skeleton className="h-32 w-full rounded-lg" />
+      ) : (
+        <DataTable columns={eventColumns} data={data} emptyTitle={m.node_events_empty()} />
+      )}
     </section>
   );
 }

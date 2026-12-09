@@ -3,9 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as v from "valibot";
 import { MultiSelect } from "@/components/multi-select";
 import { DateTimePicker } from "@/components/date-time-picker";
-import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
+import {
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogCancel,
+  ResponsiveDialogFooter,
+} from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -147,82 +152,23 @@ function UserForm({ user, onDone }: { user?: UserItem; onDone: () => void }) {
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-1 flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
       }}
     >
-      <FieldGroup>
-        <form.Field name="name">
-          {(field) => {
-            const invalid = !field.state.meta.isValid;
-            return (
-              <Field data-invalid={invalid}>
-                <FieldLabel htmlFor="user-name">{m.name()}</FieldLabel>
-                <Input
-                  id="user-name"
-                  autoFocus={!user}
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  aria-invalid={invalid}
-                />
-                {invalid && <FieldError errors={field.state.meta.errors} />}
-              </Field>
-            );
-          }}
-        </form.Field>
-        <form.Field name="groupIds">
-          {(field) => (
-            <Field>
-              <FieldLabel htmlFor="user-groups">{m.user_groups()}</FieldLabel>
-              <MultiSelect
-                id="user-groups"
-                options={(groups.data ?? []).map((g) => ({ value: g.id, label: g.name }))}
-                value={field.state.value}
-                onChange={field.handleChange}
-                empty={m.node_group_empty_options()}
-              />
-            </Field>
-          )}
-        </form.Field>
-        <div className="grid grid-cols-2 gap-4">
-          <form.Field name="quotaGiB">
+      <ResponsiveDialogBody>
+        <FieldGroup>
+          <form.Field name="name">
             {(field) => {
               const invalid = !field.state.meta.isValid;
               return (
                 <Field data-invalid={invalid}>
-                  <FieldLabel htmlFor="user-quota">{m.user_quota()}</FieldLabel>
-                  <InputGroup>
-                    <InputGroupInput
-                      id="user-quota"
-                      inputMode="decimal"
-                      placeholder={m.user_quota_unlimited()}
-                      value={field.state.value}
-                      onBlur={field.handleBlur}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      aria-invalid={invalid}
-                    />
-                    <InputGroupAddon align="inline-end">
-                      <InputGroupText>GiB</InputGroupText>
-                    </InputGroupAddon>
-                  </InputGroup>
-                  {invalid && <FieldError errors={field.state.meta.errors} />}
-                </Field>
-              );
-            }}
-          </form.Field>
-          <form.Field name="maxOnlineIps">
-            {(field) => {
-              const invalid = !field.state.meta.isValid;
-              return (
-                <Field data-invalid={invalid}>
-                  <FieldLabel htmlFor="user-max-online-ips">{m.user_max_online_ips()}</FieldLabel>
+                  <FieldLabel htmlFor="user-name">{m.name()}</FieldLabel>
                   <Input
-                    id="user-max-online-ips"
-                    inputMode="numeric"
-                    placeholder={m.user_quota_unlimited()}
+                    id="user-name"
+                    autoFocus={!user}
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -233,104 +179,163 @@ function UserForm({ user, onDone }: { user?: UserItem; onDone: () => void }) {
               );
             }}
           </form.Field>
-        </div>
-        <div className="grid grid-cols-2 gap-4">
-          <form.Field name="cycleType">
+          <form.Field name="groupIds">
             {(field) => (
               <Field>
-                <FieldLabel htmlFor="user-cycle">{m.user_reset_cycle()}</FieldLabel>
-                <Select
-                  items={[
-                    { value: "monthly", label: m.user_cycle_monthly() },
-                    { value: "every", label: m.user_cycle_every() },
-                    { value: "never", label: m.user_cycle_never() },
-                  ]}
+                <FieldLabel htmlFor="user-groups">{m.user_groups()}</FieldLabel>
+                <MultiSelect
+                  id="user-groups"
+                  options={(groups.data ?? []).map((g) => ({ value: g.id, label: g.name }))}
                   value={field.state.value}
-                  onValueChange={(next) => next && field.handleChange(next as CycleType)}
-                >
-                  <SelectTrigger id="user-cycle" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="monthly">{m.user_cycle_monthly()}</SelectItem>
-                    <SelectItem value="every">{m.user_cycle_every()}</SelectItem>
-                    <SelectItem value="never">{m.user_cycle_never()}</SelectItem>
-                  </SelectContent>
-                </Select>
+                  onChange={field.handleChange}
+                  empty={m.node_group_empty_options()}
+                />
               </Field>
             )}
           </form.Field>
-          <form.Subscribe selector={(s) => s.values.cycleType}>
-            {(cycleType) =>
-              cycleType !== "never" && (
-                <form.Field name="cycleValue">
-                  {(field) => {
-                    const invalid = !field.state.meta.isValid;
-                    return (
-                      <Field data-invalid={invalid}>
-                        <FieldLabel htmlFor="user-cycle-value">
-                          {cycleType === "monthly" ? m.user_cycle_day() : m.user_cycle_days()}
-                        </FieldLabel>
-                        <Input
-                          id="user-cycle-value"
-                          inputMode="numeric"
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          aria-invalid={invalid}
-                        />
-                        {invalid && <FieldError errors={field.state.meta.errors} />}
-                      </Field>
-                    );
-                  }}
-                </form.Field>
-              )
-            }
-          </form.Subscribe>
-        </div>
-        <form.Field name="expiresAt">
-          {(field) => (
-            <Field>
-              <FieldLabel htmlFor="user-expires">{m.user_expires_at()}</FieldLabel>
-              <DateTimePicker
-                id="user-expires"
-                value={field.state.value}
-                onChange={field.handleChange}
-                placeholder={m.user_expires_pick()}
-              />
-              <FieldDescription>{m.user_expires_hint()}</FieldDescription>
-            </Field>
-          )}
-        </form.Field>
-        <form.Field name="note">
-          {(field) => (
-            <Field>
-              <FieldLabel htmlFor="user-note">{m.user_note()}</FieldLabel>
-              <Textarea
-                id="user-note"
-                rows={2}
-                value={field.state.value}
-                onChange={(e) => field.handleChange(e.target.value)}
-              />
-            </Field>
-          )}
-        </form.Field>
-        <form.Field name="disabled">
-          {(field) => (
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="user-disabled">{m.user_disabled()}</FieldLabel>
-                <FieldDescription>{m.user_disabled_description()}</FieldDescription>
-              </FieldContent>
-              <Switch
-                id="user-disabled"
-                checked={field.state.value}
-                onCheckedChange={(checked) => field.handleChange(checked)}
-              />
-            </Field>
-          )}
-        </form.Field>
-      </FieldGroup>
+          <div className="grid grid-cols-2 gap-4">
+            <form.Field name="quotaGiB">
+              {(field) => {
+                const invalid = !field.state.meta.isValid;
+                return (
+                  <Field data-invalid={invalid}>
+                    <FieldLabel htmlFor="user-quota">{m.user_quota()}</FieldLabel>
+                    <InputGroup>
+                      <InputGroupInput
+                        id="user-quota"
+                        inputMode="decimal"
+                        placeholder={m.user_quota_unlimited()}
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        aria-invalid={invalid}
+                      />
+                      <InputGroupAddon align="inline-end">
+                        <InputGroupText>GiB</InputGroupText>
+                      </InputGroupAddon>
+                    </InputGroup>
+                    {invalid && <FieldError errors={field.state.meta.errors} />}
+                  </Field>
+                );
+              }}
+            </form.Field>
+            <form.Field name="maxOnlineIps">
+              {(field) => {
+                const invalid = !field.state.meta.isValid;
+                return (
+                  <Field data-invalid={invalid}>
+                    <FieldLabel htmlFor="user-max-online-ips">{m.user_max_online_ips()}</FieldLabel>
+                    <Input
+                      id="user-max-online-ips"
+                      inputMode="numeric"
+                      placeholder={m.user_quota_unlimited()}
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      aria-invalid={invalid}
+                    />
+                    {invalid && <FieldError errors={field.state.meta.errors} />}
+                  </Field>
+                );
+              }}
+            </form.Field>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <form.Field name="cycleType">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="user-cycle">{m.user_reset_cycle()}</FieldLabel>
+                  <Select
+                    items={[
+                      { value: "monthly", label: m.user_cycle_monthly() },
+                      { value: "every", label: m.user_cycle_every() },
+                      { value: "never", label: m.user_cycle_never() },
+                    ]}
+                    value={field.state.value}
+                    onValueChange={(next) => next && field.handleChange(next as CycleType)}
+                  >
+                    <SelectTrigger id="user-cycle" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="monthly">{m.user_cycle_monthly()}</SelectItem>
+                      <SelectItem value="every">{m.user_cycle_every()}</SelectItem>
+                      <SelectItem value="never">{m.user_cycle_never()}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            </form.Field>
+            <form.Subscribe selector={(s) => s.values.cycleType}>
+              {(cycleType) =>
+                cycleType !== "never" && (
+                  <form.Field name="cycleValue">
+                    {(field) => {
+                      const invalid = !field.state.meta.isValid;
+                      return (
+                        <Field data-invalid={invalid}>
+                          <FieldLabel htmlFor="user-cycle-value">
+                            {cycleType === "monthly" ? m.user_cycle_day() : m.user_cycle_days()}
+                          </FieldLabel>
+                          <Input
+                            id="user-cycle-value"
+                            inputMode="numeric"
+                            value={field.state.value}
+                            onBlur={field.handleBlur}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            aria-invalid={invalid}
+                          />
+                          {invalid && <FieldError errors={field.state.meta.errors} />}
+                        </Field>
+                      );
+                    }}
+                  </form.Field>
+                )
+              }
+            </form.Subscribe>
+          </div>
+          <form.Field name="expiresAt">
+            {(field) => (
+              <Field>
+                <FieldLabel htmlFor="user-expires">{m.user_expires_at()}</FieldLabel>
+                <DateTimePicker
+                  id="user-expires"
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  placeholder={m.user_expires_pick()}
+                />
+              </Field>
+            )}
+          </form.Field>
+          <form.Field name="note">
+            {(field) => (
+              <Field>
+                <FieldLabel htmlFor="user-note">{m.user_note()}</FieldLabel>
+                <Textarea
+                  id="user-note"
+                  rows={2}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                />
+              </Field>
+            )}
+          </form.Field>
+          <form.Field name="disabled">
+            {(field) => (
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="user-disabled">{m.user_disabled()}</FieldLabel>
+                </FieldContent>
+                <Switch
+                  id="user-disabled"
+                  checked={field.state.value}
+                  onCheckedChange={(checked) => field.handleChange(checked)}
+                />
+              </Field>
+            )}
+          </form.Field>
+        </FieldGroup>
+      </ResponsiveDialogBody>
       <ResponsiveDialogFooter>
         <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>

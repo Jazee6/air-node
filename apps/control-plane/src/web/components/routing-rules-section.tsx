@@ -8,7 +8,13 @@ import * as v from "valibot";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
 import { MultiSelect } from "@/components/multi-select";
-import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
+import { QueryError } from "@/components/query-error";
+import {
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogCancel,
+  ResponsiveDialogFooter,
+} from "@/components/responsive-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -43,16 +49,18 @@ function summarizeMatch(rule: RoutingRuleItem, inboundNames: Map<string, string>
   const parts: string[] = [];
   if (rule.match.domains?.length)
     parts.push(
-      `domain(${rule.match.domains.length}): ${rule.match.domains.slice(0, 2).join(", ")}${rule.match.domains.length > 2 ? "…" : ""}`,
+      `${m.routing_match_domain({ count: String(rule.match.domains.length) })}: ${rule.match.domains.slice(0, 2).join(", ")}${rule.match.domains.length > 2 ? "…" : ""}`,
     );
   if (rule.match.ips?.length)
     parts.push(
-      `ip(${rule.match.ips.length}): ${rule.match.ips.slice(0, 2).join(", ")}${rule.match.ips.length > 2 ? "…" : ""}`,
+      `${m.routing_match_ip({ count: String(rule.match.ips.length) })}: ${rule.match.ips.slice(0, 2).join(", ")}${rule.match.ips.length > 2 ? "…" : ""}`,
     );
-  if (rule.match.ports) parts.push(`port: ${rule.match.ports}`);
-  if (rule.match.protocols?.length) parts.push(`proto: ${rule.match.protocols.join(",")}`);
+  if (rule.match.ports) parts.push(`${m.routing_match_port()}: ${rule.match.ports}`);
+  if (rule.match.protocols?.length) parts.push(`${m.routing_match_proto()}: ${rule.match.protocols.join(",")}`);
   if (rule.match.inboundIds?.length) {
-    parts.push(`in: ${rule.match.inboundIds.map((id) => inboundNames.get(id) ?? id).join(", ")}`);
+    parts.push(
+      `${m.routing_match_inbound()}: ${rule.match.inboundIds.map((id) => inboundNames.get(id) ?? id).join(", ")}`,
+    );
   }
   return parts.join(" · ") || "—";
 }
@@ -315,7 +323,13 @@ export function RoutingRulesSection({
         </Field>
       )}
 
-      {rules.isPending ? <Skeleton className="h-32 w-full" /> : <DataTable columns={columns} data={ruleList} />}
+      {rules.isError ? (
+        <QueryError onRetry={() => void rules.refetch()} className="rounded-lg border" />
+      ) : rules.isPending ? (
+        <Skeleton className="h-32 w-full rounded-lg" />
+      ) : (
+        <DataTable columns={columns} data={ruleList} emptyTitle={m.routing_rule_empty()} />
+      )}
 
       <RoutingRuleDialog
         nodeId={nodeId}
@@ -506,7 +520,7 @@ function RoutingRuleForm({
         void form.handleSubmit();
       }}
     >
-      <div className="-mx-3 min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-0.5 pb-2 scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent sm:max-h-[70vh]">
+      <ResponsiveDialogBody>
         <FieldGroup>
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
@@ -705,7 +719,7 @@ function RoutingRuleForm({
             )}
           </form.Field>
         </FieldGroup>
-      </div>
+      </ResponsiveDialogBody>
 
       <ResponsiveDialogFooter>
         <ResponsiveDialogCancel />

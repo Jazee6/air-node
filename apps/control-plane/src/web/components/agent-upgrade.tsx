@@ -11,7 +11,7 @@ import type { NodeDetail } from "@/lib/nodes";
 import { m } from "@/paraglide/messages.js";
 import { agentUpgradable } from "../../shared/settings.ts";
 
-const agentReleaseQuery = queryOptions({
+export const agentReleaseQuery = queryOptions({
   queryKey: ["admin", "agent-release"],
   queryFn: () => unwrap(api.admin["agent-release"].$get()),
   staleTime: 10 * 60_000,

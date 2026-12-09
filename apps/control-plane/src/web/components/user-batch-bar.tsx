@@ -22,6 +22,7 @@ import { MultiSelect } from "@/components/multi-select";
 import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -78,33 +79,49 @@ export function UserBatchBar({
     onError: () => toast.add({ type: "error", title: m.error_generic() }),
   });
 
+  const activeType = run.isPending ? run.variables?.type : null;
+
   if (selectedIds.length === 0 && !result) return null;
 
   return (
     <>
       {selectedIds.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary">{m.batch_selected({ count: String(selectedIds.length) })}</Badge>
-            <Button variant="ghost" size="sm" onClick={onClear} disabled={run.isPending}>
+        <div className="fixed inset-x-4 bottom-4 z-20 mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border bg-popover/95 px-3.5 py-2.5 shadow-lg backdrop-blur-md">
+          <div className="flex items-center gap-1.5">
+            <Badge variant="secondary" className="tabular-nums">
+              {m.batch_selected({ count: String(selectedIds.length) })}
+            </Badge>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={m.batch_clear()}
+              onClick={onClear}
+              disabled={run.isPending}
+            >
               <XIcon />
-              {m.batch_clear()}
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" disabled={run.isPending} onClick={() => run.mutate({ type: "enable" })}>
-              {run.isPending ? <Spinner /> : <CheckCircle2Icon />}
-              {m.batch_user_enable()}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={run.isPending}
-              onClick={() => run.mutate({ type: "disable" })}
-            >
-              <BanIcon />
-              {m.batch_user_disable()}
-            </Button>
+            <ButtonGroup>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={run.isPending}
+                onClick={() => run.mutate({ type: "enable" })}
+              >
+                {activeType === "enable" ? <Spinner /> : <CheckCircle2Icon />}
+                {m.batch_user_enable()}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={run.isPending}
+                onClick={() => run.mutate({ type: "disable" })}
+              >
+                {activeType === "disable" ? <Spinner /> : <BanIcon />}
+                {m.batch_user_disable()}
+              </Button>
+            </ButtonGroup>
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -141,7 +158,7 @@ export function UserBatchBar({
             <ConfirmAction
               trigger={
                 <Button variant="outline" size="sm" disabled={run.isPending}>
-                  <RotateCcwIcon />
+                  {activeType === "reset_usage" ? <Spinner /> : <RotateCcwIcon />}
                   {m.batch_user_reset_usage()}
                 </Button>
               }
@@ -156,7 +173,7 @@ export function UserBatchBar({
             <ConfirmAction
               trigger={
                 <Button variant="destructive" size="sm" disabled={run.isPending}>
-                  <Trash2Icon />
+                  {activeType === "delete" ? <Spinner /> : <Trash2Icon />}
                   {m.delete()}
                 </Button>
               }

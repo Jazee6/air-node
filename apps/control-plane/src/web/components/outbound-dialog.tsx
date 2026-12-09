@@ -4,7 +4,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleHelpIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import * as v from "valibot";
-import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
+import {
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogCancel,
+  ResponsiveDialogFooter,
+} from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -529,10 +534,7 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
         void form.handleSubmit();
       }}
     >
-      <div
-        ref={scrollRef}
-        className="-mx-3 min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-0.5 pb-2 scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent sm:max-h-[70vh]"
-      >
+      <ResponsiveDialogBody ref={scrollRef}>
         <FieldGroup>
           <form.Field name="name">
             {(field) => {
@@ -1359,7 +1361,7 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
             }}
           </form.Subscribe>
         </FieldGroup>
-      </div>
+      </ResponsiveDialogBody>
 
       <ResponsiveDialogFooter>
         <ResponsiveDialogCancel />

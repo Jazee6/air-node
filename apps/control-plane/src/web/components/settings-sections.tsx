@@ -11,6 +11,7 @@ import * as v from "valibot";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
 import { localeLabel } from "@/components/language-switcher";
+import { QueryError } from "@/components/query-error";
 import { chooseLocale } from "@/lib/i18n";
 import { getLocale } from "@/paraglide/runtime.js";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -102,7 +103,8 @@ function SectionSkeleton() {
 // ---------------- 实例设置 ----------------
 
 export function InstanceSection() {
-  const { data, isPending } = useQuery(settingsQuery);
+  const { data, isPending, isError, refetch } = useQuery(settingsQuery);
+  if (isError) return <QueryError onRetry={() => void refetch()} className="rounded-lg border" />;
   if (isPending || !data) return <SectionSkeleton />;
   return <InstanceForm initial={data} />;
 }
@@ -234,7 +236,8 @@ function InstanceForm({ initial }: { initial: InstanceSettings }) {
 // ---------------- 在线 IP 上限策略 ----------------
 
 export function IpLimitSection() {
-  const { data, isPending } = useQuery(ipLimitQuery);
+  const { data, isPending, isError, refetch } = useQuery(ipLimitQuery);
+  if (isError) return <QueryError onRetry={() => void refetch()} className="rounded-lg border" />;
   if (isPending || !data) return <SectionSkeleton />;
   return <IpLimitForm initial={data} />;
 }
@@ -351,7 +354,8 @@ function IpLimitForm({ initial }: { initial: IpLimitPolicy }) {
 // ---------------- 管理路径 ----------------
 
 export function AdminPathSection() {
-  const { data, isPending } = useQuery(adminPathQuery);
+  const { data, isPending, isError, refetch } = useQuery(adminPathQuery);
+  if (isError) return <QueryError onRetry={() => void refetch()} className="rounded-lg border" />;
   if (isPending || !data) return <SectionSkeleton />;
   return <AdminPathForm initial={data.adminPath} />;
 }
@@ -433,69 +437,55 @@ function AdminPathForm({ initial }: { initial: string }) {
   );
 }
 
-// ---------------- 界面语言 ----------------
+// ---------------- 本浏览器界面偏好（语言与主题，修改后立即生效） ----------------
 
-/** 管理员在当前浏览器使用的界面语言；实例默认语言见实例设置 */
-export function LanguageSection() {
-  return (
-    <FieldSet className="min-w-0">
-      <FieldLegend>{m.settings_language()}</FieldLegend>
-      <Field>
-        <FieldLabel htmlFor="settings-language" className="sr-only">
-          {m.settings_language()}
-        </FieldLabel>
-        <Select
-          items={LOCALES.map((l) => ({ value: l, label: localeLabel(l) }))}
-          value={getLocale()}
-          onValueChange={(value) => value && chooseLocale(value)}
-        >
-          <SelectTrigger id="settings-language" className="w-full sm:w-72">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {LOCALES.map((l) => (
-              <SelectItem key={l} value={l}>
-                {localeLabel(l)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <FieldDescription>{m.settings_language_description()}</FieldDescription>
-      </Field>
-    </FieldSet>
-  );
-}
-
-// ---------------- 主题 ----------------
-
-/** 当前浏览器的浅色 / 深色 / 跟随系统主题 */
-export function ThemeSection() {
+export function PreferencesSection() {
   const theme = useTheme();
-  const options: { value: Theme; label: string }[] = [
+  const themeOptions: { value: Theme; label: string }[] = [
     { value: "light", label: m.theme_light() },
     { value: "dark", label: m.theme_dark() },
     { value: "system", label: m.theme_system() },
   ];
   return (
     <FieldSet className="min-w-0">
-      <FieldLegend>{m.theme_label()}</FieldLegend>
-      <Field>
-        <FieldLabel htmlFor="settings-theme" className="sr-only">
-          {m.theme_label()}
-        </FieldLabel>
-        <Select items={options} value={theme} onValueChange={(value) => value && setTheme(value as Theme)}>
-          <SelectTrigger id="settings-theme" className="w-full sm:w-72">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {options.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
+      <FieldLegend>{m.settings_preferences()}</FieldLegend>
+      <FieldDescription>{m.settings_preferences_description()}</FieldDescription>
+      <div className="grid grid-cols-1 gap-4 sm:max-w-lg sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="settings-language">{m.settings_language()}</FieldLabel>
+          <Select
+            items={LOCALES.map((l) => ({ value: l, label: localeLabel(l) }))}
+            value={getLocale()}
+            onValueChange={(value) => value && chooseLocale(value)}
+          >
+            <SelectTrigger id="settings-language" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {LOCALES.map((l) => (
+                <SelectItem key={l} value={l}>
+                  {localeLabel(l)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="settings-theme">{m.theme_label()}</FieldLabel>
+          <Select items={themeOptions} value={theme} onValueChange={(value) => value && setTheme(value as Theme)}>
+            <SelectTrigger id="settings-theme" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {themeOptions.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </div>
     </FieldSet>
   );
 }
@@ -525,7 +515,8 @@ function zoneError(code: string): string | null {
 }
 
 export function CertificateSection() {
-  const { data, isPending } = useQuery(certificateSettingsQuery);
+  const { data, isPending, isError, refetch } = useQuery(certificateSettingsQuery);
+  if (isError) return <QueryError onRetry={() => void refetch()} className="rounded-lg border" />;
   if (isPending || !data) return <SectionSkeleton />;
   return <CertificateForm initial={data} />;
 }
@@ -653,7 +644,8 @@ function CertificateForm({ initial }: { initial: CertificateSettings }) {
 // ---------------- 路由策略 ----------------
 
 export function RoutingPolicySection() {
-  const { data, isPending } = useQuery(routingPolicyQuery);
+  const { data, isPending, isError, refetch } = useQuery(routingPolicyQuery);
+  if (isError) return <QueryError onRetry={() => void refetch()} className="rounded-lg border" />;
   if (isPending || !data) return <SectionSkeleton />;
   return <RoutingPolicyForm initial={data} />;
 }
@@ -740,8 +732,9 @@ function templateError(code: string): string {
 }
 
 export function TemplateSection() {
-  const { data, isPending } = useQuery(templatesQuery);
+  const { data, isPending, isError, refetch } = useQuery(templatesQuery);
   const [format, setFormat] = useState<TemplateFormat>("mihomo");
+  if (isError) return <QueryError onRetry={() => void refetch()} className="rounded-lg border" />;
   if (isPending || !data) return <SectionSkeleton />;
   const row = data.find((t) => t.format === format)!;
   return (
@@ -865,7 +858,7 @@ type PasskeyRow = InferResponseType<typeof api.admin.passkeys.$get, 200>[number]
 
 export function PasskeySection() {
   const queryClient = useQueryClient();
-  const { data, isPending } = useQuery(passkeysQuery);
+  const { data, isPending, isError, refetch } = useQuery(passkeysQuery);
 
   const remove = useMutation({
     mutationFn: (id: string) => unwrap(api.admin.passkeys[":id"].$delete({ param: { id } })),
@@ -915,7 +908,13 @@ export function PasskeySection() {
   return (
     <FieldSet className="min-w-0">
       <FieldLegend>{m.settings_passkeys()}</FieldLegend>
-      {isPending || !data ? <Skeleton className="h-24 w-full" /> : <DataTable columns={columns} data={data} />}
+      {isError ? (
+        <QueryError onRetry={() => void refetch()} className="rounded-lg border" />
+      ) : isPending || !data ? (
+        <Skeleton className="h-24 w-full rounded-lg" />
+      ) : (
+        <DataTable columns={columns} data={data} />
+      )}
       <AddPasskeyForm />
     </FieldSet>
   );
@@ -993,7 +992,7 @@ type SessionRow = InferResponseType<typeof api.admin.sessions.$get, 200>[number]
 export function SessionSection() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { data, isPending } = useQuery(sessionsQuery);
+  const { data, isPending, isError, refetch } = useQuery(sessionsQuery);
 
   const revoke = useMutation({
     mutationFn: async (row: SessionRow) => {
@@ -1057,7 +1056,13 @@ export function SessionSection() {
   return (
     <FieldSet className="min-w-0">
       <FieldLegend>{m.settings_sessions()}</FieldLegend>
-      {isPending || !data ? <Skeleton className="h-24 w-full" /> : <DataTable columns={columns} data={data} />}
+      {isError ? (
+        <QueryError onRetry={() => void refetch()} className="rounded-lg border" />
+      ) : isPending || !data ? (
+        <Skeleton className="h-24 w-full rounded-lg" />
+      ) : (
+        <DataTable columns={columns} data={data} />
+      )}
     </FieldSet>
   );
 }

@@ -11,6 +11,7 @@ import { QueryError } from "@/components/query-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Field,
   FieldContent,
@@ -22,6 +23,7 @@ import {
   FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -34,7 +36,6 @@ import {
   NOTIFICATION_EVENT_TYPES,
   type NotificationChannel,
   type NotificationEventType,
-  type NotificationSettings,
 } from "../../shared/notifications.ts";
 
 const notificationsQuery = queryOptions({
@@ -78,26 +79,20 @@ function decodeKey(base64url: string): Uint8Array<ArrayBuffer> {
 
 export function NotificationSection() {
   const { data, isPending, isError, refetch } = useQuery(notificationsQuery);
-  if (isError) return <QueryError onRetry={() => void refetch()} className="border" />;
+  if (isError) return <QueryError onRetry={() => void refetch()} className="rounded-lg border" />;
   if (isPending || !data) {
     return (
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-4">
         <Skeleton className="h-5 w-32" />
-        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-48 w-full rounded-xl" />
+        <Skeleton className="h-36 w-full rounded-xl" />
       </div>
     );
   }
-  return (
-    <FieldSet className="min-w-0">
-      <FieldLegend>{m.settings_notifications()}</FieldLegend>
-      <NotificationForm initial={data.settings} />
-      <EmailChannel enabled={data.settings.email.enabled} failure={data.status.email} />
-      <PushChannel view={data} />
-    </FieldSet>
-  );
+  return <NotificationForm view={data} />;
 }
 
-function NotificationForm({ initial }: { initial: NotificationSettings }) {
+function NotificationForm({ view }: { view: NotificationView }) {
   const queryClient = useQueryClient();
   const email = v.pipe(
     v.string(),
@@ -121,7 +116,7 @@ function NotificationForm({ initial }: { initial: NotificationSettings }) {
     ),
   );
   const form = useForm({
-    defaultValues: initial,
+    defaultValues: view.settings,
     validators: { onSubmit: schema },
     onSubmit: async ({ value }) => {
       try {
@@ -137,17 +132,19 @@ function NotificationForm({ initial }: { initial: NotificationSettings }) {
 
   return (
     <form
+      className="flex min-w-0 flex-col gap-6"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
       }}
     >
-      <FieldGroup>
-        <form.Field name="events">
-          {(field) => (
-            <FieldSet>
-              <FieldLegend variant="label">{m.notify_events()}</FieldLegend>
-              <FieldGroup className="gap-3">
+      {/* 事件与聚合 */}
+      <FieldSet className="min-w-0">
+        <FieldLegend>{m.notify_events()}</FieldLegend>
+        <FieldGroup>
+          <form.Field name="events">
+            {(field) => (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {NOTIFICATION_EVENT_TYPES.map((type) => (
                   <Field key={type} orientation="horizontal">
                     <Switch
@@ -166,103 +163,134 @@ function NotificationForm({ initial }: { initial: NotificationSettings }) {
                     </FieldLabel>
                   </Field>
                 ))}
-              </FieldGroup>
-            </FieldSet>
-          )}
-        </form.Field>
-        <form.Field name="aggregate">
-          {(field) => (
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="notify-aggregate">{m.notify_aggregate()}</FieldLabel>
-                <FieldDescription>{m.notify_aggregate_description()}</FieldDescription>
-              </FieldContent>
-              <Switch id="notify-aggregate" checked={field.state.value} onCheckedChange={field.handleChange} />
-            </Field>
-          )}
-        </form.Field>
-        <form.Field name="email.enabled">
-          {(field) => (
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="notify-email">{m.notify_channel_email()}</FieldLabel>
-                <FieldDescription>{m.notify_email_description()}</FieldDescription>
-              </FieldContent>
-              <Switch id="notify-email" checked={field.state.value} onCheckedChange={field.handleChange} />
-            </Field>
-          )}
-        </form.Field>
+              </div>
+            )}
+          </form.Field>
+          <Separator />
+          <form.Field name="aggregate">
+            {(field) => (
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="notify-aggregate">{m.notify_aggregate()}</FieldLabel>
+                  <FieldDescription>{m.notify_aggregate_description()}</FieldDescription>
+                </FieldContent>
+                <Switch id="notify-aggregate" checked={field.state.value} onCheckedChange={field.handleChange} />
+              </Field>
+            )}
+          </form.Field>
+        </FieldGroup>
+      </FieldSet>
+
+      {/* 邮件渠道：开关、配置、最近失败与测试按钮内聚在同一卡片 */}
+      <Card>
+        <CardHeader>
+          <form.Field name="email.enabled">
+            {(field) => (
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <CardTitle>
+                    <FieldLabel htmlFor="notify-email">{m.notify_channel_email()}</FieldLabel>
+                  </CardTitle>
+                  <CardDescription>{m.notify_email_description()}</CardDescription>
+                </FieldContent>
+                <Switch id="notify-email" checked={field.state.value} onCheckedChange={field.handleChange} />
+              </Field>
+            )}
+          </form.Field>
+        </CardHeader>
         <form.Subscribe selector={(s) => s.values.email.enabled}>
           {(enabled) =>
-            enabled && (
-              <>
-                <form.Field name="email.to">
-                  {(field) => {
-                    const invalid = !field.state.meta.isValid;
-                    return (
-                      <Field data-invalid={invalid}>
-                        <FieldLabel htmlFor="notify-email-to">{m.notify_email_to()}</FieldLabel>
-                        <Input
-                          id="notify-email-to"
-                          type="email"
-                          className="w-full sm:w-72"
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          aria-invalid={invalid}
-                        />
-                        <FieldDescription>{m.notify_email_to_description()}</FieldDescription>
-                        {invalid && <FieldError errors={field.state.meta.errors} />}
-                      </Field>
-                    );
-                  }}
-                </form.Field>
-                <form.Field name="email.from">
-                  {(field) => {
-                    const invalid = !field.state.meta.isValid;
-                    return (
-                      <Field data-invalid={invalid}>
-                        <FieldLabel htmlFor="notify-email-from">{m.notify_email_from()}</FieldLabel>
-                        <Input
-                          id="notify-email-from"
-                          type="email"
-                          className="w-full sm:w-72"
-                          placeholder="airnode@example.com"
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          aria-invalid={invalid}
-                        />
-                        <FieldDescription>{m.notify_email_from_description()}</FieldDescription>
-                        {invalid && <FieldError errors={field.state.meta.errors} />}
-                      </Field>
-                    );
-                  }}
-                </form.Field>
-              </>
+            (enabled || view.status.email) && (
+              <CardContent className="flex flex-col gap-4 border-t pt-4">
+                <FailureAlert failure={view.status.email} />
+                {enabled && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <form.Field name="email.to">
+                      {(field) => {
+                        const invalid = !field.state.meta.isValid;
+                        return (
+                          <Field data-invalid={invalid}>
+                            <FieldLabel htmlFor="notify-email-to">{m.notify_email_to()}</FieldLabel>
+                            <Input
+                              id="notify-email-to"
+                              type="email"
+                              value={field.state.value}
+                              onBlur={field.handleBlur}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                              aria-invalid={invalid}
+                            />
+                            <FieldDescription>{m.notify_email_to_description()}</FieldDescription>
+                            {invalid && <FieldError errors={field.state.meta.errors} />}
+                          </Field>
+                        );
+                      }}
+                    </form.Field>
+                    <form.Field name="email.from">
+                      {(field) => {
+                        const invalid = !field.state.meta.isValid;
+                        return (
+                          <Field data-invalid={invalid}>
+                            <FieldLabel htmlFor="notify-email-from">{m.notify_email_from()}</FieldLabel>
+                            <Input
+                              id="notify-email-from"
+                              type="email"
+                              placeholder="airnode@example.com"
+                              value={field.state.value}
+                              onBlur={field.handleBlur}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                              aria-invalid={invalid}
+                            />
+                            <FieldDescription>{m.notify_email_from_description()}</FieldDescription>
+                            {invalid && <FieldError errors={field.state.meta.errors} />}
+                          </Field>
+                        );
+                      }}
+                    </form.Field>
+                  </div>
+                )}
+                {view.settings.email.enabled && <TestButton channel="email" disabled={!view.settings.email.enabled} />}
+              </CardContent>
             )
           }
         </form.Subscribe>
-        <form.Field name="push.enabled">
-          {(field) => (
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="notify-push">{m.notify_channel_push()}</FieldLabel>
-                <FieldDescription>{m.notify_push_description()}</FieldDescription>
-              </FieldContent>
-              <Switch id="notify-push" checked={field.state.value} onCheckedChange={field.handleChange} />
-            </Field>
-          )}
-        </form.Field>
-        <form.Subscribe selector={(s) => s.isSubmitting}>
-          {(submitting) => (
-            <Button type="submit" className="w-fit" disabled={submitting}>
-              {submitting && <Spinner />}
-              {m.save()}
-            </Button>
-          )}
+      </Card>
+
+      {/* 浏览器推送渠道：开关、失败提示、推送设备表与操作按钮内聚在同一卡片 */}
+      <Card>
+        <CardHeader>
+          <form.Field name="push.enabled">
+            {(field) => (
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <CardTitle>
+                    <FieldLabel htmlFor="notify-push">{m.notify_channel_push()}</FieldLabel>
+                  </CardTitle>
+                  <CardDescription>{m.notify_push_description()}</CardDescription>
+                </FieldContent>
+                <Switch id="notify-push" checked={field.state.value} onCheckedChange={field.handleChange} />
+              </Field>
+            )}
+          </form.Field>
+        </CardHeader>
+        <form.Subscribe selector={(s) => s.values.push.enabled}>
+          {(enabled) =>
+            (enabled || view.devices.length > 0 || view.status.push) && (
+              <CardContent className="flex flex-col gap-4 border-t pt-4">
+                <PushChannelBody view={view} />
+              </CardContent>
+            )
+          }
         </form.Subscribe>
-      </FieldGroup>
+      </Card>
+
+      <form.Subscribe selector={(s) => s.isSubmitting}>
+        {(submitting) => (
+          <Button type="submit" className="w-fit" disabled={submitting}>
+            {submitting && <Spinner />}
+            {m.save()}
+          </Button>
+        )}
+      </form.Subscribe>
     </form>
   );
 }
@@ -294,25 +322,21 @@ function TestButton({ channel, disabled }: { channel: NotificationChannel; disab
     onSettled: () => queryClient.invalidateQueries({ queryKey: notificationsQuery.queryKey }),
   });
   return (
-    <Button variant="outline" className="w-fit" disabled={disabled || test.isPending} onClick={() => test.mutate()}>
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="w-fit"
+      disabled={disabled || test.isPending}
+      onClick={() => test.mutate()}
+    >
       {test.isPending ? <Spinner /> : <SendIcon />}
       {m.notify_test()}
     </Button>
   );
 }
 
-function EmailChannel({ enabled, failure }: { enabled: boolean; failure: ChannelFailure | null }) {
-  if (!enabled && !failure) return null;
-  return (
-    <FieldSet className="min-w-0">
-      <FieldLegend variant="label">{m.notify_channel_email()}</FieldLegend>
-      <FailureAlert failure={failure} />
-      <TestButton channel="email" disabled={!enabled} />
-    </FieldSet>
-  );
-}
-
-function PushChannel({ view }: { view: NotificationView }) {
+function PushChannelBody({ view }: { view: NotificationView }) {
   const queryClient = useQueryClient();
   const [endpointHash, setEndpointHash] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | null>(() =>
@@ -379,8 +403,6 @@ function PushChannel({ view }: { view: NotificationView }) {
     onError: () => toast.add({ type: "error", title: m.error_generic() }),
   });
 
-  if (!view.settings.push.enabled && view.devices.length === 0 && !view.status.push) return null;
-
   const supported = pushSupported();
   const blocked = supported && permission === "denied";
   const registered = endpointHash !== null && view.devices.some((d) => d.endpointHash === endpointHash);
@@ -400,7 +422,7 @@ function PushChannel({ view }: { view: NotificationView }) {
     {
       accessorKey: "createdAt",
       header: m.notify_push_device_added(),
-      cell: ({ row }) => formatDateTime(row.original.createdAt),
+      cell: ({ row }) => <span className="tabular-nums">{formatDateTime(row.original.createdAt)}</span>,
     },
     {
       id: "actions",
@@ -408,7 +430,7 @@ function PushChannel({ view }: { view: NotificationView }) {
         <div className="flex justify-end">
           <ConfirmAction
             trigger={
-              <Button variant="ghost" size="icon-sm" aria-label={m.delete()}>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={m.delete()}>
                 <Trash2Icon />
               </Button>
             }
@@ -423,14 +445,15 @@ function PushChannel({ view }: { view: NotificationView }) {
   ];
 
   return (
-    <FieldSet className="min-w-0">
-      <FieldLegend variant="label">{m.notify_channel_push()}</FieldLegend>
+    <>
       <FailureAlert failure={view.status.push} />
       {view.devices.length > 0 && <DataTable columns={columns} data={view.devices} />}
       <div className="flex flex-wrap gap-2">
         {!registered && (
           <Button
+            type="button"
             variant="outline"
+            size="sm"
             className="w-fit"
             disabled={!supported || blocked || !view.settings.push.enabled || enable.isPending}
             onClick={() => enable.mutate()}
@@ -443,6 +466,6 @@ function PushChannel({ view }: { view: NotificationView }) {
       </div>
       {!supported && <FieldDescription>{m.notify_push_unsupported()}</FieldDescription>}
       {blocked && <FieldDescription>{m.notify_push_permission_blocked()}</FieldDescription>}
-    </FieldSet>
+    </>
   );
 }

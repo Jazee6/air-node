@@ -13,7 +13,7 @@ export function PageHeader({ children }: { children: ReactNode }) {
 export function PageTitle({ children }: { children: ReactNode }) {
   return (
     <PageHeader>
-      <h1 className="truncate font-heading text-base font-semibold">{children}</h1>
+      <h1 className="truncate font-heading text-base font-semibold tracking-tight">{children}</h1>
     </PageHeader>
   );
 }

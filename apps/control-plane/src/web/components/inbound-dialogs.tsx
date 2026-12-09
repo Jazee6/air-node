@@ -1,7 +1,12 @@
 import { useForm } from "@tanstack/react-form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as v from "valibot";
-import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
+import {
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogCancel,
+  ResponsiveDialogFooter,
+} from "@/components/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -262,84 +267,86 @@ function InboundForm({ nodeId, inbound, onDone }: { nodeId: string; inbound?: In
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-1 flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
       }}
     >
-      <FieldGroup>
-        {!inbound && (
-          <form.Field
-            name="kind"
-            listeners={{
-              onChange: ({ value }) => {
-                // 名称仍是上一个类型的默认值时，跟随类型更新
-                const name = form.getFieldValue("name");
-                if (Object.values(DEFAULT_NAMES).includes(name)) form.setFieldValue("name", DEFAULT_NAMES[value]);
-              },
-            }}
-          >
-            {(field) => (
-              <Field>
-                <FieldLabel htmlFor="inbound-kind">{m.inbound_type()}</FieldLabel>
-                <Select
-                  items={kinds}
-                  value={field.state.value}
-                  onValueChange={(value) => value && field.handleChange(value as InboundKind)}
-                >
-                  <SelectTrigger id="inbound-kind" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {kinds.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            )}
-          </form.Field>
-        )}
-        {text("name", m.name())}
-        {text("port", m.inbound_port(), { inputMode: "numeric" })}
-        <form.Subscribe selector={(s) => s.values.kind}>
-          {(kind) =>
-            kind === "vless-reality" ? (
-              <>
-                {text("target", m.inbound_target(), { placeholder: "www.example.com:443" })}
-                {text("serverNames", m.inbound_server_names(), { placeholder: "www.example.com" })}
-              </>
-            ) : kind === "hysteria2" ? (
-              text("hopPorts", m.inbound_hop_ports(), { placeholder: "20000-30000" }, m.inbound_hop_ports_hint())
-            ) : (
-              <>
-                {text("path", m.inbound_path(), { placeholder: "/path" })}
-                <form.Field name="cdn">
-                  {(field) => (
-                    <Field orientation="horizontal" data-disabled={!hasZone && !field.state.value}>
-                      <FieldContent>
-                        <FieldLabel htmlFor="inbound-cdn">{m.inbound_cdn()}</FieldLabel>
-                        <FieldDescription>
-                          {hasZone || field.state.value ? m.inbound_cdn_description() : m.inbound_cdn_zone_required()}
-                        </FieldDescription>
-                      </FieldContent>
-                      <Switch
-                        id="inbound-cdn"
-                        checked={field.state.value}
-                        disabled={!hasZone && !field.state.value}
-                        onCheckedChange={(checked) => field.handleChange(checked)}
-                      />
-                    </Field>
-                  )}
-                </form.Field>
-              </>
-            )
-          }
-        </form.Subscribe>
-      </FieldGroup>
+      <ResponsiveDialogBody>
+        <FieldGroup>
+          {!inbound && (
+            <form.Field
+              name="kind"
+              listeners={{
+                onChange: ({ value }) => {
+                  // 名称仍是上一个类型的默认值时，跟随类型更新
+                  const name = form.getFieldValue("name");
+                  if (Object.values(DEFAULT_NAMES).includes(name)) form.setFieldValue("name", DEFAULT_NAMES[value]);
+                },
+              }}
+            >
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="inbound-kind">{m.inbound_type()}</FieldLabel>
+                  <Select
+                    items={kinds}
+                    value={field.state.value}
+                    onValueChange={(value) => value && field.handleChange(value as InboundKind)}
+                  >
+                    <SelectTrigger id="inbound-kind" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {kinds.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            </form.Field>
+          )}
+          {text("name", m.name())}
+          {text("port", m.inbound_port(), { inputMode: "numeric" })}
+          <form.Subscribe selector={(s) => s.values.kind}>
+            {(kind) =>
+              kind === "vless-reality" ? (
+                <>
+                  {text("target", m.inbound_target(), { placeholder: "www.example.com:443" })}
+                  {text("serverNames", m.inbound_server_names(), { placeholder: "www.example.com" })}
+                </>
+              ) : kind === "hysteria2" ? (
+                text("hopPorts", m.inbound_hop_ports(), { placeholder: "20000-30000" }, m.inbound_hop_ports_hint())
+              ) : (
+                <>
+                  {text("path", m.inbound_path(), { placeholder: "/path" })}
+                  <form.Field name="cdn">
+                    {(field) => (
+                      <Field orientation="horizontal" data-disabled={!hasZone && !field.state.value}>
+                        <FieldContent>
+                          <FieldLabel htmlFor="inbound-cdn">{m.inbound_cdn()}</FieldLabel>
+                          <FieldDescription>
+                            {hasZone || field.state.value ? m.inbound_cdn_description() : m.inbound_cdn_zone_required()}
+                          </FieldDescription>
+                        </FieldContent>
+                        <Switch
+                          id="inbound-cdn"
+                          checked={field.state.value}
+                          disabled={!hasZone && !field.state.value}
+                          onCheckedChange={(checked) => field.handleChange(checked)}
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
+                </>
+              )
+            }
+          </form.Subscribe>
+        </FieldGroup>
+      </ResponsiveDialogBody>
       <ResponsiveDialogFooter>
         <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>
@@ -417,56 +424,58 @@ function CloneInboundForm({ inbound, onDone }: { inbound: InboundItem; onDone: (
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-1 flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void form.handleSubmit();
       }}
     >
-      <FieldGroup>
-        <form.Field name="nodeId">
-          {(field) => (
-            <Field>
-              <FieldLabel htmlFor="clone-node">{m.inbound_clone_target()}</FieldLabel>
-              <Select
-                items={items}
-                value={field.state.value}
-                onValueChange={(value) => value && field.handleChange(value)}
-              >
-                <SelectTrigger id="clone-node" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {items.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
-        </form.Field>
-        <form.Field name="port">
-          {(field) => {
-            const invalid = !field.state.meta.isValid;
-            return (
-              <Field data-invalid={invalid}>
-                <FieldLabel htmlFor="clone-port">{m.inbound_port()}</FieldLabel>
-                <Input
-                  id="clone-port"
-                  inputMode="numeric"
+      <ResponsiveDialogBody>
+        <FieldGroup>
+          <form.Field name="nodeId">
+            {(field) => (
+              <Field>
+                <FieldLabel htmlFor="clone-node">{m.inbound_clone_target()}</FieldLabel>
+                <Select
+                  items={items}
                   value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  aria-invalid={invalid}
-                />
-                {invalid && <FieldError errors={field.state.meta.errors} />}
+                  onValueChange={(value) => value && field.handleChange(value)}
+                >
+                  <SelectTrigger id="clone-node" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {items.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </Field>
-            );
-          }}
-        </form.Field>
-      </FieldGroup>
+            )}
+          </form.Field>
+          <form.Field name="port">
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="clone-port">{m.inbound_port()}</FieldLabel>
+                  <Input
+                    id="clone-port"
+                    inputMode="numeric"
+                    value={field.state.value}
+                    onBlur={field.handleBlur}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    aria-invalid={invalid}
+                  />
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
+        </FieldGroup>
+      </ResponsiveDialogBody>
       <ResponsiveDialogFooter>
         <ResponsiveDialogCancel />
         <form.Subscribe selector={(s) => s.isSubmitting}>

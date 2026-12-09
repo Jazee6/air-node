@@ -1,20 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
-import {
-  AdminPathSection,
-  InstanceSection,
-  IpLimitSection,
-  LanguageSection,
-  ThemeSection,
-} from "@/components/settings-sections";
+import { AdminPathSection, InstanceSection, IpLimitSection, PreferencesSection } from "@/components/settings-sections";
+import { Separator } from "@/components/ui/separator";
 
 export const Route = createFileRoute("/admin/_app/settings/general")({
   component: () => (
     <>
       <InstanceSection />
+      <Separator />
       <IpLimitSection />
-      <LanguageSection />
-      <ThemeSection />
+      <Separator />
       <AdminPathSection />
+      <Separator />
+      <PreferencesSection />
     </>
   ),
 });

@@ -10,9 +10,11 @@ import {
 } from "@airnode/domain";
 import type { UsageEntry } from "@airnode/protocol";
 import { and, asc, eq, gte, inArray, lt, type SQL, sql } from "drizzle-orm";
+import { certificateJob } from "./certificates.ts";
 import { NEAR_EXPIRY_MS, NEAR_QUOTA_RATIO } from "./constants.ts";
 import { getDb, schema } from "./db/index.ts";
 import { nodeConnection, reachableNodeIds } from "./desired-state.ts";
+import { nodeTrafficColumns, nodeTrafficViews } from "./node-traffic.ts";
 import { readSettings } from "./settings.ts";
 import { chunks, usageOf } from "./usage.ts";
 
@@ -95,29 +97,93 @@ export async function periodSeries(
   return dailySeries(d1, { userId }, Math.max(periodStart, now - 91 * 86_400_000), now, timezone);
 }
 
-/** 管理界面总览（M3）：节点在线数、今日流量、即将超额与到期的用户 */
+export type OverviewNodeIssue = "offline" | "over_cap" | "apply_failed" | "cert_failed" | "pending";
+
+export type OverviewAttentionNode = {
+  id: string;
+  name: string;
+  issues: OverviewNodeIssue[];
+};
+
+const ISSUE_SEVERITY: Record<OverviewNodeIssue, number> = {
+  apply_failed: 5,
+  cert_failed: 4,
+  over_cap: 3,
+  offline: 2,
+  pending: 1,
+};
+
+/** 管理界面总览（M3）：节点在线数、今日流量、即将超额与到期的用户、需关注的异常节点 */
 export async function overview(env: Env, now = Date.now()) {
   const db = getDb(env.DB);
   const [nodes, users, settings] = await Promise.all([
-    db.select({ id: schema.node.id, agentPublicKey: schema.node.agentPublicKey }).from(schema.node),
+    db
+      .select({
+        ...nodeTrafficColumns,
+        name: schema.node.name,
+        agentPublicKey: schema.node.agentPublicKey,
+        agentVersion: schema.node.agentVersion,
+        certificateJobId: schema.node.certificateJobId,
+      })
+      .from(schema.node)
+      .orderBy(asc(schema.node.createdAt)),
     db.select().from(schema.user),
     readSettings(env.DB),
   ]);
   const enrolled = nodes.filter((n) => n.agentPublicKey !== null);
-  const [online, usage, days] = await Promise.all([
+  const [liveInfos, trafficViews, certJobs, usage, days] = await Promise.all([
     Promise.all(
-      enrolled.map((n) =>
-        nodeConnection(env, n.id)
-          .info()
-          .then(
-            (i) => i.online,
-            () => false,
-          ),
+      enrolled.map(
+        async (n) =>
+          [
+            n.id,
+            await nodeConnection(env, n.id)
+              .info()
+              .catch(() => null),
+          ] as const,
       ),
+    ),
+    nodeTrafficViews(env.DB, enrolled, settings.timezone, now),
+    Promise.all(
+      nodes
+        .filter((n) => n.certificateJobId)
+        .map(async (n) => [n.id, await certificateJob(env, n.certificateJobId).catch(() => null)] as const),
     ),
     usageOf(env.DB, users, settings.timezone, now),
     dailySeries(env.DB, {}, now, now, settings.timezone),
   ]);
+  const liveById = new Map(liveInfos);
+  const certJobById = new Map(certJobs);
+  const onlineCount = enrolled.filter((n) => liveById.get(n.id)?.online === true).length;
+
+  const attentionNodes: OverviewAttentionNode[] = [];
+  const onlineNodeVersions: Array<{ id: string; name: string; agentVersion: string | null }> = [];
+  for (const n of nodes) {
+    const issues: OverviewNodeIssue[] = [];
+    if (n.agentPublicKey === null) {
+      issues.push("pending");
+    } else {
+      const info = liveById.get(n.id);
+      const traffic = trafficViews.get(n.id);
+      if (!info?.online) {
+        issues.push("offline");
+      } else {
+        onlineNodeVersions.push({ id: n.id, name: n.name, agentVersion: n.agentVersion });
+      }
+      if (traffic?.overCap) issues.push("over_cap");
+      if (info?.lastAck && !info.lastAck.ok) issues.push("apply_failed");
+      if (certJobById.get(n.id)?.status === "errored") issues.push("cert_failed");
+    }
+    if (issues.length > 0) {
+      attentionNodes.push({ id: n.id, name: n.name, issues });
+    }
+  }
+  attentionNodes.sort((a, b) => {
+    const sa = Math.max(...a.issues.map((i) => ISSUE_SEVERITY[i]));
+    const sb = Math.max(...b.issues.map((i) => ISSUE_SEVERITY[i]));
+    return sb - sa;
+  });
+
   const view = users.map((u) => {
     const usageBytes = usage.get(u.id) ?? 0;
     const expiresAt = u.expiresAt?.getTime() ?? null;
@@ -126,7 +192,7 @@ export async function overview(env: Env, now = Date.now()) {
   });
   const active = view.filter((u) => u.status === "active");
   return {
-    nodes: { total: nodes.length, enrolled: enrolled.length, online: online.filter(Boolean).length },
+    nodes: { total: nodes.length, enrolled: enrolled.length, online: onlineCount },
     users: { total: users.length, active: active.length },
     today: days.at(-1) ?? { at: now, rawBytes: 0, billedBytes: 0 },
     nearQuota: active
@@ -135,6 +201,8 @@ export async function overview(env: Env, now = Date.now()) {
     nearExpiry: active
       .filter((u) => u.expiresAt !== null && u.expiresAt - now <= NEAR_EXPIRY_MS)
       .sort((a, b) => a.expiresAt! - b.expiresAt!),
+    attentionNodes,
+    onlineNodeVersions,
   };
 }
 

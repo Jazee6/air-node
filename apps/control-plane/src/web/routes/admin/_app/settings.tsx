@@ -23,20 +23,20 @@ function SettingsLayout() {
   return (
     <div className="flex min-w-0 flex-col gap-6 md:flex-row md:gap-10">
       <PageTitle>{m.nav_settings()}</PageTitle>
-      <nav className="sticky top-14 z-10 -mx-4 -mt-2 flex shrink-0 gap-1 overflow-x-auto px-4 py-2 app-blur [scrollbar-width:none] md:top-16 md:mx-0 md:mt-0 md:w-48 md:flex-col md:self-start md:overflow-visible md:px-0 md:py-0">
+      <nav className="sticky top-14 z-10 -mx-4 -mt-5 flex shrink-0 gap-1 overflow-x-auto border-b border-border/60 px-4 py-2 app-blur [scrollbar-width:none] md:top-20 md:mx-0 md:mt-0 md:w-48 md:flex-col md:self-start md:overflow-visible md:border-b-0 md:bg-transparent md:px-0 md:py-0 md:backdrop-blur-none">
         {items.map((item) => (
           <Link
             key={item.to}
             to={item.to}
             className={buttonVariants({ variant: "ghost", className: "shrink-0 md:justify-start" })}
-            activeProps={{ className: "bg-muted" }}
+            activeProps={{ className: "bg-muted font-medium" }}
           >
             <item.icon />
             {item.label}
           </Link>
         ))}
       </nav>
-      <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-10">
+      <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8">
         <Outlet />
       </div>
     </div>

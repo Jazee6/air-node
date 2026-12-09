@@ -94,7 +94,7 @@ function RecoverPage() {
         <FieldGroup>
           <form.Field name="setupToken">
             {(field) => {
-              const invalid = field.state.meta.isTouched && !field.state.meta.isValid;
+              const invalid = !field.state.meta.isValid;
               return (
                 <Field data-invalid={invalid}>
                   <FieldLabel htmlFor={field.name}>{m.setup_token()}</FieldLabel>
@@ -184,7 +184,7 @@ function SetupPage() {
         <FieldGroup>
           <form.Field name="setupToken">
             {(field) => {
-              const invalid = field.state.meta.isTouched && !field.state.meta.isValid;
+              const invalid = !field.state.meta.isValid;
               return (
                 <Field data-invalid={invalid}>
                   <FieldLabel htmlFor={field.name}>{m.setup_token()}</FieldLabel>
@@ -204,7 +204,7 @@ function SetupPage() {
           </form.Field>
           <form.Field name="name">
             {(field) => {
-              const invalid = field.state.meta.isTouched && !field.state.meta.isValid;
+              const invalid = !field.state.meta.isValid;
               return (
                 <Field data-invalid={invalid}>
                   <FieldLabel htmlFor={field.name}>{m.passkey_name()}</FieldLabel>

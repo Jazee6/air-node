@@ -17,6 +17,7 @@ import { MultiSelect } from "@/components/multi-select";
 import { ResponsiveDialog, ResponsiveDialogCancel, ResponsiveDialogFooter } from "@/components/responsive-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -77,50 +78,61 @@ export function NodeBatchBar({
     },
   });
 
+  const activeType = run.isPending ? run.variables?.type : null;
+
   if (selectedIds.length === 0 && !result) return null;
 
   return (
     <>
       {selectedIds.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary">{m.batch_selected({ count: String(selectedIds.length) })}</Badge>
-            <Button variant="ghost" size="sm" onClick={onClear} disabled={run.isPending}>
+        <div className="fixed inset-x-4 bottom-4 z-20 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-xl border bg-popover/95 px-3.5 py-2.5 shadow-lg backdrop-blur-md">
+          <div className="flex items-center gap-1.5">
+            <Badge variant="secondary" className="tabular-nums">
+              {m.batch_selected({ count: String(selectedIds.length) })}
+            </Badge>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={m.batch_clear()}
+              onClick={onClear}
+              disabled={run.isPending}
+            >
               <XIcon />
-              {m.batch_clear()}
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <ConfirmAction
-              trigger={
-                <Button variant="outline" size="sm" disabled={run.isPending}>
-                  {run.isPending ? <Spinner /> : <ArrowUpCircleIcon />}
-                  {m.batch_node_upgrade_agent()}
-                </Button>
-              }
-              title={m.batch_node_upgrade_title({ count: String(selectedIds.length) })}
-              description={m.batch_node_upgrade_description()}
-              confirmLabel={m.batch_node_upgrade_agent()}
-              variant="default"
-              onConfirm={async () => {
-                await run.mutateAsync({ type: "upgrade_agent" });
-              }}
-            />
-            <ConfirmAction
-              trigger={
-                <Button variant="outline" size="sm" disabled={run.isPending}>
-                  <SlidersHorizontalIcon />
-                  {m.batch_node_reapply_tuning()}
-                </Button>
-              }
-              title={m.batch_node_reapply_tuning_title({ count: String(selectedIds.length) })}
-              description={m.batch_node_reapply_tuning_description()}
-              confirmLabel={m.batch_node_reapply_tuning()}
-              variant="default"
-              onConfirm={async () => {
-                await run.mutateAsync({ type: "reapply_tuning" });
-              }}
-            />
+            <ButtonGroup>
+              <ConfirmAction
+                trigger={
+                  <Button variant="outline" size="sm" disabled={run.isPending}>
+                    {activeType === "upgrade_agent" ? <Spinner /> : <ArrowUpCircleIcon />}
+                    {m.batch_node_upgrade_agent()}
+                  </Button>
+                }
+                title={m.batch_node_upgrade_title({ count: String(selectedIds.length) })}
+                description={m.batch_node_upgrade_description()}
+                confirmLabel={m.batch_node_upgrade_agent()}
+                variant="default"
+                onConfirm={async () => {
+                  await run.mutateAsync({ type: "upgrade_agent" });
+                }}
+              />
+              <ConfirmAction
+                trigger={
+                  <Button variant="outline" size="sm" disabled={run.isPending}>
+                    {activeType === "reapply_tuning" ? <Spinner /> : <SlidersHorizontalIcon />}
+                    {m.batch_node_reapply_tuning()}
+                  </Button>
+                }
+                title={m.batch_node_reapply_tuning_title({ count: String(selectedIds.length) })}
+                description={m.batch_node_reapply_tuning_description()}
+                confirmLabel={m.batch_node_reapply_tuning()}
+                variant="default"
+                onConfirm={async () => {
+                  await run.mutateAsync({ type: "reapply_tuning" });
+                }}
+              />
+            </ButtonGroup>
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={

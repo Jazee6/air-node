@@ -3,7 +3,10 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   ArrowLeftIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   CopyPlusIcon,
+  MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -12,7 +15,7 @@ import {
   TerminalIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { AgentUpgradeNotice } from "@/components/agent-upgrade";
 import { ConfirmAction } from "@/components/confirm-action";
 import { DataTable } from "@/components/data-table";
@@ -22,13 +25,21 @@ import { NodeDiagnosticsTab } from "@/components/node-diagnostics";
 import { NodeStatusBadge } from "@/components/node-status-badge";
 import { NodeTrafficSection } from "@/components/node-traffic";
 import { NodeEventsSection, TuningSection } from "@/components/node-tuning";
+import { PageHeader } from "@/components/page-header";
 import { QueryError } from "@/components/query-error";
 import { RoutingRulesSection } from "@/components/routing-rules-section";
 import { StatCard } from "@/components/stat-card";
-import { UsageTrendCard } from "@/components/usage-trend";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -39,17 +50,24 @@ import { ApiError, api, unwrap } from "@/lib/api";
 import { formatBitrate, formatBytes, formatDateTime, formatDuration, formatPercent } from "@/lib/format";
 import { type InboundItem, type NodeDetail, inboundDetails, inboundKindLabel, nodeQuery, nodeState } from "@/lib/nodes";
 import { chainReasonLabel, formatTargetReferencedError } from "@/lib/outbounds";
-import { m } from "@/paraglide/messages.js";
 import { pageTitle } from "@/lib/title";
-import { PageHeader } from "@/components/page-header";
+import { m } from "@/paraglide/messages.js";
+
+const NODE_TABS = ["overview", "routing", "system", "diagnostics"] as const;
+type NodeTab = (typeof NODE_TABS)[number];
 
 export const Route = createFileRoute("/admin/_app/nodes/$nodeId")({
+  validateSearch: (search: Record<string, unknown>): { tab?: NodeTab } => {
+    const tab = search.tab;
+    return typeof tab === "string" && (NODE_TABS as readonly string[]).includes(tab) ? { tab: tab as NodeTab } : {};
+  },
   head: () => ({ meta: [{ title: pageTitle(m.nav_nodes()) }] }),
   component: NodeDetailPage,
 });
 
 function NodeDetailPage() {
   const { nodeId } = Route.useParams();
+  const { tab } = Route.useSearch();
   const { data, isPending, isError, error, refetch } = useQuery(nodeQuery(nodeId));
 
   if (error instanceof ApiError && error.status === 404) {
@@ -61,9 +79,11 @@ function NodeDetailPage() {
           </EmptyMedia>
           <EmptyTitle>{m.node_not_found()}</EmptyTitle>
         </EmptyHeader>
-        <Button variant="outline" nativeButton={false} render={<Link to="/admin/nodes" />}>
-          {m.back()}
-        </Button>
+        <EmptyContent>
+          <Button variant="outline" nativeButton={false} render={<Link to="/admin/nodes" />}>
+            {m.back()}
+          </Button>
+        </EmptyContent>
       </Empty>
     );
   }
@@ -74,19 +94,21 @@ function NodeDetailPage() {
         <PageHeader>
           <Skeleton className="h-5 w-40" />
         </PageHeader>
-        <Skeleton className="h-28 w-full" />
-        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-28 w-full rounded-xl" />
+        <Skeleton className="h-64 w-full rounded-xl" />
       </div>
     );
   }
-  return <NodeView node={data} />;
+  return <NodeView node={data} tab={tab ?? "overview"} />;
 }
 
-function NodeView({ node }: { node: NodeDetail }) {
-  const navigate = useNavigate();
+function NodeView({ node, tab }: { node: NodeDetail; tab: NodeTab }) {
+  const navigate = useNavigate({ from: "/admin/nodes/$nodeId" });
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [reinstalling, setReinstalling] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showMoreNotices, setShowMoreNotices] = useState(false);
   const state = nodeState(node);
 
   const remove = useMutation({
@@ -123,8 +145,108 @@ function NodeView({ node }: { node: NodeDetail }) {
   const job = node.certificateJob;
   const issuing = job !== null && ["queued", "running", "waiting", "paused"].includes(job.status);
 
+  // 高优/阻断类告警始终直接展开
+  const criticalAlerts: ReactNode[] = [];
+  if (state === "pending") {
+    criticalAlerts.push(
+      <Alert key="pending">
+        <TerminalIcon />
+        <AlertTitle>{m.node_pending_title()}</AlertTitle>
+        <AlertDescription>{m.node_pending_description()}</AlertDescription>
+      </Alert>,
+    );
+  }
+  if (node.live.lastAck && !node.live.lastAck.ok) {
+    criticalAlerts.push(
+      <Alert key="apply_failed" variant="destructive">
+        <AlertTitle>{m.node_apply_failed()}</AlertTitle>
+        <AlertDescription>
+          {node.live.lastAck.errors.map((e, i) => (
+            <p key={i} className="font-mono text-xs break-all">
+              {e.item}: {e.message}
+            </p>
+          ))}
+        </AlertDescription>
+      </Alert>,
+    );
+  }
+  if (job?.status === "errored") {
+    criticalAlerts.push(
+      <Alert key="cert_failed" variant="destructive">
+        <ShieldAlertIcon />
+        <AlertTitle>{m.node_certificate_failed_title()}</AlertTitle>
+        <AlertDescription>
+          {job.error && <p className="font-mono text-xs break-all">{job.error}</p>}
+          <p>{m.node_certificate_failed_description()}</p>
+        </AlertDescription>
+      </Alert>,
+    );
+  }
+  if (node.chainWarnings.length > 0) {
+    criticalAlerts.push(
+      <Alert key="chain_warnings" variant="destructive">
+        <ShieldAlertIcon />
+        <AlertTitle>{m.node_chain_warnings_title()}</AlertTitle>
+        <AlertDescription>
+          {node.chainWarnings.map((w) => (
+            <p key={w.outboundId}>
+              {w.outboundName}: {chainReasonLabel(w.reason)}
+            </p>
+          ))}
+        </AlertDescription>
+      </Alert>,
+    );
+  }
+
+  // 次要提醒：超过 1 条时折叠展示，避免顶部 Alert 堆叠
+  const secondaryAlerts: ReactNode[] = [];
+  if (node.v2OutboundsUnsupported) {
+    secondaryAlerts.push(
+      <Alert key="v2_outbounds">
+        <ShieldAlertIcon />
+        <AlertTitle>{m.node_v2_outbounds_unsupported_title()}</AlertTitle>
+        <AlertDescription>{m.node_v2_outbounds_unsupported_description()}</AlertDescription>
+      </Alert>,
+    );
+  }
+  if (node.v2IpLimitUnsupported) {
+    secondaryAlerts.push(
+      <Alert key="v2_ip_limit">
+        <ShieldAlertIcon />
+        <AlertTitle>{m.node_v2_ip_limit_unsupported_title()}</AlertTitle>
+        <AlertDescription>{m.node_v2_ip_limit_unsupported_description()}</AlertDescription>
+      </Alert>,
+    );
+  }
+  if (node.ipLimitedUsers.length > 0) {
+    secondaryAlerts.push(
+      <Alert key="ip_limited">
+        <ShieldAlertIcon />
+        <AlertTitle>{m.node_ip_limited_users_title()}</AlertTitle>
+        <AlertDescription>
+          {node.ipLimitedUsers.map((u) => (
+            <p key={u.userId}>
+              <Link to="/admin/users/$userId" params={{ userId: u.userId }} className="font-medium hover:underline">
+                {u.userName}
+              </Link>
+              {": "}
+              {m.user_ip_limit_cooldown_detail({
+                active: String(u.activeIps),
+                limit: String(u.limit),
+                until: formatDateTime(u.until),
+              })}
+            </p>
+          ))}
+        </AlertDescription>
+      </Alert>,
+    );
+  }
+
+  const visibleSecondary = showMoreNotices ? secondaryAlerts : secondaryAlerts.slice(0, 1);
+  const hiddenCount = secondaryAlerts.length - visibleSecondary.length;
+
   return (
-    <div className="flex min-w-0 flex-col gap-8">
+    <div className="flex min-w-0 flex-col gap-5">
       <PageHeader>
         <Button
           variant="ghost"
@@ -135,132 +257,114 @@ function NodeView({ node }: { node: NodeDetail }) {
         >
           <ArrowLeftIcon />
         </Button>
-        <h1 className="truncate font-heading text-base font-semibold">{node.name}</h1>
+        <h1 className="truncate font-heading text-base font-semibold tracking-tight">{node.name}</h1>
         <NodeStatusBadge state={state} />
       </PageHeader>
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" onClick={() => setEditing(true)}>
-          <PencilIcon />
-          {m.node_edit()}
-        </Button>
-        <Button variant="outline" onClick={() => setReinstalling(true)}>
-          <TerminalIcon />
-          {m.node_install_title()}
-        </Button>
-        {node.dns && (
-          <Button variant="outline" disabled={reissue.isPending || issuing} onClick={() => reissue.mutate()}>
-            {reissue.isPending || issuing ? <Spinner /> : <RefreshCwIcon />}
-            {issuing ? m.node_certificate_issuing() : m.node_certificate_reissue()}
-          </Button>
-        )}
-        <ConfirmAction
-          trigger={
-            <Button variant="destructive">
-              <Trash2Icon />
-              {m.delete()}
+
+      {(criticalAlerts.length > 0 || node.enrolled || secondaryAlerts.length > 0) && (
+        <div className="flex flex-col gap-3">
+          {criticalAlerts}
+          {node.enrolled && <AgentUpgradeNotice node={node} />}
+          {visibleSecondary}
+          {secondaryAlerts.length > 1 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-fit text-muted-foreground"
+              onClick={() => setShowMoreNotices((v) => !v)}
+            >
+              {showMoreNotices ? <ChevronUpIcon /> : <ChevronDownIcon />}
+              {showMoreNotices ? m.node_alerts_hide() : m.node_alerts_more({ count: String(hiddenCount) })}
             </Button>
-          }
-          title={m.node_delete_title()}
-          description={m.node_delete_description({ name: node.name })}
-          confirmLabel={m.delete()}
-          onConfirm={() => remove.mutateAsync()}
-        />
-      </div>
-
-      {state === "pending" && (
-        <Alert>
-          <TerminalIcon />
-          <AlertTitle>{m.node_pending_title()}</AlertTitle>
-          <AlertDescription>{m.node_pending_description()}</AlertDescription>
-        </Alert>
-      )}
-      {node.live.lastAck && !node.live.lastAck.ok && (
-        <Alert variant="destructive">
-          <AlertTitle>{m.node_apply_failed()}</AlertTitle>
-          <AlertDescription>
-            {node.live.lastAck.errors.map((e, i) => (
-              <p key={i} className="font-mono text-xs break-all">
-                {e.item}: {e.message}
-              </p>
-            ))}
-          </AlertDescription>
-        </Alert>
+          )}
+        </div>
       )}
 
-      {job?.status === "errored" && (
-        <Alert variant="destructive">
-          <ShieldAlertIcon />
-          <AlertTitle>{m.node_certificate_failed_title()}</AlertTitle>
-          <AlertDescription>
-            {job.error && <p className="font-mono text-xs break-all">{job.error}</p>}
-            <p>{m.node_certificate_failed_description()}</p>
-          </AlertDescription>
-        </Alert>
-      )}
+      <Tabs
+        value={tab}
+        onValueChange={(next) => {
+          const t = next as NodeTab;
+          void navigate({ search: (prev) => ({ ...prev, tab: t === "overview" ? undefined : t }), replace: true });
+        }}
+        className="gap-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList variant="line" className="w-fit max-w-full overflow-x-auto [scrollbar-width:none]">
+            <TabsTrigger value="overview" className="flex-none px-3">
+              {m.node_tab_overview()}
+            </TabsTrigger>
+            <TabsTrigger value="routing" className="flex-none px-3">
+              {m.node_tab_routing()}
+            </TabsTrigger>
+            <TabsTrigger value="system" className="flex-none px-3">
+              {m.node_tab_system()}
+            </TabsTrigger>
+            <TabsTrigger value="diagnostics" className="flex-none px-3">
+              {m.node_tab_diagnostics()}
+            </TabsTrigger>
+          </TabsList>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+              <PencilIcon />
+              {m.node_edit()}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button variant="outline" size="icon-sm" aria-label={m.more_actions()}>
+                    <MoreHorizontalIcon />
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setReinstalling(true)}>
+                  <TerminalIcon />
+                  {m.node_install_title()}
+                </DropdownMenuItem>
+                {node.dns && (
+                  <DropdownMenuItem disabled={reissue.isPending || issuing} onClick={() => reissue.mutate()}>
+                    {reissue.isPending || issuing ? <Spinner /> : <RefreshCwIcon />}
+                    {issuing ? m.node_certificate_issuing() : m.node_certificate_reissue()}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onClick={() => setDeleting(true)}>
+                  <Trash2Icon />
+                  {m.delete()}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
 
-      {node.enrolled && <AgentUpgradeNotice node={node} />}
-      {node.v2OutboundsUnsupported && (
-        <Alert>
-          <ShieldAlertIcon />
-          <AlertTitle>{m.node_v2_outbounds_unsupported_title()}</AlertTitle>
-          <AlertDescription>{m.node_v2_outbounds_unsupported_description()}</AlertDescription>
-        </Alert>
-      )}
-      {node.v2IpLimitUnsupported && (
-        <Alert>
-          <ShieldAlertIcon />
-          <AlertTitle>{m.node_v2_ip_limit_unsupported_title()}</AlertTitle>
-          <AlertDescription>{m.node_v2_ip_limit_unsupported_description()}</AlertDescription>
-        </Alert>
-      )}
-      {node.ipLimitedUsers.length > 0 && (
-        <Alert>
-          <ShieldAlertIcon />
-          <AlertTitle>{m.node_ip_limited_users_title()}</AlertTitle>
-          <AlertDescription>
-            {node.ipLimitedUsers.map((u) => (
-              <p key={u.userId}>
-                <Link to="/admin/users/$userId" params={{ userId: u.userId }} className="font-medium hover:underline">
-                  {u.userName}
-                </Link>
-                {": "}
-                {m.user_ip_limit_cooldown_detail({
-                  active: String(u.activeIps),
-                  limit: String(u.limit),
-                  until: formatDateTime(u.until),
-                })}
-              </p>
-            ))}
-          </AlertDescription>
-        </Alert>
-      )}
-      {node.chainWarnings.length > 0 && (
-        <Alert variant="destructive">
-          <ShieldAlertIcon />
-          <AlertTitle>{m.node_chain_warnings_title()}</AlertTitle>
-          <AlertDescription>
-            {node.chainWarnings.map((w) => (
-              <p key={w.outboundId}>
-                {w.outboundName}: {chainReasonLabel(w.reason)}
-              </p>
-            ))}
-          </AlertDescription>
-        </Alert>
-      )}
-      <Tabs defaultValue="overview" className="gap-6">
-        <TabsList variant="line">
-          <TabsTrigger value="overview">{m.node_tab_overview()}</TabsTrigger>
-          <TabsTrigger value="diagnostics">{m.node_tab_diagnostics()}</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="overview" className="flex min-w-0 flex-col gap-8">
+        <TabsContent value="overview" className="flex min-w-0 flex-col gap-6">
           {node.enrolled && <NodeOverview node={node} />}
           {node.enrolled && <NodeTrafficSection node={node} />}
-          {node.enrolled && <UsageTrendCard title={m.usage_trend_node()} scope={{ nodeId: node.id }} metric="raw" />}
+        </TabsContent>
+
+        <TabsContent value="routing" className="flex min-w-0 flex-col gap-8">
           <InboundSection node={node} />
+          <Separator />
           <RoutingRulesSection nodeId={node.id} defaultOutboundId={node.defaultOutboundId} inbounds={node.inbounds} />
-          {node.enrolled && <TuningSection node={node} />}
-          {node.enrolled && <NodeEventsSection nodeId={node.id} />}
+        </TabsContent>
+
+        <TabsContent value="system" className="flex min-w-0 flex-col gap-8">
+          {node.enrolled ? (
+            <>
+              <TuningSection node={node} />
+              <Separator />
+              <NodeEventsSection nodeId={node.id} />
+            </>
+          ) : (
+            <Empty className="rounded-lg border py-12">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <TerminalIcon />
+                </EmptyMedia>
+                <EmptyTitle>{m.node_pending_title()}</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
+          )}
         </TabsContent>
 
         <TabsContent value="diagnostics" className="min-w-0">
@@ -270,6 +374,14 @@ function NodeView({ node }: { node: NodeDetail }) {
 
       <EditNodeDialog node={node} open={editing} onOpenChange={setEditing} />
       <ReinstallDialog nodeId={node.id} open={reinstalling} onOpenChange={setReinstalling} />
+      <ConfirmAction
+        open={deleting}
+        onOpenChange={setDeleting}
+        title={m.node_delete_title()}
+        description={m.node_delete_description({ name: node.name })}
+        confirmLabel={m.delete()}
+        onConfirm={() => remove.mutateAsync()}
+      />
     </div>
   );
 }
@@ -287,7 +399,7 @@ function NodeOverview({ node }: { node: NodeDetail }) {
     },
     { key: "hostname", label: m.node_hostname(), value: node.hostname ?? "—" },
     { key: "os", label: m.node_os(), value: [node.os, node.arch].filter(Boolean).join(" · ") || "—" },
-    { key: "agent", label: m.node_agent_version(), value: node.agentVersion ?? "—" },
+    { key: "agent", label: m.node_agent_version(), value: node.agentVersion ?? "—", mono: node.agentVersion !== null },
     { key: "xray", label: m.node_xray_version(), value: xrayVersionSummary(node, s) },
     {
       key: "onlineIps",
@@ -305,17 +417,29 @@ function NodeOverview({ node }: { node: NodeDetail }) {
       label: m.node_last_seen(),
       value: node.lastSeenAt ? formatDateTime(node.lastSeenAt) : m.never(),
     },
-    ...(node.dns ? [{ key: "dnsHost", label: m.node_dns_hostname(), value: node.dns.hostname }] : []),
-    ...(node.dns?.cdnHostname ? [{ key: "cdnHost", label: m.node_cdn_hostname(), value: node.dns.cdnHostname }] : []),
+    ...(node.dns
+      ? [{ key: "dnsHost", label: m.node_dns_hostname(), value: node.dns.hostname, mono: true, tooltip: true }]
+      : []),
+    ...(node.dns?.cdnHostname
+      ? [{ key: "cdnHost", label: m.node_cdn_hostname(), value: node.dns.cdnHostname, mono: true, tooltip: true }]
+      : []),
     ...(node.acmeCertificate
-      ? [{ key: "acme", label: m.node_acme_certificate(), value: acmeSummary(node.acmeCertificate) }]
+      ? [{ key: "acme", label: m.node_acme_certificate(), value: acmeSummary(node.acmeCertificate), tooltip: true }]
       : []),
     ...(node.certificate
-      ? [{ key: "selfSigned", label: m.node_certificate(), value: node.certificate.fingerprintSha256 }]
+      ? [
+          {
+            key: "selfSigned",
+            label: m.node_certificate(),
+            value: node.certificate.fingerprintSha256,
+            mono: true,
+            tooltip: true,
+          },
+        ]
       : []),
   ];
   return (
-    <section className="flex flex-col gap-4">
+    <section className="flex flex-col gap-5">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard title={m.node_cpu()} value={s ? formatPercent(s.cpu) : "—"} />
         <StatCard
@@ -330,17 +454,19 @@ function NodeOverview({ node }: { node: NodeDetail }) {
           {...(s ? { detail: `↑ ${formatBitrate(s.net.txBps)} · ${m.node_uptime()} ${formatDuration(s.uptime)}` } : {})}
         />
       </div>
-      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+      <dl className="grid grid-cols-1 gap-x-8 gap-y-1 text-sm sm:grid-cols-2">
         {info.map(({ key, label, value, mono, tooltip }) => (
-          <div key={key} className="flex min-w-0 justify-between gap-4 border-b py-1.5">
+          <div key={key} className="flex min-w-0 justify-between gap-4 border-b border-border/60 py-2">
             <dt className="shrink-0 text-muted-foreground">{label}</dt>
-            <dd className={`truncate text-right${mono ? " font-mono" : ""}`}>
+            <dd className={`truncate text-right tabular-nums${mono ? " font-mono text-xs" : ""}`}>
               {tooltip ? (
                 <Tooltip>
                   <TooltipTrigger render={<span className="inline-block max-w-full truncate align-bottom" />}>
                     {value}
                   </TooltipTrigger>
-                  <TooltipContent className="font-mono">{value}</TooltipContent>
+                  <TooltipContent className={mono ? "max-w-sm break-all font-mono text-xs" : "max-w-sm"}>
+                    {value}
+                  </TooltipContent>
                 </Tooltip>
               ) : (
                 value
@@ -378,6 +504,7 @@ function InboundSection({ node }: { node: NodeDetail }) {
   const [creating, setCreating] = useState(false);
   const editing = useDialog<InboundItem>();
   const cloning = useDialog<InboundItem>();
+  const deleting = useDialog<InboundItem>();
 
   const remove = useMutation({
     mutationFn: (id: string) => unwrap(api.admin.inbounds[":id"].$delete({ param: { id } })),
@@ -404,44 +531,43 @@ function InboundSection({ node }: { node: NodeDetail }) {
     {
       accessorKey: "port",
       header: m.inbound_port(),
-      cell: ({ row }) => `${row.original.port}/${row.original.network}`,
+      cell: ({ row }) => <span className="font-mono text-xs">{`${row.original.port}/${row.original.network}`}</span>,
     },
     {
       id: "details",
       header: m.inbound_details(),
-      cell: ({ row }) => <span className="font-mono text-xs">{inboundDetails(row.original)}</span>,
+      cell: ({ row }) => (
+        <span className="font-mono text-xs text-muted-foreground">{inboundDetails(row.original)}</span>
+      ),
     },
     {
       id: "actions",
       cell: ({ row }) => (
-        <div className="flex justify-end gap-1">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={m.inbound_edit()}
-            onClick={() => editing.show(row.original)}
-          >
-            <PencilIcon />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={m.inbound_clone()}
-            onClick={() => cloning.show(row.original)}
-          >
-            <CopyPlusIcon />
-          </Button>
-          <ConfirmAction
-            trigger={
-              <Button variant="ghost" size="icon-sm" aria-label={m.delete()}>
+        <div className="flex justify-end">
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button variant="ghost" size="icon-sm" aria-label={m.actions()}>
+                  <MoreHorizontalIcon />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => editing.show(row.original)}>
+                <PencilIcon />
+                {m.inbound_edit()}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => cloning.show(row.original)}>
+                <CopyPlusIcon />
+                {m.inbound_clone()}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" onClick={() => deleting.show(row.original)}>
                 <Trash2Icon />
-              </Button>
-            }
-            title={m.inbound_delete_title()}
-            description={m.inbound_delete_description({ name: row.original.name })}
-            confirmLabel={m.delete()}
-            onConfirm={() => remove.mutateAsync(row.original.id)}
-          />
+                {m.delete()}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       ),
     },
@@ -466,7 +592,7 @@ function InboundSection({ node }: { node: NodeDetail }) {
           {m.inbound_add()}
         </Button>
       </div>
-      <DataTable columns={columns} data={node.inbounds} />
+      <DataTable columns={columns} data={node.inbounds} emptyTitle={m.inbound_empty()} />
       <InboundDialog nodeId={node.id} open={creating} onOpenChange={setCreating} />
       <InboundDialog
         nodeId={node.id}
@@ -476,6 +602,16 @@ function InboundSection({ node }: { node: NodeDetail }) {
       />
       {cloning.target && (
         <CloneInboundDialog inbound={cloning.target} open={cloning.open} onOpenChange={cloning.onOpenChange} />
+      )}
+      {deleting.target && (
+        <ConfirmAction
+          open={deleting.open}
+          onOpenChange={deleting.onOpenChange}
+          title={m.inbound_delete_title()}
+          description={m.inbound_delete_description({ name: deleting.target.name })}
+          confirmLabel={m.delete()}
+          onConfirm={() => remove.mutateAsync(deleting.target!.id)}
+        />
       )}
     </section>
   );
