@@ -3,6 +3,7 @@
   "name": "airnode",
   "main": "apps/control-plane/src/worker/index.ts",
   "compatibility_date": "2026-11-01",
+  "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
   "assets": {
