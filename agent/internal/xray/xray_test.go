@@ -470,7 +470,7 @@ func TestRenderOutboundsRoutingAndRelay(t *testing.T) {
 		t.Fatalf("custom rule 2 = %v", rules[4])
 	}
 
-	// 不含 ips 规则时保持 AsIs
+	// 含自定义出站且开启 BlockPrivate 时切为 IPIfNonMatch（防止域名解析到回环/私网绕过第 1/2 层封禁）
 	msg.State.RoutingRules = msg.State.RoutingRules[:1]
 	cfg2, err := Render(msg.State, Options{})
 	if err != nil {
@@ -478,8 +478,33 @@ func TestRenderOutboundsRoutingAndRelay(t *testing.T) {
 	}
 	var got2 map[string]any
 	_ = json.Unmarshal(cfg2, &got2)
-	if got2["routing"].(map[string]any)["domainStrategy"] != "AsIs" {
-		t.Fatalf("domainStrategy without ips = %v, want AsIs", got2["routing"].(map[string]any)["domainStrategy"])
+	if got2["routing"].(map[string]any)["domainStrategy"] != "IPIfNonMatch" {
+		t.Fatalf("domainStrategy with custom outbounds + BlockPrivate = %v, want IPIfNonMatch", got2["routing"].(map[string]any)["domainStrategy"])
+	}
+	// 关闭 BlockPrivate 且不含 ips 规则时保持 AsIs，且第 1 层仍封禁 0.0.0.0/8 与 ::/128
+	noPriv := msg.State
+	noPriv.Routing.BlockPrivate = false
+	cfg3, err := Render(noPriv, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got3 map[string]any
+	_ = json.Unmarshal(cfg3, &got3)
+	if got3["routing"].(map[string]any)["domainStrategy"] != "AsIs" {
+		t.Fatalf("domainStrategy without ips & BlockPrivate=false = %v, want AsIs", got3["routing"].(map[string]any)["domainStrategy"])
+	}
+	layer1IPs := got3["routing"].(map[string]any)["rules"].([]any)[0].(map[string]any)["ip"].([]any)
+	hasUnspecifiedV4, hasUnspecifiedV6 := false, false
+	for _, raw := range layer1IPs {
+		if raw == "0.0.0.0/8" {
+			hasUnspecifiedV4 = true
+		}
+		if raw == "::/128" {
+			hasUnspecifiedV6 = true
+		}
+	}
+	if !hasUnspecifiedV4 || !hasUnspecifiedV6 {
+		t.Fatalf("layer-1 apiLoopbackCIDRs missing unspecified CIDRs: %v", layer1IPs)
 	}
 
 	// 未知默认出站报错

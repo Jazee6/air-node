@@ -1,4 +1,14 @@
 export {
+  extractEndpointHost,
+  formatIpv6,
+  isIpv4MappedIpv6,
+  isPrivateIpv4,
+  isPrivateIpv6,
+  isValidIpCidr,
+  parseIpv4Bytes,
+  parseIpv6Groups,
+} from "./ip.ts";
+export {
   directedBytes,
   isNodeNearCap,
   isNodeOverCap,
@@ -19,7 +29,7 @@ export {
 } from "./reset-cycle.ts";
 export { hysteria2Link, vlessRealityLink, vlessTlsLink } from "./share-link.ts";
 export * from "./subscription/index.ts";
-export { ulid, ulidTime } from "./ulid.ts";
+export { ulid, ulidMin, ulidTime } from "./ulid.ts";
 export {
   applyFlush,
   bucketize,
@@ -52,6 +62,8 @@ export {
   computeDomainStrategy,
   type DomainStrategy,
   isLoopbackHost,
+  isValidRoutingDomain,
+  isValidRoutingIp,
   MAX_EFFECTIVE_RULES_PER_NODE,
   MAX_MATCH_ITEMS,
   ROUTING_PROTOCOLS,
@@ -62,6 +74,9 @@ export {
   type RoutingRuleRecord,
 } from "./routing-rules.ts";
 export {
+  isValidWireGuardEndpoint,
+  isValidWireGuardKey,
+  normalizeWireGuardLocalAddress,
   parseWireGuardConfig,
   type WireGuardParsedConfig,
   type WireGuardParseError,

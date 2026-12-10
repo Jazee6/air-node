@@ -28,6 +28,21 @@ export function ulid(now: number = Date.now()): string {
   return time + random;
 }
 
+/** 返回指定毫秒时间戳对应的最小 ULID（用于按主键范围查询/清理） */
+export function ulidMin(now: number): string {
+  const clamped = Math.max(0, Math.floor(now));
+  if (clamped > 0xffff_ffff_ffff) {
+    throw new RangeError("ULID timestamp out of range");
+  }
+  let time = "";
+  let t = clamped;
+  for (let i = 0; i < 10; i++) {
+    time = ALPHABET[t % 32] + time;
+    t = Math.floor(t / 32);
+  }
+  return time + "0000000000000000";
+}
+
 /** 解析 ULID 中的毫秒时间戳。 */
 export function ulidTime(id: string): number {
   if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) throw new TypeError("Invalid ULID");

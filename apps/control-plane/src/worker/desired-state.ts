@@ -205,12 +205,17 @@ export async function buildDesiredState(d1: D1Database, nodeId: string, now = Da
     }
   }
 
-  // 过滤指向当前不可达链式目标的规则与默认出站，防止生成无法通过 xray -test 的配置
-  const desiredRoutingRules: DesiredRoutingRule[] = compiledRules.filter(
-    (r) => r.outboundTag === "direct" || r.outboundTag === "block" || availableCustomTags.has(r.outboundTag),
+  // Fail-Closed（ADR-0012）：指向暂不可解析的受管链式出站的规则或默认出站一律改写为 block，绝不静默泄露直连
+  const desiredRoutingRules: DesiredRoutingRule[] = compiledRules.map((r) =>
+    r.outboundTag === "direct" || r.outboundTag === "block" || availableCustomTags.has(r.outboundTag)
+      ? r
+      : { ...r, outboundTag: "block" },
   );
-  const defaultOutbound =
-    node?.defaultOutboundId && availableCustomTags.has(node.defaultOutboundId) ? node.defaultOutboundId : undefined;
+  const defaultOutbound = node?.defaultOutboundId
+    ? availableCustomTags.has(node.defaultOutboundId)
+      ? node.defaultOutboundId
+      : "block"
+    : undefined;
 
   // 若过滤后某些出站不再被任何规则或默认出站引用，则裁剪之
   const usedTags = new Set(collectReferencedOutboundIds(defaultOutbound ?? null, desiredRoutingRules));

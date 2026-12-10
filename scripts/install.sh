@@ -90,7 +90,7 @@ uninstall() {
   rm -f "$UNIT" "$HELPER_SERVICE" "$HELPER_PATH" "$HELPER_TIMER"
   systemctl daemon-reload
   rm -f "$BIN" "$BIN.old"
-  rm -rf "$STATE_DIR" "$HELPER_DIR"
+  rm -rf "$STATE_DIR" "$HELPER_DIR" || log "Could not remove all state directories (swapfile may still be active)"
   if id "$AIRNODE_USER" >/dev/null 2>&1; then
     userdel "$AIRNODE_USER" >/dev/null 2>&1 || true
   fi
@@ -141,15 +141,23 @@ ensure_deps() {
   command -v gzip >/dev/null 2>&1 || pkgs+=(gzip)
   # Hysteria2 端口跳跃的 UDP 转发与原生 nftables 防火墙联动都需要 nft
   command -v nft >/dev/null 2>&1 || pkgs+=(nftables)
-  if [ "$TUNE" = 1 ] && [ -n "$TOKEN" ] && ! has_unit chronyd.service && ! has_unit chrony.service &&
-    ! has_unit systemd-timesyncd.service; then
-    # 时间同步：没有任何 NTP 服务时安装一个（Debian 精简镜像可能没有 systemd-timesyncd）
-    if [ "$PKG" = "apt" ]; then pkgs+=(systemd-timesyncd); else pkgs+=(chrony); fi
+  if [ ${#pkgs[@]} -gt 0 ]; then
+    log "Installing ${pkgs[*]}"
+    pkg_install "${pkgs[@]}" || log "Could not install ${pkgs[*]}; continuing"
   fi
-  [ ${#pkgs[@]} -eq 0 ] && return
-  log "Installing ${pkgs[*]}"
-  pkg_install "${pkgs[@]}" || log "Could not install ${pkgs[*]}; continuing"
-  if [[ " ${pkgs[*]} " == *" chrony "* ]]; then systemctl enable --now chronyd >/dev/null 2>&1 || true; fi
+  # 时间同步单独安装，避免与既有 NTP 套件冲突时连带导致 nftables 未安装
+  if [ "$TUNE" = 1 ] && [ -n "$TOKEN" ] && ! has_unit chronyd.service && ! has_unit chrony.service &&
+    ! has_unit systemd-timesyncd.service && ! has_unit ntp.service && ! has_unit ntpd.service &&
+    ! has_unit ntpsec.service && ! has_unit openntpd.service; then
+    local ntp_pkg="chrony"
+    [ "$PKG" = "apt" ] && ntp_pkg="systemd-timesyncd"
+    log "Installing $ntp_pkg"
+    if pkg_install "$ntp_pkg"; then
+      if [ "$ntp_pkg" = "chrony" ]; then systemctl enable --now chronyd >/dev/null 2>&1 || true; fi
+    else
+      log "Could not install $ntp_pkg; continuing"
+    fi
+  fi
 }
 
 ensure_user() {
@@ -223,6 +231,11 @@ enroll() {
     return
   fi
   log "Enrolling this node"
+  # 重新接入时先停止旧 Agent 并清理旧节点遗留状态，避免旧账本与期望状态污染新节点
+  if [ -f "$STATE_DIR/identity.json" ]; then
+    systemctl stop airnode-agent.service >/dev/null 2>&1 || true
+    rm -f "$STATE_DIR/applied.json" "$STATE_DIR/ledger.db" "$STATE_DIR/node-traffic.json"
+  fi
   # 以 airnode 身份运行，私钥文件归 airnode 所有且权限为 0600
   local tune=()
   [ "$TUNE" = 1 ] && tune=(--tune)

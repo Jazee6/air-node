@@ -65,7 +65,12 @@ const intIn = (min: number, max: number) => (s: string) => /^\d+$/.test(s) && Nu
 const schema = () =>
   v.pipe(
     v.object({
-      name: v.pipe(v.string(), v.trim(), v.nonEmpty(m.name_required()), v.maxLength(64)),
+      name: v.pipe(
+        v.string(),
+        v.trim(),
+        v.nonEmpty(m.name_required()),
+        v.maxLength(64, m.validation_max_length({ max: "64" })),
+      ),
       quotaGiB: v.pipe(
         v.string(),
         v.trim(),
@@ -81,7 +86,7 @@ const schema = () =>
       expiresAt: v.string(),
       disabled: v.boolean(),
       groupIds: v.array(v.string()),
-      note: v.pipe(v.string(), v.maxLength(500)),
+      note: v.pipe(v.string(), v.maxLength(500, m.validation_max_length({ max: "500" }))),
     }),
     v.forward(
       v.check(
@@ -125,7 +130,7 @@ export function UserDialog({
 }) {
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={user ? m.user_edit() : m.user_add()}>
-      <UserForm user={user} onDone={() => onOpenChange(false)} />
+      <UserForm key={user?.id ?? "new"} user={user} onDone={() => onOpenChange(false)} />
     </ResponsiveDialog>
   );
 }
@@ -308,17 +313,22 @@ function UserForm({ user, onDone }: { user?: UserItem; onDone: () => void }) {
             )}
           </form.Field>
           <form.Field name="note">
-            {(field) => (
-              <Field>
-                <FieldLabel htmlFor="user-note">{m.user_note()}</FieldLabel>
-                <Textarea
-                  id="user-note"
-                  rows={2}
-                  value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                />
-              </Field>
-            )}
+            {(field) => {
+              const invalid = !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="user-note">{m.user_note()}</FieldLabel>
+                  <Textarea
+                    id="user-note"
+                    rows={2}
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    aria-invalid={invalid}
+                  />
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
           </form.Field>
           <form.Field name="disabled">
             {(field) => (

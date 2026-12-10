@@ -234,7 +234,7 @@ function GroupsDialog({
   onClose: () => void;
   onSubmit: (groupIds: string[]) => Promise<void>;
 }) {
-  const groups = useQuery(nodeGroupsQuery);
+  const groups = useQuery({ ...nodeGroupsQuery, enabled: mode !== null });
   const schema = v.object({
     groupIds: v.pipe(v.array(v.string()), v.minLength(1, m.batch_groups_required())),
   });

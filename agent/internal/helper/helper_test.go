@@ -509,6 +509,7 @@ func TestNftables(t *testing.T) {
 		t.Fatalf("%v", run.stdins)
 	}
 	want := "delete rule inet filter input handle 9\n" +
+		"flush chain ip legacy airnode\n" +
 		"delete chain ip legacy airnode\n" +
 		"flush chain inet filter airnode\n" +
 		"add rule inet filter airnode tcp dport { 443, 8443 } accept\n" +
@@ -525,7 +526,9 @@ func TestNftables(t *testing.T) {
 		t.Fatalf("%+v", it)
 	}
 	want = "delete rule inet filter input handle 9\n" +
+		"flush chain inet filter airnode\n" +
 		"delete chain inet filter airnode\n" +
+		"flush chain ip legacy airnode\n" +
 		"delete chain ip legacy airnode\n"
 	if run.stdins[0] != want {
 		t.Fatalf("script:\n%s", run.stdins[0])

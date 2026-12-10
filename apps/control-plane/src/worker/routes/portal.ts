@@ -1,9 +1,10 @@
 import { currentPeriod } from "@airnode/domain";
-import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { getDb, schema } from "../db/index.ts";
 import { overCapNodeIds } from "../node-traffic.ts";
 import { userByToken, userView } from "../subscription.ts";
+import { chunks } from "../usage.ts";
 import { periodSeries } from "../usage-views.ts";
 import type { AppEnv } from "../types.ts";
 
@@ -43,12 +44,25 @@ export const portalRoutes = new Hono<AppEnv>().get("/:token", async (c) => {
     const nodeIds = grantedNodes.map((n) => n.id);
     const [overCap, connEvents] = await Promise.all([
       overCapNodeIds(c.env.DB, view.settings.timezone, now, nodeIds),
-      db
-        .select({ type: schema.events.type, payload: schema.events.payload, createdAt: schema.events.createdAt })
-        .from(schema.events)
-        .where(inArray(schema.events.type, ["node.offline", "node.online"]))
-        .orderBy(desc(schema.events.createdAt))
-        .limit(200),
+      // 仅查询用户已授权节点的上下线事件，利用 events_node_idx，避免被其他节点高频事件挤出窗口
+      Promise.all(
+        chunks(nodeIds, 90).map((part) =>
+          db
+            .select({ type: schema.events.type, payload: schema.events.payload, createdAt: schema.events.createdAt })
+            .from(schema.events)
+            .where(
+              and(
+                inArray(schema.events.type, ["node.offline", "node.online"]),
+                sql`json_extract(${schema.events.payload}, '$.nodeId') IN (${sql.join(
+                  part.map((id) => sql`${id}`),
+                  sql`, `,
+                )})`,
+              ),
+            )
+            .orderBy(desc(schema.events.createdAt))
+            .limit(Math.max(200, part.length * 4)),
+        ),
+      ).then((parts) => parts.flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())),
     ]);
     const latestConnByNode = new Map<string, { type: string; at: number }>();
     for (const ev of connEvents) {

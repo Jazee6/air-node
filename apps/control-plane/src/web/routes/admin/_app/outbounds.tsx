@@ -97,7 +97,19 @@ function OutboundsPage() {
       toast.add({ type: "success", title: m.outbound_rotated() });
       return queryClient.invalidateQueries({ queryKey: ["admin"] });
     },
-    onError: () => toast.add({ type: "error", title: m.error_generic() }),
+    onError: (error) => {
+      if (error instanceof ApiError) {
+        if (error.code === "target_node_offline") {
+          toast.add({ type: "error", title: m.outbound_rotate_target_offline() });
+          return;
+        }
+        if (error.code === "ack_timeout" || error.code === "apply_failed") {
+          toast.add({ type: "error", title: m.outbound_rotate_failed() });
+          return;
+        }
+      }
+      toast.add({ type: "error", title: m.error_generic() });
+    },
   });
 
   const typeOptions: { value: TypeFilter; label: string }[] = [

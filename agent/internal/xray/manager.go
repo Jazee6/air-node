@@ -186,7 +186,7 @@ func (m *Manager) DiagProbe() *DiagProbeConfig {
 	return nil
 }
 
-func (m *Manager) ensureDiagProbe(inbounds []protocol.Inbound) (*DiagProbeConfig, error) {
+func (m *Manager) resolveDiagProbe(inbounds []protocol.Inbound) (*DiagProbeConfig, bool, error) {
 	avoid := make(map[int]bool, len(inbounds))
 	for _, in := range inbounds {
 		avoid[in.Port] = true
@@ -194,28 +194,32 @@ func (m *Manager) ensureDiagProbe(inbounds []protocol.Inbound) (*DiagProbeConfig
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.Options.Diag != nil {
-		return m.Options.Diag, nil
+		return m.Options.Diag, false, nil
 	}
 	if !m.EnableDiagProbe {
-		return nil, nil
+		return nil, false, nil
 	}
 	if m.diag != nil && !avoid[m.diag.Port] {
-		return m.diag, nil
+		return m.diag, false, nil
 	}
 	cfg, err := NewDiagProbe(avoid)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	m.diag = cfg
-	return cfg, nil
+	// 新分配的探针配置暂不写入 m.diag，待 Xray 启动成功后再提交，防止回滚后与实际监听失步
+	return cfg, true, nil
 }
 
 func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err error) {
 	opts := m.Options
-	if diagCfg, err := m.ensureDiagProbe(state.Inbounds); err != nil {
+	var pendingDiag *DiagProbeConfig
+	if diagCfg, isNew, err := m.resolveDiagProbe(state.Inbounds); err != nil {
 		return err
 	} else if diagCfg != nil {
 		opts.Diag = diagCfg
+		if isNew {
+			pendingDiag = diagCfg
+		}
 	}
 	if state.AcmeCertificate != nil {
 		if m.Certs == nil {
@@ -249,9 +253,9 @@ func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err e
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.bin == bin && m.aliveLocked() {
 		if bytes.Equal(m.config, cfg) {
+			m.mu.Unlock()
 			return nil
 		}
 		if bytes.Equal(m.base, base) {
@@ -261,16 +265,20 @@ func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err e
 				// 确保下次 Apply 重新同步磁盘与内存状态
 				if err := identity.WriteFileAtomic(m.ConfigPath, cfg, 0o600); err != nil {
 					m.Log.Error("write xray config", "err", err)
+					m.mu.Unlock()
 					return fmt.Errorf("write xray config: %w", err)
 				}
 				m.config, m.users = cfg, state.Users
+				m.mu.Unlock()
 				m.Log.Info("xray users updated", "users", len(state.Users))
 				return nil
 			}
 			m.Log.Warn("hot user update failed, restarting xray", "err", err)
 		}
 	}
+	m.mu.Unlock()
 
+	// 在锁外校验候选配置（xray -test 最多耗时 30s），避免阻塞 Running()/Version()/statsAPI() 与同步诊断
 	candidate := candidatePath(m.ConfigPath)
 	if err := identity.WriteFileAtomic(candidate, cfg, 0o600); err != nil {
 		return err
@@ -279,7 +287,11 @@ func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err e
 		_ = os.Remove(candidate)
 		return err
 	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := os.Rename(candidate, m.ConfigPath); err != nil {
+		_ = os.Remove(candidate)
 		return err
 	}
 	m.stopLocked()
@@ -287,6 +299,9 @@ func (m *Manager) apply(ctx context.Context, state protocol.DesiredState) (err e
 	if err := m.startAndWatchLocked(bin); err != nil {
 		m.rollbackLocked()
 		return err
+	}
+	if pendingDiag != nil {
+		m.diag = pendingDiag
 	}
 	m.bin, m.config, m.base, m.users, m.version = bin, cfg, base, state.Users, state.XrayVersion
 	if err := m.Installer.MarkGood(state.XrayVersion); err != nil {
@@ -506,14 +521,21 @@ func (m *Manager) wait(p *process, bin string) {
 		return
 	}
 	m.Log.Error("xray exited unexpectedly, restarting", "err", err)
-	time.Sleep(3 * time.Second)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.proc != p {
-		return
-	}
-	if err := m.startLocked(bin); err != nil {
-		m.Log.Error("restart xray", "err", err)
+	delay := 3 * time.Second
+	for {
+		time.Sleep(delay)
+		m.mu.Lock()
+		if m.proc != p {
+			m.mu.Unlock()
+			return
+		}
+		err := m.startLocked(bin)
+		m.mu.Unlock()
+		if err == nil {
+			return
+		}
+		m.Log.Error("restart xray failed, retrying", "err", err, "retry_in", delay)
+		delay = min(delay*2, 30*time.Second)
 	}
 }
 
@@ -569,7 +591,9 @@ func (r *ringBuffer) Write(p []byte) (int, error) {
 	}
 	r.buf = append(r.buf, p...)
 	if len(r.buf) > ringSize {
-		r.buf = append([]byte(nil), r.buf[len(r.buf)-ringSize:]...)
+		drop := len(r.buf) - ringSize
+		copy(r.buf, r.buf[drop:])
+		r.buf = r.buf[:ringSize]
 		r.truncated = true
 	}
 	return len(p), nil

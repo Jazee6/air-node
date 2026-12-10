@@ -160,7 +160,7 @@ export function EditNodeDialog({
 }) {
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={m.node_edit()}>
-      <EditNodeForm node={node} onDone={() => onOpenChange(false)} />
+      <EditNodeForm key={node.id} node={node} onDone={() => onOpenChange(false)} />
     </ResponsiveDialog>
   );
 }

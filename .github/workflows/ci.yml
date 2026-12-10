@@ -34,7 +34,7 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
 
   # 用真实程序校验：Agent 渲染的服务端配置与 Xray API，以及各格式的订阅
   clients:
@@ -74,7 +74,7 @@ jobs:
         working-directory: agent
         env:
           XRAY_BIN: ${{ runner.temp }}/bin/xray/xray
-        run: go test ./internal/xray -run 'TestAPIAgainstRealXray|TestRenderedConfigPassesXrayTest|TestUserTrafficAgainstRealXray' -v
+        run: go test ./internal/xray -run 'TestAPIAgainstRealXray|TestRenderedConfigPassesXrayTest|TestUserTrafficAgainstRealXray|TestDiagSocksRoutingAgainstRealXray' -v
       - name: Render subscription samples
         run: bun packages/domain/scripts/render-samples.ts "$RUNNER_TEMP/subs"
       - name: Check subscriptions

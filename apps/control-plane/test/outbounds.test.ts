@@ -227,10 +227,12 @@ describe("V2-M1 自定义出站、受管节点链式与分层路由策略", () =
     expect(delInB.status).toBe(409);
     expect(((await delInB.json()) as any).error).toBe("inbound_referenced_by_outbound");
 
-    // 轮换中继凭据 -> 节点 B 与节点 A 同步更新到同一新凭据
-    const rotRes = await call(`/api/admin/outbounds/${chainBId}/rotate-credential`, { method: "POST", cookie });
-    expect(rotRes.status).toBe(200);
+    // 轮换中继凭据 -> 先推目标节点 B 并等待 ack 确认，再推送源节点 A 同步更新到同一新凭据
+    const rotPromise = call(`/api/admin/outbounds/${chainBId}/rotate-credential`, { method: "POST", cookie });
     const landingRot = await nodeB.box.next();
+    nodeB.ws.send(JSON.stringify({ type: "ack", id: "ack-rot", revision: landingRot.revision, ok: true, errors: [] }));
+    const rotRes = await rotPromise;
+    expect(rotRes.status).toBe(200);
     const sourceRot = await nodeA.box.next();
     const relayCred2 = landingRot.state.relayCredentials[0].credential;
     expect(relayCred2).not.toBe(relayCred1);
@@ -299,24 +301,20 @@ describe("V2-M1 自定义出站、受管节点链式与分层路由策略", () =
     expect(socksRes.status).toBe(201);
     const { id: socksId } = (await socksRes.json()) as { id: string };
 
-    // 绑定默认出站 -> v1 Agent 收到的 desired_state 裁剪掉所有 v2 字段
+    // 绑定默认出站 -> 对未声明 outbounds-v2 的 v1 Agent 不触发无意义的重复推送（零抖动）
     await call(`/api/admin/nodes/${v1Node.agent.nodeId}/default-outbound`, {
       method: "PATCH",
       cookie,
       body: { defaultOutboundId: socksId },
     });
-    const stripped = await v1Node.box.next();
-    expect(stripped.state.outbounds).toBeUndefined();
-    expect(stripped.state.defaultOutbound).toBeUndefined();
-    expect(stripped.state.routingRules).toBeUndefined();
-    expect(stripped.state.relayCredentials).toBeUndefined();
 
     // 管理界面详情标注 v2OutboundsUnsupported = true
     const detailV1 = (await (await call(`/api/admin/nodes/${v1Node.agent.nodeId}`, { cookie })).json()) as any;
     expect(detailV1.v2OutboundsUnsupported).toBe(true);
+    const currentRev = detailV1.live.desiredRevision as number;
 
-    // 节点升级至 v2 Agent 后重连并上报相同 revision + capabilities: ["outbounds-v2"]
-    v1Node.ws.send(hello(stripped.revision, { agentVersion: "v2.0.0", capabilities: ["outbounds-v2"] }));
+    // 节点升级至 v2 Agent 后重连并上报相同 revision + capabilities: ["outbounds-v2"] -> 立即下发完整 v2 状态
+    v1Node.ws.send(hello(currentRev, { agentVersion: "v2.0.0", capabilities: ["outbounds-v2"] }));
     const upgraded = await v1Node.box.next();
     expect(upgraded.state.defaultOutbound).toBe(socksId);
     expect(upgraded.state.outbounds).toHaveLength(1);

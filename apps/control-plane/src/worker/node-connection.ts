@@ -143,6 +143,8 @@ export class NodeConnection extends DurableObject<Env> {
    * 分配给不同的内容，之后的 patch 基于错误的状态计算。与 flushing 分开，落库触发 push 时不会互相等待。
    */
   private syncing: Promise<unknown> = Promise.resolve();
+  /** 异步诊断启动串行锁，防止并发 startDiagnostic 绕过单节点并发上限 1 */
+  private diagStarting: Promise<unknown> = Promise.resolve();
   /** 等待 live_usage 回复的 liveUsage 调用（只在内存中，RPC 进行期间 DO 不会休眠） */
   private liveWaiters = new Map<string, (entries: UsageEntry[] | null) => void>();
   /** 等待 csr 回复的 requestCsr 调用（同上，只在一次 RPC 期间存在） */
@@ -151,10 +153,20 @@ export class NodeConnection extends DurableObject<Env> {
   private diagWaiters = new Map<string, (res: DiagnosticResultMessage | null) => void>();
   /** 等待异步诊断接收回执的 startDiagnostic 调用（同上，最多 5 秒） */
   private diagAcceptWaiters = new Map<string, (acc: DiagnosticAcceptedMessage | null) => void>();
+  /** 异步诊断在 diag:current 落盘前提前到达的快速失败结果缓冲 */
+  private earlyDiagResults = new Map<string, DiagnosticResultMessage>();
+  /** 等待期望状态 ack 的调用（例如中继凭据轮换时等待目标节点确认，只在单次 RPC 期间存在） */
+  private ackWaiters = new Set<{ minRevision: number; resolve: (ack: AckMessage | null) => void }>();
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.syncing.then(fn);
     this.syncing = run.catch(() => {});
+    return run;
+  }
+
+  private serialDiag<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.diagStarting.then(fn);
+    this.diagStarting = run.catch(() => {});
     return run;
   }
 
@@ -240,6 +252,12 @@ export class NodeConnection extends DurableObject<Env> {
           appliedRevision: msg.revision,
           lastAck: { revision: msg.revision, ok: msg.ok, errors: msg.errors, at: Date.now() },
         });
+        for (const waiter of [...this.ackWaiters]) {
+          if (msg.revision >= waiter.minRevision) {
+            this.ackWaiters.delete(waiter);
+            waiter.resolve(msg);
+          }
+        }
         // 只有 Xray 版本切换失败时，期望状态的其余部分（含证书）已经生效
         if (msg.ok || msg.errors.every((e) => e.item === "xray_version")) {
           await this.markCertificateDeployed(nodeId, msg.revision);
@@ -307,6 +325,9 @@ export class NodeConnection extends DurableObject<Env> {
     this.diagWaiters.clear();
     for (const resolve of this.diagAcceptWaiters.values()) resolve(null);
     this.diagAcceptWaiters.clear();
+    this.earlyDiagResults.clear();
+    for (const waiter of this.ackWaiters) waiter.resolve(null);
+    this.ackWaiters.clear();
     // 删除节点或重新接入主动断开（4001）以及已 purge 的 DO 不得复活 storage 与 alarm
     if (code === 4001) return;
     if ((await this.ctx.storage.get("nodeId")) === undefined) return;
@@ -344,18 +365,21 @@ export class NodeConnection extends DurableObject<Env> {
     await this.ctx.storage.put("offlineAt", now);
   }
 
-  /** 新连接：取消离线检查；此前记为离线时写入 node.online */
+  /** 新连接：取消离线检查；此前记为离线时后台写入 node.online（不阻塞 WS 101 握手） */
   private async onConnected(nodeId: string, now: number) {
     const offlineAt = await this.ctx.storage.get<number>("offlineAt");
     await Promise.all([
       this.ctx.storage.put("nodeId", nodeId),
       this.ctx.storage.setAlarm(now + OFFLINE_AFTER_MS),
-      offlineAt === undefined
-        ? null
-        : publishEvents(this.env, [{ type: "node.online", payload: { nodeId } }]).then(() =>
-            this.ctx.storage.delete("offlineAt"),
-          ),
+      offlineAt === undefined ? null : this.ctx.storage.delete("offlineAt"),
     ]);
+    if (offlineAt !== undefined) {
+      this.ctx.waitUntil(
+        publishEvents(this.env, [{ type: "node.online", payload: { nodeId } }]).catch((err) =>
+          console.error("node online event failed", err),
+        ),
+      );
+    }
   }
 
   /**
@@ -432,7 +456,7 @@ export class NodeConnection extends DurableObject<Env> {
     ]);
     // hello 的 revision 与当前期望状态不一致，或 Agent 能力集合变化（如 v1 升级到 v2）时，下发全量期望状态
     await this.serial(async () => {
-      const desired = await this.ensureDesired(nodeId);
+      const desired = await this.ensureDesired(nodeId, caps);
       if (msg.revision !== desired.revision || capsChanged) this.send(ws, desired, caps);
     });
     // 公网 IP 可能已变化、节点可能刚重新接入：同步 DNS 记录并按需签发证书（没有 Zone 时立即返回）
@@ -523,7 +547,8 @@ export class NodeConnection extends DurableObject<Env> {
   private async onIpLimitEvent(nodeId: string, msg: IpLimitEventMessage) {
     const stored = await this.ctx.storage.get<unknown>(["desired", "ipLimitThrottle"]);
     const desired = stored.get("desired") as Desired | undefined;
-    if (!desired?.state.users.some((u) => u.id === msg.userId)) return;
+    const user = desired?.state.users.find((u) => u.id === msg.userId);
+    if (!user || user.maxOnlineIps == null) return;
     const now = Date.now();
     const prev = (stored.get("ipLimitThrottle") as Record<string, number> | undefined) ?? {};
     const throttle: Record<string, number> = {};
@@ -549,6 +574,12 @@ export class NodeConnection extends DurableObject<Env> {
   }
 
   private async onAsyncDiagnosticResult(msg: DiagnosticResultMessage) {
+    if (!msg.jobId) return;
+    if (this.diagAcceptWaiters.has(msg.jobId)) {
+      // startDiagnostic 尚未把 diag:current 落盘，先暂存，由 startDiagnostic 落盘时合并
+      this.earlyDiagResults.set(msg.jobId, msg);
+      return;
+    }
     const cur = await this.ctx.storage.get<AsyncDiagnosticJob>("diag:current");
     if (!cur || cur.jobId !== msg.jobId) return;
     const now = Date.now();
@@ -563,19 +594,44 @@ export class NodeConnection extends DurableObject<Env> {
     } satisfies AsyncDiagnosticJob);
   }
 
-  /** hello 时按 D1 刷新期望状态（例如升级后新增了字段），内容变化时递增 revision，不推送 */
-  private async ensureDesired(nodeId: string): Promise<Desired> {
-    return (await this.refresh(nodeId)).desired;
+  /** hello 时按 D1 刷新期望状态（例如升级后新增了字段），仅在 Agent 能力可见投影变化时递增 revision */
+  private async ensureDesired(nodeId: string, caps: readonly string[]): Promise<Desired> {
+    return (await this.refresh(nodeId, caps)).desired;
   }
 
-  /** 重新构建期望状态；内容变化时递增 revision 并保存 */
-  private async refresh(nodeId: string): Promise<{ desired: Desired; changed: boolean; prev?: Desired }> {
+  /**
+   * 重新构建期望状态：完整 v2 状态总是持久化到 DO 存储，但仅在按当前 Agent 能力裁剪后的投影
+   * 真正发生变化时才递增 revision 并触发推送，避免 v1 Agent 在升级或修改 v2 配置时被无谓推送。
+   */
+  private async refresh(
+    nodeId: string,
+    caps: readonly string[],
+  ): Promise<{
+    desired: Desired;
+    changed: boolean;
+    prev?: Desired;
+    projPrev?: DesiredState;
+    projNext?: DesiredState;
+  }> {
     const stored = await this.ctx.storage.get<Desired>("desired");
     const state = stabilizeThresholds(stored?.state, await buildDesiredState(this.env.DB, nodeId));
     if (stored && JSON.stringify(stored.state) === JSON.stringify(state)) return { desired: stored, changed: false };
+    const projNext = this.projectForCapabilities(state, caps);
+    const projPrev = stored ? this.projectForCapabilities(stored.state, caps) : undefined;
+    if (stored && projPrev && JSON.stringify(projPrev) === JSON.stringify(projNext)) {
+      const updated = { revision: stored.revision, state };
+      await this.ctx.storage.put("desired", updated);
+      return { desired: updated, changed: false };
+    }
     const desired = { revision: (stored?.revision ?? 0) + 1, state };
     await this.ctx.storage.put("desired", desired);
-    return { desired, changed: true, ...(stored ? { prev: stored } : {}) };
+    return {
+      desired,
+      changed: true,
+      ...(stored ? { prev: stored } : {}),
+      ...(projPrev ? { projPrev } : {}),
+      projNext,
+    };
   }
 
   private projectForCapabilities(state: DesiredState, capabilities: readonly string[]): DesiredState {
@@ -608,14 +664,70 @@ export class NodeConnection extends DurableObject<Env> {
    * 只有用户变化时推送 patch（Agent 经 AlterInbound 热增删用户），否则推送全量状态。
    */
   async push(nodeId: string): Promise<number> {
-    return this.serial(() => this.pushNow(nodeId));
+    return this.serial(async () => (await this.pushNow(nodeId)).revision);
   }
 
-  private async pushNow(nodeId: string): Promise<number> {
-    const { desired, changed, prev: stored } = await this.refresh(nodeId);
-    if (!changed) return desired.revision;
+  /**
+   * 推送期望状态并等待节点返回对应 revision 的 ack（用于中继凭据轮换先确认目标节点生效再切源节点）。
+   */
+  async pushAndWaitAck(
+    nodeId: string,
+    timeoutMs = 8_000,
+  ): Promise<{ ok: true; revision: number } | { ok: false; error: "node_offline" | "ack_timeout" | "apply_failed" }> {
+    const now = Date.now();
+    if (!this.ctx.getWebSockets().some((s) => this.isAlive(s, now))) {
+      return { ok: false, error: "node_offline" };
+    }
+    let waiter: { minRevision: number; resolve: (ack: AckMessage | null) => void } | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const ackPromise = new Promise<AckMessage | null>((resolve) => {
+        waiter = { minRevision: Number.MAX_SAFE_INTEGER, resolve };
+        this.ackWaiters.add(waiter);
+      });
+      const { revision, changed } = await this.serial(async () => {
+        const res = await this.pushNow(nodeId, (rev) => {
+          if (waiter) waiter.minRevision = rev;
+        });
+        return res;
+      });
+      if (!changed) {
+        const stored = await this.ctx.storage.get<unknown>(["appliedRevision", "lastAck"]);
+        const applied = stored.get("appliedRevision") as number | undefined;
+        const lastAck = stored.get("lastAck") as NodeLiveInfo["lastAck"] | undefined;
+        if (applied === revision && lastAck?.ok !== false) {
+          return { ok: true, revision };
+        }
+        // 已是最新 revision 但节点尚未应用：补发全量并等待 ack
+        if (waiter) waiter.minRevision = revision;
+        const caps = (await this.ctx.storage.get<string[]>("capabilities")) ?? [];
+        const desired = await this.ctx.storage.get<Desired>("desired");
+        if (desired) {
+          for (const ws of this.ctx.getWebSockets()) this.send(ws, desired, caps);
+        }
+      }
+      const timeoutPromise = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      });
+      const ack = await Promise.race([ackPromise, timeoutPromise]);
+      if (!ack) return { ok: false, error: "ack_timeout" };
+      if (!ack.ok) return { ok: false, error: "apply_failed" };
+      return { ok: true, revision };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (waiter) this.ackWaiters.delete(waiter);
+    }
+  }
+
+  private async pushNow(
+    nodeId: string,
+    beforeSend?: (revision: number) => void,
+  ): Promise<{ revision: number; changed: boolean }> {
     const caps = (await this.ctx.storage.get<string[]>("capabilities")) ?? [];
-    const ops = stored ? diffUsers(stored.state, desired.state) : null;
+    const { desired, changed, prev: stored, projPrev, projNext } = await this.refresh(nodeId, caps);
+    if (!changed) return { revision: desired.revision, changed: false };
+    beforeSend?.(desired.revision);
+    const ops = stored && projPrev && projNext ? diffUsers(projPrev, projNext) : null;
     for (const ws of this.ctx.getWebSockets()) {
       if (stored && ops) {
         const patch: PatchMessage = {
@@ -634,7 +746,7 @@ export class NodeConnection extends DurableObject<Env> {
         this.send(ws, desired, caps);
       }
     }
-    return desired.revision;
+    return { revision: desired.revision, changed: true };
   }
 
   /**
@@ -746,6 +858,10 @@ export class NodeConnection extends DurableObject<Env> {
    * 提交后立即返回让 DO 正常休眠，全程 0 次 D1 写入（ADR-0014）。
    */
   async startDiagnostic(kind: AsyncDiagnosticKind, outboundTag?: string): Promise<StartDiagnosticRpcResult> {
+    return this.serialDiag(() => this.startDiagnosticNow(kind, outboundTag));
+  }
+
+  private async startDiagnosticNow(kind: AsyncDiagnosticKind, outboundTag?: string): Promise<StartDiagnosticRpcResult> {
     const now = Date.now();
     const ws = this.ctx.getWebSockets().find((s) => this.isAlive(s, now));
     if (!ws) return { error: "node_offline" };
@@ -778,13 +894,18 @@ export class NodeConnection extends DurableObject<Env> {
         ws.send(JSON.stringify(msg));
       });
     } catch {
+      this.earlyDiagResults.delete(jobId);
       return { error: "node_offline" };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       this.diagAcceptWaiters.delete(jobId);
     }
-    if (!acc) return { error: "diagnostic_timeout" };
+    if (!acc) {
+      this.earlyDiagResults.delete(jobId);
+      return { error: "diagnostic_timeout" };
+    }
     if (!acc.ok) {
+      this.earlyDiagResults.delete(jobId);
       const code = acc.error;
       if (
         code === "diagnostic_busy" ||
@@ -798,16 +919,31 @@ export class NodeConnection extends DurableObject<Env> {
       return { error: "diagnostic_rejected" };
     }
     const acceptedAt = Date.now();
-    const job: AsyncDiagnosticJob = {
-      jobId,
-      kind,
-      ...(outboundTag ? { outboundTag } : {}),
-      status: "running",
-      startedAt: acceptedAt,
-      finishedAt: null,
-      expiresAt: acceptedAt + ASYNC_DIAGNOSTIC_TTL_MS,
-      durationMs: null,
-    };
+    const early = this.earlyDiagResults.get(jobId);
+    this.earlyDiagResults.delete(jobId);
+    const job: AsyncDiagnosticJob = early
+      ? {
+          jobId,
+          kind,
+          ...(outboundTag ? { outboundTag } : {}),
+          status: early.ok ? "done" : "failed",
+          startedAt: acceptedAt,
+          finishedAt: acceptedAt,
+          expiresAt: acceptedAt + ASYNC_DIAGNOSTIC_TTL_MS,
+          durationMs: early.durationMs,
+          ...(early.data !== undefined ? { data: early.data } : {}),
+          ...(early.error !== undefined ? { error: early.error } : {}),
+        }
+      : {
+          jobId,
+          kind,
+          ...(outboundTag ? { outboundTag } : {}),
+          status: "running",
+          startedAt: acceptedAt,
+          finishedAt: null,
+          expiresAt: acceptedAt + ASYNC_DIAGNOSTIC_TTL_MS,
+          durationMs: null,
+        };
     await this.ctx.storage.put("diag:current", job);
     return { job };
   }
@@ -831,6 +967,13 @@ export class NodeConnection extends DurableObject<Env> {
       return failed;
     }
     return cur;
+  }
+
+  /** 合并节点运行态与用户实时未落库增量，单次 DO RPC 返回，减少一半 DO 子请求与配额消耗 */
+  async infoWithLiveUsage(userIds: string[]): Promise<{ info: NodeLiveInfo; live: UsageEntry[] | null }> {
+    const info = await this.info();
+    const live = info.online && userIds.length > 0 ? await this.liveUsage(userIds) : null;
+    return { info, live };
   }
 
   async info(): Promise<NodeLiveInfo> {

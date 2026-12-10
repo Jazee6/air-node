@@ -93,7 +93,7 @@ function NodesPage() {
 
   const hasFilters = search.trim() !== "" || statusFilter !== "all";
   const nodeNames = new Map((data ?? []).map((n) => [n.id, n.name]));
-  const selectedIds = (data ?? []).filter((n) => rowSelection[n.id]).map((n) => n.id);
+  const selectedIds = filtered.filter((n) => rowSelection[n.id]).map((n) => n.id);
 
   const statusOptions: { value: StatusFilter; label: string }[] = [
     { value: "all", label: m.filter_all() },

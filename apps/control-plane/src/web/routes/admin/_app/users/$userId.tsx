@@ -40,6 +40,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { ApiError, api, unwrap } from "@/lib/api";
+import { runUserBatch } from "@/lib/batch";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { pageTitle } from "@/lib/title";
 import { type UserLive, userLiveQuery, userQuery } from "@/lib/usage";
@@ -100,15 +101,20 @@ function UserView({ user }: { user: UserItem }) {
   const groupNames = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
 
   const toggleDisabled = useMutation({
-    mutationFn: () =>
-      unwrap(
-        api.admin.users.batch.$post({
-          json: { ids: [user.id], action: { type: user.disabled ? "enable" : "disable" } },
-        }),
-      ),
-    onSuccess: async () => {
-      toast.add({ type: "success", title: user.disabled ? m.user_enabled() : m.user_disabled_done() });
+    mutationFn: () => runUserBatch([user.id], { type: user.disabled ? "enable" : "disable" }),
+    onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: ["admin"] });
+      if (res.failed.length === 0) {
+        toast.add({ type: "success", title: user.disabled ? m.user_enabled() : m.user_disabled_done() });
+      } else {
+        toast.add({
+          type: res.succeeded.length > 0 ? "warning" : "error",
+          title:
+            res.succeeded.length > 0
+              ? m.batch_partial({ succeeded: String(res.succeeded.length), failed: String(res.failed.length) })
+              : m.error_generic(),
+        });
+      }
     },
     onError: () => toast.add({ type: "error", title: m.error_generic() }),
   });

@@ -192,7 +192,7 @@ function NodeGroupsDialog({
   onClose: () => void;
   onSubmit: (groupIds: string[]) => Promise<void>;
 }) {
-  const groups = useQuery(nodeGroupsQuery);
+  const groups = useQuery({ ...nodeGroupsQuery, enabled: mode !== null });
   const schema = v.object({
     groupIds: v.pipe(v.array(v.string()), v.minLength(1, m.batch_groups_required())),
   });
@@ -270,7 +270,7 @@ function DefaultOutboundDialog({
   onClose: () => void;
   onSubmit: (defaultOutboundId: string | null) => Promise<void>;
 }) {
-  const outbounds = useQuery(outboundsQuery);
+  const outbounds = useQuery({ ...outboundsQuery, enabled: open });
   const items = [
     { value: DIRECT_VALUE, label: m.routing_action_direct() },
     ...(outbounds.data ?? []).map((o) => ({ value: o.id, label: o.name })),

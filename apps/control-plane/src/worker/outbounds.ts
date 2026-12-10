@@ -247,6 +247,10 @@ export function synthesizeOutbound(
 export async function resolveOutbounds(
   d1: D1Database,
   rows: readonly OutboundRow[],
+  prefetched?: {
+    nodes?: readonly Pick<NodeRow, "id" | "publicIpv4" | "publicIpv6" | "dnsLabel" | "dnsSyncedZone">[];
+    inbounds?: readonly InboundRow[];
+  },
 ): Promise<Map<string, SynthesizedOutbound>> {
   const result = new Map<string, SynthesizedOutbound>();
   if (rows.length === 0) return result;
@@ -259,21 +263,25 @@ export async function resolveOutbounds(
   const [nodes, inbounds, certs, certSettings] =
     chains.length > 0
       ? await Promise.all([
-          targetNodeIds.length > 0
-            ? db
-                .select({
-                  id: schema.node.id,
-                  publicIpv4: schema.node.publicIpv4,
-                  publicIpv6: schema.node.publicIpv6,
-                  dnsLabel: schema.node.dnsLabel,
-                  dnsSyncedZone: schema.node.dnsSyncedZone,
-                })
-                .from(schema.node)
-                .where(inArray(schema.node.id, targetNodeIds))
-            : Promise.resolve([]),
-          targetInboundIds.length > 0
-            ? db.select().from(schema.inbound).where(inArray(schema.inbound.id, targetInboundIds))
-            : Promise.resolve([]),
+          prefetched?.nodes
+            ? Promise.resolve(prefetched.nodes)
+            : targetNodeIds.length > 0
+              ? db
+                  .select({
+                    id: schema.node.id,
+                    publicIpv4: schema.node.publicIpv4,
+                    publicIpv6: schema.node.publicIpv6,
+                    dnsLabel: schema.node.dnsLabel,
+                    dnsSyncedZone: schema.node.dnsSyncedZone,
+                  })
+                  .from(schema.node)
+                  .where(inArray(schema.node.id, targetNodeIds))
+              : Promise.resolve([]),
+          prefetched?.inbounds
+            ? Promise.resolve(prefetched.inbounds)
+            : targetInboundIds.length > 0
+              ? db.select().from(schema.inbound).where(inArray(schema.inbound.id, targetInboundIds))
+              : Promise.resolve([]),
           targetNodeIds.length > 0
             ? db.select().from(schema.certificate).where(inArray(schema.certificate.nodeId, targetNodeIds))
             : Promise.resolve([]),
@@ -328,7 +336,7 @@ export function buildStoredConfig(
     }
     case "socks": {
       const prev = existing as SocksConfig | undefined;
-      const clearPw = "clearPassword" in input && input.clearPassword;
+      const clearPw = ("clearPassword" in input && input.clearPassword) || !input.username;
       const password = clearPw
         ? undefined
         : input.password && input.password.length > 0
@@ -343,7 +351,7 @@ export function buildStoredConfig(
     }
     case "http": {
       const prev = existing as HttpConfig | undefined;
-      const clearPw = "clearPassword" in input && input.clearPassword;
+      const clearPw = ("clearPassword" in input && input.clearPassword) || !input.username;
       const password = clearPw
         ? undefined
         : input.password && input.password.length > 0
@@ -598,27 +606,27 @@ export async function inboundOutboundReferences(db: Db, inboundId: string) {
   return targetReferences(db, outbounds);
 }
 
-/** 找出引用了某出站的所有受影响节点（若被全局规则引用则返回全部已接入节点） */
+/** 找出引用了某出站的所有受影响节点（若被已启用的全局规则引用则返回全部已接入节点） */
 export async function affectedNodesByOutbound(d1: D1Database, outboundId: string): Promise<string[]> {
   const db = getDb(d1);
   const [nodes, rules] = await Promise.all([
     db.select({ id: schema.node.id }).from(schema.node).where(eq(schema.node.defaultOutboundId, outboundId)),
     db
-      .select({ nodeId: schema.routingRule.nodeId })
+      .select({ nodeId: schema.routingRule.nodeId, enabled: schema.routingRule.enabled })
       .from(schema.routingRule)
       .where(eq(schema.routingRule.outboundId, outboundId)),
   ]);
-  if (rules.some((r) => r.nodeId === null)) {
+  if (rules.some((r) => r.enabled && r.nodeId === null)) {
     return enrolledNodeIds(d1);
   }
   const ids = new Set<string>(nodes.map((n) => n.id));
   for (const r of rules) {
-    if (r.nodeId) ids.add(r.nodeId);
+    if (r.enabled && r.nodeId) ids.add(r.nodeId);
   }
   return [...ids];
 }
 
-/** 目标落地节点地址/域名/证书/入站变化后，自动重新推送所有引用它的链式源节点 */
+/** 目标节点地址/域名/证书/入站变化后，自动重新推送所有引用它的链式源节点（按索引精确筛选，不扫全表） */
 export async function pushChainSourcesForTarget(env: Env, targetNodeId: string): Promise<void> {
   const db = getDb(env.DB);
   const chains = await db
@@ -627,8 +635,12 @@ export async function pushChainSourcesForTarget(env: Env, targetNodeId: string):
     .where(and(eq(schema.outbound.type, "managed_chain"), eq(schema.outbound.targetNodeId, targetNodeId)));
   if (chains.length === 0) return;
 
+  const chainIds = chains.map((c) => c.id);
   const [nodes, rules] = await Promise.all([
-    db.select({ id: schema.node.id, defaultOutboundId: schema.node.defaultOutboundId }).from(schema.node),
+    db
+      .select({ id: schema.node.id, defaultOutboundId: schema.node.defaultOutboundId })
+      .from(schema.node)
+      .where(inArray(schema.node.defaultOutboundId, chainIds)),
     db
       .select({
         nodeId: schema.routingRule.nodeId,
@@ -636,11 +648,18 @@ export async function pushChainSourcesForTarget(env: Env, targetNodeId: string):
         action: schema.routingRule.action,
         outboundId: schema.routingRule.outboundId,
       })
-      .from(schema.routingRule),
+      .from(schema.routingRule)
+      .where(inArray(schema.routingRule.outboundId, chainIds)),
   ]);
 
   const sources = chainSourceNodeIds(targetNodeId, nodes, chains, rules);
   if (sources.length > 0) {
     await pushDesiredState(env, sources);
   }
+}
+
+/** 识别 SQLite 外键 RESTRICT 约束冲突，用于把并发删除竞态转为 409 而非 500 */
+export function isForeignKeyError(error: unknown): boolean {
+  const text = String(error instanceof Error ? `${error.message} ${String(error.cause ?? "")}` : error);
+  return text.includes("FOREIGN KEY constraint failed") || text.includes("SQLITE_CONSTRAINT_FOREIGNKEY");
 }

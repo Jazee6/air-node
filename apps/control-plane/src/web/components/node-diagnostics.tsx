@@ -135,10 +135,22 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
     queryFn: () =>
       unwrap(api.admin.nodes[":id"].diagnostics[":jobId"].$get({ param: { id: node.id, jobId: polledJobId! } })),
     enabled: canRun && polledJobId !== null,
-    refetchInterval: (query) => (query.state.data?.job?.status === "running" ? 2000 : false),
+    refetchInterval: (query) => {
+      if (query.state.status === "error") return false;
+      const status = query.state.data?.job?.status ?? currentJobQuery.data?.job?.status;
+      return status === "running" ? 2000 : false;
+    },
   });
 
-  const asyncJob = pollQuery.data?.job ?? currentJobQuery.data?.job ?? null;
+  // 轮询到达终态后同步更新 current 缓存，避免切换标签页短暂闪现过期 running 状态
+  useEffect(() => {
+    const job = pollQuery.data?.job;
+    if (job && job.status !== "running") {
+      queryClient.setQueryData(["admin", "nodes", node.id, "diagnostics", "current"], { job });
+    }
+  }, [pollQuery.data?.job, node.id, queryClient]);
+
+  const asyncJob = pollQuery.isError ? null : (pollQuery.data?.job ?? currentJobQuery.data?.job ?? null);
   const isAsyncRunning = asyncJob?.status === "running";
 
   useEffect(() => {
@@ -276,7 +288,7 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
           <CardAction>
             <div className="flex flex-wrap items-center gap-2">
               <Select value={syncOutbound} onValueChange={(val) => val && setSyncOutbound(val)}>
-                <SelectTrigger size="sm" className="w-44">
+                <SelectTrigger size="sm" className="w-44" aria-label={m.nav_outbounds()}>
                   <SelectValue>{outboundName(syncOutbound)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -325,7 +337,7 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
                 value={asyncOutbound}
                 onValueChange={(val) => val && setAsyncOutbound(val)}
               >
-                <SelectTrigger size="sm" className="w-44">
+                <SelectTrigger size="sm" className="w-44" aria-label={m.nav_outbounds()}>
                   <SelectValue>{outboundName(asyncOutbound)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -336,7 +348,7 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
                   ))}
                 </SelectContent>
               </Select>
-              <ButtonGroup>
+              <div className="flex items-center gap-1.5">
                 <Button
                   variant="outline"
                   size="sm"
@@ -371,7 +383,7 @@ export function NodeDiagnosticsTab({ node }: { node: NodeDetail }) {
                     {m.diag_speedtest()}
                   </Button>
                 )}
-              </ButtonGroup>
+              </div>
             </div>
           </CardAction>
         </CardHeader>
@@ -421,8 +433,12 @@ function LogsView({ result }: { result: DiagnosticResultMessage }) {
   const data = result.data as LogsDiagnosticData;
   const title = result.kind === "xray_logs" ? m.diag_xray_logs() : m.diag_agent_logs();
   const copyLogs = async () => {
-    await navigator.clipboard.writeText(data.lines);
-    toast.add({ type: "success", title: m.diag_logs_copied() });
+    try {
+      await navigator.clipboard.writeText(data.lines);
+      toast.add({ type: "success", title: m.diag_logs_copied() });
+    } catch {
+      toast.add({ type: "error", title: m.copy_failed() });
+    }
   };
   return (
     <div className="flex flex-col gap-2">

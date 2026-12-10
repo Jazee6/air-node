@@ -466,6 +466,9 @@ function PushChannelBody({ view }: { view: NotificationView }) {
       </div>
       {!supported && <FieldDescription>{m.notify_push_unsupported()}</FieldDescription>}
       {blocked && <FieldDescription>{m.notify_push_permission_blocked()}</FieldDescription>}
+      {supported && !blocked && !registered && !view.settings.push.enabled && (
+        <FieldDescription>{m.notify_push_save_first()}</FieldDescription>
+      )}
     </>
   );
 }

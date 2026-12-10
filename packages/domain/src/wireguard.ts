@@ -1,3 +1,6 @@
+import { extractEndpointHost, parseIpv4Bytes, parseIpv6Groups } from "./ip.ts";
+import { isLoopbackHost } from "./routing-rules.ts";
+
 export type WireGuardParsedConfig = {
   secretKey: string;
   peerPublicKey: string;
@@ -26,29 +29,18 @@ export type WireGuardParseResult =
 const DEFAULT_MTU = 1280;
 const BASE64_32_BYTES = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
 
-function isValidWireGuardKey(value: string): boolean {
-  return BASE64_32_BYTES.test(value);
+export function isValidWireGuardKey(value: string): boolean {
+  return BASE64_32_BYTES.test(value.trim());
 }
 
-function isValidEndpoint(value: string): boolean {
-  // [ipv6]:port or host:port
-  const v6 = /^\[([0-9a-fA-F:]+)\]:(\d{1,5})$/.exec(value);
-  if (v6) {
-    const port = Number(v6[2]);
-    return port >= 1 && port <= 65535 && v6[1]!.includes(":");
-  }
-  const idx = value.lastIndexOf(":");
-  if (idx <= 0 || idx === value.length - 1) return false;
-  const host = value.slice(0, idx);
-  const portStr = value.slice(idx + 1);
-  if (!/^\d{1,5}$/.test(portStr)) return false;
-  const port = Number(portStr);
-  if (port < 1 || port > 65535) return false;
-  if (host.includes(":") || /\s/.test(host)) return false;
-  return /^[A-Za-z0-9.-]+$/.test(host);
+/** 校验 WireGuard endpoint（host:port 或 [ipv6]:port），严格校验 IP 并拒绝本机回环地址 */
+export function isValidWireGuardEndpoint(value: string): boolean {
+  const host = extractEndpointHost(value);
+  if (!host) return false;
+  return !isLoopbackHost(host);
 }
 
-function normalizeLocalAddress(raw: string): string | null {
+export function normalizeWireGuardLocalAddress(raw: string): string | null {
   const s = raw.trim();
   if (!s) return null;
   const parts = s.split("/");
@@ -56,21 +48,18 @@ function normalizeLocalAddress(raw: string): string | null {
   const ip = parts[0]!;
   const prefixStr = parts[1];
 
-  const isV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
-  if (isV4) {
-    for (let i = 1; i <= 4; i++) {
-      if (Number(isV4[i]) > 255) return null;
-    }
+  const v4 = parseIpv4Bytes(ip);
+  if (v4) {
     if (prefixStr === undefined) return `${ip}/32`;
-    if (!/^\d{1,2}$/.test(prefixStr)) return null;
+    if (!/^(?:0|[1-9]\d?)$/.test(prefixStr)) return null;
     const prefix = Number(prefixStr);
     return prefix >= 0 && prefix <= 32 ? `${ip}/${prefix}` : null;
   }
 
-  // IPv6 check (contains ':' and only hex/colons)
-  if (ip.includes(":") && /^[0-9a-fA-F:]+$/.test(ip)) {
+  const v6 = parseIpv6Groups(ip);
+  if (v6) {
     if (prefixStr === undefined) return `${ip}/128`;
-    if (!/^\d{1,3}$/.test(prefixStr)) return null;
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(prefixStr)) return null;
     const prefix = Number(prefixStr);
     return prefix >= 0 && prefix <= 128 ? `${ip}/${prefix}` : null;
   }
@@ -137,7 +126,7 @@ export function parseWireGuardConfig(text: string): WireGuardParseResult {
           break;
         case "address":
           for (const item of value.split(",")) {
-            const norm = normalizeLocalAddress(item);
+            const norm = normalizeWireGuardLocalAddress(item);
             if (!norm) return { ok: false, error: "invalid_local_address" };
             if (!localAddresses.includes(norm)) localAddresses.push(norm);
           }
@@ -179,7 +168,7 @@ export function parseWireGuardConfig(text: string): WireGuardParseResult {
   if (!peerPublicKey) return { ok: false, error: "missing_peer_public_key" };
   if (!isValidWireGuardKey(peerPublicKey)) return { ok: false, error: "invalid_peer_public_key" };
   if (!endpoint) return { ok: false, error: "missing_endpoint" };
-  if (!isValidEndpoint(endpoint)) return { ok: false, error: "invalid_endpoint" };
+  if (!isValidWireGuardEndpoint(endpoint)) return { ok: false, error: "invalid_endpoint" };
   if (localAddresses.length === 0) return { ok: false, error: "missing_local_addresses" };
 
   return {

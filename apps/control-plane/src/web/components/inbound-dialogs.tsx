@@ -187,7 +187,7 @@ export function InboundDialog({
       title={inbound ? m.inbound_edit() : m.inbound_add()}
       {...(inbound ? { description: inboundKindLabel(inbound.kind) } : {})}
     >
-      <InboundForm nodeId={nodeId} inbound={inbound} onDone={() => onOpenChange(false)} />
+      <InboundForm key={inbound?.id ?? "new"} nodeId={nodeId} inbound={inbound} onDone={() => onOpenChange(false)} />
     </ResponsiveDialog>
   );
 }

@@ -8,7 +8,7 @@ import {
   startOfDayAt,
 } from "@airnode/domain";
 import type { NodeTraffic, NodeTrafficReport } from "@airnode/protocol";
-import { inArray, sql } from "drizzle-orm";
+import { and, inArray, isNotNull, sql } from "drizzle-orm";
 import { getDb, schema } from "./db/index.ts";
 import type { DomainEvent } from "./events.ts";
 import { chunks } from "./usage.ts";
@@ -140,16 +140,18 @@ export async function overCapNodeIds(
   nodeIds?: readonly string[],
 ): Promise<Set<string>> {
   const db = getDb(d1);
-  const all = nodeIds
+  const nodes = nodeIds
     ? (
         await Promise.all(
           chunks([...new Set(nodeIds)], 90).map((part) =>
-            db.select(nodeTrafficColumns).from(schema.node).where(inArray(schema.node.id, part)),
+            db
+              .select(nodeTrafficColumns)
+              .from(schema.node)
+              .where(and(inArray(schema.node.id, part), isNotNull(schema.node.trafficCapBytes))),
           ),
         )
       ).flat()
-    : await db.select(nodeTrafficColumns).from(schema.node);
-  const nodes = all.filter((n) => n.trafficCapBytes !== null);
+    : await db.select(nodeTrafficColumns).from(schema.node).where(isNotNull(schema.node.trafficCapBytes));
   if (nodes.length === 0) return new Set();
   const views = await nodeTrafficViews(d1, nodes, timezone, now);
   return new Set([...views].filter(([, v]) => v.overCap).map(([id]) => id));

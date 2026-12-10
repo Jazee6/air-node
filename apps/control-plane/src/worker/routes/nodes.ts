@@ -48,6 +48,7 @@ import type { InboundSecurity, InboundTransport } from "../db/schema.ts";
 import { enrolledNodeIds, nodeConnection, pushDesiredState, pushDesiredStateBounded } from "../desired-state.ts";
 import {
   inboundOutboundReferences,
+  isForeignKeyError,
   nodeOutboundReferences,
   pushChainSourcesForTarget,
   resolveOutbounds,
@@ -578,11 +579,17 @@ export const nodeRoutes = new Hono<AppEnv>()
       rawLimited.length > 0
         ? new Map(
             (
-              await db
-                .select({ id: schema.user.id, name: schema.user.name })
-                .from(schema.user)
-                .where(inArray(schema.user.id, [...new Set(rawLimited.map((u) => u.userId))].slice(0, 90)))
-            ).map((u) => [u.id, u.name]),
+              await Promise.all(
+                chunks([...new Set(rawLimited.map((u) => u.userId))], 90).map((part) =>
+                  db
+                    .select({ id: schema.user.id, name: schema.user.name })
+                    .from(schema.user)
+                    .where(inArray(schema.user.id, part)),
+                ),
+              )
+            )
+              .flat()
+              .map((u) => [u.id, u.name]),
           )
         : new Map<string, string>();
     const ipLimitedUsers = rawLimited.map((u) => ({
@@ -628,11 +635,19 @@ export const nodeRoutes = new Hono<AppEnv>()
     if (refs.outbounds.length > 0) {
       return c.json({ error: "node_referenced_by_outbound", references: refs }, 409);
     }
-    const deleted = await db
-      .delete(schema.node)
-      .where(eq(schema.node.id, id))
-      .returning({ id: schema.node.id, dnsLabel: schema.node.dnsLabel })
-      .get();
+    let deleted: { id: string; dnsLabel: string | null } | undefined;
+    try {
+      deleted = await db
+        .delete(schema.node)
+        .where(eq(schema.node.id, id))
+        .returning({ id: schema.node.id, dnsLabel: schema.node.dnsLabel })
+        .get();
+    } catch (error) {
+      if (isForeignKeyError(error)) {
+        return c.json({ error: "node_referenced_by_outbound", references: await nodeOutboundReferences(db, id) }, 409);
+      }
+      throw error;
+    }
     if (!deleted) return c.json({ error: "not_found" }, 404);
     await nodeConnection(c.env, id).disconnect(true);
     // 尽力删除节点的 DNS 记录
@@ -970,11 +985,22 @@ export const nodeRoutes = new Hono<AppEnv>()
     if (refs.outbounds.length > 0) {
       return c.json({ error: "inbound_referenced_by_outbound", references: refs }, 409);
     }
-    const deleted = await db
-      .delete(schema.inbound)
-      .where(eq(schema.inbound.id, id))
-      .returning({ nodeId: schema.inbound.nodeId })
-      .get();
+    let deleted: { nodeId: string } | undefined;
+    try {
+      deleted = await db
+        .delete(schema.inbound)
+        .where(eq(schema.inbound.id, id))
+        .returning({ nodeId: schema.inbound.nodeId })
+        .get();
+    } catch (error) {
+      if (isForeignKeyError(error)) {
+        return c.json(
+          { error: "inbound_referenced_by_outbound", references: await inboundOutboundReferences(db, id) },
+          409,
+        );
+      }
+      throw error;
+    }
     if (!deleted) return c.json({ error: "not_found" }, 404);
     await pushDesiredState(c.env, [deleted.nodeId]);
     reconcileLater(c, deleted.nodeId);

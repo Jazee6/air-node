@@ -20,8 +20,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ApiError, api, unwrap } from "@/lib/api";
+import { inboundKindLabel } from "@/lib/nodes";
 import { type OutboundItem, chainTargetsQuery, formatCycleError, outboundTypeLabel } from "@/lib/outbounds";
 import { m } from "@/paraglide/messages.js";
+import type { InboundKind } from "../../shared/inbounds.ts";
 import {
   IP_PREFERENCES,
   type IpPreference,
@@ -203,7 +205,12 @@ function buildFormSchema(isEdit: boolean) {
   );
   return v.pipe(
     v.object({
-      name: v.pipe(v.string(), v.trim(), v.nonEmpty(m.name_required()), v.maxLength(64)),
+      name: v.pipe(
+        v.string(),
+        v.trim(),
+        v.nonEmpty(m.name_required()),
+        v.maxLength(64, m.validation_max_length({ max: "64" })),
+      ),
       type: v.picklist(OUTBOUND_TYPES),
       secretKey: v.string(),
       peerPublicKey: v.string(),
@@ -218,7 +225,7 @@ function buildFormSchema(isEdit: boolean) {
       clearPassword: v.boolean(),
       tls: v.boolean(),
       serverName: v.string(),
-      pinnedPeerCertSha256: optionalPin,
+      pinnedPeerCertSha256: v.string(),
       targetNodeId: v.string(),
       targetInboundId: v.string(),
       ipPreference: v.picklist(IP_PREFERENCES),
@@ -237,6 +244,18 @@ function buildFormSchema(isEdit: boolean) {
     }),
     v.forward(
       v.check(
+        (val) =>
+          !(
+            (val.type === "http" && val.tls) ||
+            (val.type === "external_vless" && val.vlessSecurity === "tls") ||
+            val.type === "external_hysteria2"
+          ) || v.is(optionalPin, val.pinnedPeerCertSha256),
+        m.outbound_cert_pin_invalid(),
+      ),
+      ["pinnedPeerCertSha256"],
+    ),
+    v.forward(
+      v.check(
         (val) => val.type !== "wireguard" || isEdit || val.secretKey.trim().length > 0,
         m.outbound_secret_required(),
       ),
@@ -247,13 +266,13 @@ function buildFormSchema(isEdit: boolean) {
       ["peerPublicKey"],
     ),
     v.forward(
-      v.check((val) => val.type !== "wireguard" || val.endpoint.trim().length > 0, m.outbound_wg_endpoint()),
+      v.check((val) => val.type !== "wireguard" || val.endpoint.trim().length > 0, m.validation_required()),
       ["endpoint"],
     ),
     v.forward(
       v.check(
         (val) => val.type !== "wireguard" || parseAddresses(val.localAddresses).length > 0,
-        m.outbound_wg_addresses(),
+        m.validation_required(),
       ),
       ["localAddresses"],
     ),
@@ -269,7 +288,7 @@ function buildFormSchema(isEdit: boolean) {
         (val) =>
           val.type !== "wireguard" ||
           (/^\d+$/.test(val.mtu.trim()) && Number(val.mtu) >= 576 && Number(val.mtu) <= 65535),
-        m.outbound_wg_mtu(),
+        m.validation_invalid_number(),
       ),
       ["mtu"],
     ),
@@ -281,13 +300,18 @@ function buildFormSchema(isEdit: boolean) {
             val.type !== "external_vless" &&
             val.type !== "external_hysteria2") ||
           val.address.trim().length > 0,
-        m.outbound_address(),
+        m.validation_required(),
       ),
       ["address"],
     ),
     v.forward(
       v.check(
-        (val) => (val.type !== "socks" && val.type !== "http") || !isLoopbackHost(val.address),
+        (val) =>
+          (val.type !== "socks" &&
+            val.type !== "http" &&
+            val.type !== "external_vless" &&
+            val.type !== "external_hysteria2") ||
+          !isLoopbackHost(val.address),
         m.outbound_loopback_forbidden(),
       ),
       ["address"],
@@ -305,14 +329,11 @@ function buildFormSchema(isEdit: boolean) {
       ["port"],
     ),
     v.forward(
-      v.check((val) => val.type !== "managed_chain" || val.targetNodeId.length > 0, m.outbound_chain_target_node()),
+      v.check((val) => val.type !== "managed_chain" || val.targetNodeId.length > 0, m.validation_required()),
       ["targetNodeId"],
     ),
     v.forward(
-      v.check(
-        (val) => val.type !== "managed_chain" || val.targetInboundId.length > 0,
-        m.outbound_chain_target_inbound(),
-      ),
+      v.check((val) => val.type !== "managed_chain" || val.targetInboundId.length > 0, m.validation_required()),
       ["targetInboundId"],
     ),
     v.forward(
@@ -326,7 +347,7 @@ function buildFormSchema(isEdit: boolean) {
       v.check(
         (val) =>
           (val.type !== "external_vless" && val.type !== "external_hysteria2") || val.serverName.trim().length > 0,
-        m.outbound_server_name(),
+        m.validation_required(),
       ),
       ["serverName"],
     ),
@@ -334,7 +355,7 @@ function buildFormSchema(isEdit: boolean) {
       v.check(
         (val) =>
           val.type !== "external_vless" || val.vlessSecurity !== "reality" || val.vlessPublicKey.trim().length > 0,
-        m.outbound_vless_public_key(),
+        m.validation_required(),
       ),
       ["vlessPublicKey"],
     ),
@@ -956,7 +977,7 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                                       <SelectTrigger className="w-full" aria-invalid={invalid}>
                                         <SelectValue>
                                           {cur
-                                            ? `${cur.name} (${cur.kind} · ${cur.port})`
+                                            ? `${cur.name} (${inboundKindLabel(cur.kind as InboundKind)} · ${cur.port})`
                                             : inbounds.length === 0
                                               ? m.outbound_chain_no_inbounds()
                                               : m.outbound_chain_target_inbound()}
@@ -965,7 +986,7 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                                       <SelectContent>
                                         {inbounds.map((i) => (
                                           <SelectItem key={i.id} value={i.id}>
-                                            {`${i.name} (${i.kind} · ${i.port})`}
+                                            {`${i.name} (${inboundKindLabel(i.kind as InboundKind)} · ${i.port})`}
                                           </SelectItem>
                                         ))}
                                       </SelectContent>
@@ -1146,34 +1167,57 @@ function OutboundForm({ outbound, onSaved }: { outbound?: OutboundItem; onSaved:
                             )}
                           </form.Field>
                         ) : (
-                          <div className="grid grid-cols-2 gap-3">
-                            <form.Field name="vlessPath">
-                              {(field) => (
-                                <Field>
-                                  <FieldLabel htmlFor="vless-path">{m.outbound_vless_path()}</FieldLabel>
-                                  <Input
-                                    id="vless-path"
-                                    className="font-mono"
-                                    value={field.state.value}
-                                    onChange={(e) => field.handleChange(e.target.value)}
-                                  />
-                                </Field>
-                              )}
-                            </form.Field>
-                            <form.Field name="vlessHost">
-                              {(field) => (
-                                <Field>
-                                  <FieldLabel htmlFor="vless-host">{m.outbound_vless_host()}</FieldLabel>
-                                  <Input
-                                    id="vless-host"
-                                    className="font-mono"
-                                    value={field.state.value}
-                                    onChange={(e) => field.handleChange(e.target.value)}
-                                  />
-                                </Field>
-                              )}
-                            </form.Field>
-                          </div>
+                          <>
+                            <div className="grid grid-cols-2 gap-3">
+                              <form.Field name="vlessPath">
+                                {(field) => (
+                                  <Field>
+                                    <FieldLabel htmlFor="vless-path">{m.outbound_vless_path()}</FieldLabel>
+                                    <Input
+                                      id="vless-path"
+                                      className="font-mono"
+                                      value={field.state.value}
+                                      onChange={(e) => field.handleChange(e.target.value)}
+                                    />
+                                  </Field>
+                                )}
+                              </form.Field>
+                              <form.Field name="vlessHost">
+                                {(field) => (
+                                  <Field>
+                                    <FieldLabel htmlFor="vless-host">{m.outbound_vless_host()}</FieldLabel>
+                                    <Input
+                                      id="vless-host"
+                                      className="font-mono"
+                                      value={field.state.value}
+                                      onChange={(e) => field.handleChange(e.target.value)}
+                                    />
+                                  </Field>
+                                )}
+                              </form.Field>
+                            </div>
+                            {tr === "xhttp" && (
+                              <form.Field name="vlessMode">
+                                {(field) => (
+                                  <Field>
+                                    <FieldLabel>{m.outbound_vless_mode()}</FieldLabel>
+                                    <Select
+                                      value={field.state.value}
+                                      onValueChange={(val) => field.handleChange(val as "auto" | "packet-up")}
+                                    >
+                                      <SelectTrigger className="w-full">
+                                        <SelectValue>{field.state.value}</SelectValue>
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem value="auto">auto</SelectItem>
+                                        <SelectItem value="packet-up">packet-up</SelectItem>
+                                      </SelectContent>
+                                    </Select>
+                                  </Field>
+                                )}
+                              </form.Field>
+                            )}
+                          </>
                         )
                       }
                     </form.Subscribe>

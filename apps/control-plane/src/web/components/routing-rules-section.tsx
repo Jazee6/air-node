@@ -232,6 +232,7 @@ export function RoutingRulesSection({
       cell: ({ row }) => (
         <Switch
           size="sm"
+          aria-label={row.original.name}
           checked={row.original.enabled}
           disabled={toggleEnabled.isPending}
           onCheckedChange={() => toggleEnabled.mutate(row.original)}
@@ -409,9 +410,14 @@ function RoutingRuleForm({
 
   const schema = v.pipe(
     v.object({
-      name: v.pipe(v.string(), v.trim(), v.nonEmpty(m.name_required()), v.maxLength(64)),
+      name: v.pipe(
+        v.string(),
+        v.trim(),
+        v.nonEmpty(m.name_required()),
+        v.maxLength(64, m.validation_max_length({ max: "64" })),
+      ),
       enabled: v.boolean(),
-      priority: v.pipe(v.string(), v.trim(), v.regex(/^\d+$/, m.routing_rule_priority())),
+      priority: v.pipe(v.string(), v.trim(), v.regex(/^\d+$/, m.validation_invalid_number())),
       domains: v.string(),
       ips: v.string(),
       ports: v.pipe(
@@ -473,7 +479,7 @@ function RoutingRuleForm({
         nodeId,
         name: value.name.trim(),
         enabled: value.enabled,
-        priority: Number(value.priority.trim()) || 100,
+        priority: Number(value.priority.trim()),
         match: {
           ...(domains.length ? { domains } : {}),
           ...(ips.length ? { ips } : {}),

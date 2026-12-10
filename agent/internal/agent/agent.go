@@ -130,6 +130,8 @@ type Agent struct {
 	capped atomic.Bool
 	// diagRunning 是单节点异步诊断并发锁（并发上限 1，ADR-0014）
 	diagRunning atomic.Bool
+	// syncDiagSem 限制同步诊断并发数，防止突发并发耗尽资源
+	syncDiagSem chan struct{}
 	// ipState 保存双栈公网地址探测的失败计数与清理状态
 	ipState ipProbeState
 }
@@ -187,8 +189,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.usageEvents = make(chan usageEvent, 64)
 	a.capChanged = make(chan struct{}, 1)
 	a.ipLimitChanged = make(chan struct{}, 1)
+	a.syncDiagSem = make(chan struct{}, 4)
 	if a.ipLimiter == nil {
 		a.ipLimiter = newIPLimiter()
+	}
+	var bg sync.WaitGroup
+	startBg := func(fn func()) {
+		bg.Add(1)
+		go func() {
+			defer bg.Done()
+			fn()
+		}()
 	}
 	if a.NodeTraffic != nil {
 		// 先按本地状态统计一次（含 Agent 停止期间的流量），超限的节点在启动时就不拉起 Xray
@@ -198,11 +209,12 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err := a.NodeTraffic.Observe(a.Now()); err != nil {
 			a.Log.Warn("measure node traffic", "err", err)
 		}
-		go a.nodeTrafficLoop(ctx)
+		startBg(func() { a.nodeTrafficLoop(ctx) })
 	}
-	go a.worker(ctx)
-	go a.usageLoop(ctx)
-	go a.ipLimitLoop(ctx)
+	startBg(func() { a.worker(ctx) })
+	startBg(func() { a.usageLoop(ctx) })
+	startBg(func() { a.ipLimitLoop(ctx) })
+	defer bg.Wait()
 
 	backoff := minBackoff
 	for {
@@ -372,8 +384,24 @@ func (a *Agent) session(parent context.Context) error {
 			a.requestUpgrade(m)
 			continue
 		case *protocol.RunDiagnostic:
-			// 不阻塞读循环与 worker 队列
-			go a.handleRunDiagnostic(ctx, m)
+			// 不阻塞读循环与 worker 队列，受并发上限保护
+			select {
+			case a.syncDiagSem <- struct{}{}:
+				go func(req *protocol.RunDiagnostic) {
+					defer func() { <-a.syncDiagSem }()
+					a.handleRunDiagnostic(ctx, req)
+				}(m)
+			default:
+				a.sendDiagnosticResult(ctx, protocol.DiagnosticResult{
+					Type:        "diagnostic_result",
+					ID:          newID(),
+					RequestID:   m.ID,
+					Kind:        m.Kind,
+					OutboundTag: m.OutboundTag,
+					OK:          false,
+					Error:       "diagnostic_busy",
+				})
+			}
 			continue
 		case *protocol.StartDiagnostic:
 			a.handleStartDiagnostic(ctx, m)
@@ -450,19 +478,27 @@ func (a *Agent) worker(ctx context.Context) {
 			cooldown.Reset(d)
 		}
 	}
+	var retry *pending
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	scheduleRetry := func(cur applied) {
+		if cur.State == nil || ctx.Err() != nil {
+			return
+		}
+		retry = &pending{cur.Revision, *cur.State}
+		timer.Reset(a.RetryInterval)
+	}
 	if local.State != nil {
-		// 先按本地状态拉起 Xray，不等待控制面（ADR-0004）
+		// 先按本地状态拉起 Xray，不等待控制面（ADR-0004）；若启动失败则安排重试，防止重连后因 revision 相同而长期停机
 		if err := a.applyXray(ctx, *local.State); err != nil {
 			a.Log.Error("apply local state", "err", err)
+			scheduleRetry(local)
 		}
 		a.syncHelper(*local.State)
 		armExpiry()
 		armCooldown()
 	}
 
-	var retry *pending
-	timer := time.NewTimer(time.Hour)
-	timer.Stop()
 	for {
 		var msg any
 		select {
@@ -471,11 +507,12 @@ func (a *Agent) worker(ctx context.Context) {
 		case <-expiry.C:
 			// 本地按到期时间移除用户，断连时同样生效（ADR-0004）；不改变已应用的 revision
 			a.mu.Lock()
-			st := a.applied.State
+			cur := a.applied
 			a.mu.Unlock()
-			if st != nil {
-				if err := a.applyXray(ctx, *st); err != nil {
+			if cur.State != nil {
+				if err := a.applyXray(ctx, *cur.State); err != nil {
 					a.Log.Error("apply local expiry", "err", err)
+					scheduleRetry(cur)
 				}
 			}
 			armExpiry()
@@ -486,11 +523,12 @@ func (a *Agent) worker(ctx context.Context) {
 				a.ipLimiter.Expire(a.Now())
 			}
 			a.mu.Lock()
-			st := a.applied.State
+			cur := a.applied
 			a.mu.Unlock()
-			if st != nil {
-				if err := a.applyXray(ctx, *st); err != nil {
+			if cur.State != nil {
+				if err := a.applyXray(ctx, *cur.State); err != nil {
 					a.Log.Error("apply ip limit cooldown expiry", "err", err)
+					scheduleRetry(cur)
 				}
 			}
 			armCooldown()
@@ -498,11 +536,12 @@ func (a *Agent) worker(ctx context.Context) {
 		case <-a.ipLimitChanged:
 			// 在线 IP 上限冷却表变化：热增删用户，不改变已应用的 revision（ADR-0013）
 			a.mu.Lock()
-			st := a.applied.State
+			cur := a.applied
 			a.mu.Unlock()
-			if st != nil {
-				if err := a.applyXray(ctx, *st); err != nil {
+			if cur.State != nil {
+				if err := a.applyXray(ctx, *cur.State); err != nil {
 					a.Log.Error("apply ip limit update", "err", err)
+					scheduleRetry(cur)
 				}
 			}
 			armCooldown()
@@ -516,8 +555,7 @@ func (a *Agent) worker(ctx context.Context) {
 				if err := a.applyXray(ctx, *cur.State); err != nil {
 					// 重新启动失败：按已应用的状态定时重试，直到成功或收到新的期望状态
 					a.Log.Error("apply node traffic cap", "err", err)
-					retry = &pending{cur.Revision, *cur.State}
-					timer.Reset(a.RetryInterval)
+					scheduleRetry(cur)
 				}
 			}
 			continue

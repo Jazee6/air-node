@@ -32,7 +32,7 @@ const (
 // 本机未认证的 Xray gRPC API。Xray 会把 IPv4 映射的 IPv6（::ffff:x.x.x.x）统一解包为 IPv4，
 // 因此由 127.0.0.0/8 覆盖，且不可写入 ::ffff:127.0.0.0/104（geodata 按 IPv4 解析会报掩码超限）。
 var apiLoopbackCIDRs = []string{
-	"127.0.0.0/8", "::1/128",
+	"0.0.0.0/8", "127.0.0.0/8", "::/128", "::1/128",
 }
 
 // privateCIDRs 是路由策略“屏蔽内网”时阻止的目的地址。
@@ -262,7 +262,11 @@ func Render(state protocol.DesiredState, opts Options) ([]byte, error) {
 		})
 	}
 	// 第 3 & 4 层：节点级规则 + 全局自定义规则（控制面已按优先级排序拼接）
+	// 节点存在自定义出站且开启屏蔽内网时，同样切为 IPIfNonMatch，防止域名解析到本机回环/私网 IP 绕过第 1/2 层封禁
 	domainStrategy := "AsIs"
+	if len(state.Outbounds) > 0 && state.Routing.BlockPrivate {
+		domainStrategy = "IPIfNonMatch"
+	}
 	for i, r := range state.RoutingRules {
 		if !knownTags[r.OutboundTag] {
 			return nil, fmt.Errorf("routing rule %d: unknown outbound %q", i, r.OutboundTag)

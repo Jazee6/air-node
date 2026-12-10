@@ -182,10 +182,31 @@ func NewHTTPClient(opts ClientOptions) *http.Client {
 				if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
 					return fmt.Errorf("%w: %s", ErrSSRFBlocked, host)
 				}
+				// 经自定义出站代理探测时禁止跨主域重定向，避免远端通过重定向诱导代理访问内网或未预期目标
+				if opts.Proxy != nil && len(via) > 0 && !sameParentDomain(via[0].URL.Hostname(), host) {
+					return fmt.Errorf("%w: cross-origin redirect to %s", ErrSSRFBlocked, host)
+				}
 			}
 			return nil
 		},
 	}
+}
+
+func sameParentDomain(a, b string) bool {
+	a = strings.TrimSuffix(strings.ToLower(a), ".")
+	b = strings.TrimSuffix(strings.ToLower(b), ".")
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ap := strings.Split(a, ".")
+	bp := strings.Split(b, ".")
+	if len(ap) < 2 || len(bp) < 2 {
+		return false
+	}
+	return ap[len(ap)-1] == bp[len(bp)-1] && ap[len(ap)-2] == bp[len(bp)-2]
 }
 
 // validateTargetURL 在发包前检查目标 URL 的协议与主机（防止非 HTTPS 或回环字面量）。

@@ -18,9 +18,11 @@ import { DEFAULT_ADMIN_PATH } from "../../shared/admin-path.ts";
 import { m } from "@/paraglide/messages.js";
 
 export const Route = createFileRoute("/setup")({
-  head: () => ({ meta: [{ title: m.setup_title() }] }),
   beforeLoad: async ({ context }) => ({
     initialized: (await context.queryClient.fetchQuery(authStateQuery)).initialized,
+  }),
+  head: ({ match }) => ({
+    meta: [{ title: match.context.initialized ? m.recover_title() : m.setup_title() }],
   }),
   component: SetupRoute,
 });

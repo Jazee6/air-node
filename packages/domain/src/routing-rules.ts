@@ -1,3 +1,5 @@
+import { isIpv4MappedIpv6, isValidIpCidr, parseIpv4Bytes, parseIpv6Groups } from "./ip.ts";
+
 export const BUILTIN_OUTBOUND_TAGS = ["direct", "block"] as const;
 export type BuiltinOutboundTag = (typeof BUILTIN_OUTBOUND_TAGS)[number];
 
@@ -95,9 +97,15 @@ export function compileNodeRoutingRules(
 
 /**
  * 自动判定 Xray routing.domainStrategy：
- * 节点第 3/4 层生效规则包含任意 ips 条件（IP/CIDR 或 geoip:）时切为 IPIfNonMatch，否则维持 AsIs。
+ * 1) 节点第 3/4 层生效规则包含任意 ips 条件（IP/CIDR 或 geoip:），或
+ * 2) 节点存在自定义出站且开启「屏蔽内网」（自定义出站缺少 freedom 的 finalRules，需解析域名使第 1/2 层 IP 规则生效）
+ * 时切为 IPIfNonMatch，否则维持 AsIs。
  */
-export function computeDomainStrategy(rules: readonly Pick<CompiledRoutingRule, "ips">[]): DomainStrategy {
+export function computeDomainStrategy(
+  rules: readonly Pick<CompiledRoutingRule, "ips">[],
+  options?: { hasCustomOutbounds?: boolean; blockPrivate?: boolean },
+): DomainStrategy {
+  if (options?.hasCustomOutbounds && options?.blockPrivate) return "IPIfNonMatch";
   return rules.some((r) => (r.ips?.length ?? 0) > 0) ? "IPIfNonMatch" : "AsIs";
 }
 
@@ -120,38 +128,85 @@ export function collectReferencedOutboundIds(
 }
 
 /**
- * 检查主机名或 IP 字面量是否为本机回环/未指定地址，用于拒绝 SOCKS/HTTP 出站指向本机。
+ * 检查主机名或 IP 字面量是否为本机回环/未指定地址，用于拒绝所有自定义出站指向本机。
+ * 使用严格的 RFC 4291 IPv6 解析以拦截 0::1、::0001、0:0:0:0:0:ffff:127.0.0.1 等变形写法。
  */
 export function isLoopbackHost(raw: string): boolean {
   let host = raw.trim().toLowerCase();
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   if (host.endsWith(".")) host = host.slice(0, -1);
+  if (!host) return false;
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (
-    host === "0.0.0.0" ||
-    host === "::" ||
-    host === "::1" ||
-    host === "0:0:0:0:0:0:0:1" ||
-    host === "0:0:0:0:0:0:0:0"
-  ) {
-    return true;
-  }
-  // IPv4 127.0.0.0/8 or 0.0.0.0/8
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+
+  const v4 = parseIpv4Bytes(host);
   if (v4) {
-    const a = Number(v4[1]);
-    return a === 127 || a === 0;
+    return v4[0] === 127 || v4[0] === 0;
   }
-  // IPv4-mapped IPv6 ::ffff:127.x.x.x or ::ffff:7fxx:xxxx
-  if (host.startsWith("::ffff:")) {
-    const tail = host.slice(7);
-    if (isLoopbackHost(tail)) return true;
-    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-    if (hex) {
-      const hi = parseInt(hex[1]!, 16);
-      const firstOctet = hi >> 8;
-      if (firstOctet === 127 || firstOctet === 0) return true;
+
+  const v6 = parseIpv6Groups(host);
+  if (v6) {
+    const firstSixZero = v6[0] === 0 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0 && v6[4] === 0 && v6[5] === 0;
+    // ::/128 或 ::1/128
+    if (firstSixZero && v6[6] === 0 && (v6[7] === 0 || v6[7] === 1)) return true;
+    // IPv4 映射 IPv6 (::ffff:127.0.0.0/104, ::ffff:0.0.0.0/104)
+    if (isIpv4MappedIpv6(v6)) {
+      const firstOctet = v6[6]! >> 8;
+      return firstOctet === 127 || firstOctet === 0;
+    }
+    // IPv4 兼容 IPv6 (::127.0.0.1, ::7f00:1)
+    if (firstSixZero) {
+      const firstOctet = v6[6]! >> 8;
+      if (firstOctet === 127) return true;
     }
   }
   return false;
+}
+
+const GEOSITE_PATTERN = /^geosite:[A-Za-z0-9_.-]+(?:@[A-Za-z0-9_.-]+)?$/;
+const GEOIP_PATTERN = /^geoip:!?[A-Za-z0-9_.-]+$/;
+const CONTROL_OR_SPACE = /[\s\x00-\x1f\x7f]/;
+
+/**
+ * 校验 Xray 路由规则中的单条 domain 匹配项，防止非法前缀或无效正则导致全节点 xray -test 失败。
+ * 支持：geosite:<name>[@attr]、domain:<host>、full:<host>、keyword:<text>、regexp:<expr> 或普通域名/子串。
+ */
+export function isValidRoutingDomain(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || s.length > 256 || CONTROL_OR_SPACE.test(s)) return false;
+  if (s.startsWith("geosite:")) return GEOSITE_PATTERN.test(s);
+  if (s.startsWith("regexp:")) {
+    const expr = s.slice(7);
+    if (!expr) return false;
+    try {
+      new RegExp(expr);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (s.startsWith("domain:") || s.startsWith("full:")) {
+    const host = s.slice(s.indexOf(":") + 1);
+    return (
+      host.length > 0 &&
+      host.length <= 253 &&
+      /^[A-Za-z0-9.-]+$/.test(host) &&
+      !host.startsWith(".") &&
+      !host.endsWith(".")
+    );
+  }
+  if (s.startsWith("keyword:")) {
+    return s.length > 8;
+  }
+  if (s.includes(":")) return false;
+  return /^[A-Za-z0-9._-]+$/.test(s);
+}
+
+/**
+ * 校验 Xray 路由规则中的单条 ip 匹配项：严格 IPv4/IPv6（含可选 CIDR）或 geoip:<name>。
+ */
+export function isValidRoutingIp(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || s.length > 256 || CONTROL_OR_SPACE.test(s)) return false;
+  if (s.startsWith("geoip:")) return GEOIP_PATTERN.test(s);
+  return isValidIpCidr(s);
 }

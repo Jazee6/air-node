@@ -42,4 +42,22 @@ export default defineConfig({
   resolve: {
     alias: { "@": path.resolve(import.meta.dirname, "./src/web") },
   },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              groups: [
+                {
+                  name: "paraglide",
+                  test: /paraglide/,
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
 });

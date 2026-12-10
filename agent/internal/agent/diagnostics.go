@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,9 @@ func (a *Agent) appliedStateCopy() *protocol.DesiredState {
 
 func (a *Agent) diagSecrets(state *protocol.DesiredState) []string {
 	var extra []string
+	if a.ID != nil && len(a.ID.PrivateKey) > 0 {
+		extra = append(extra, base64.RawURLEncoding.EncodeToString(a.ID.PrivateKey))
+	}
 	if p, ok := a.Xray.(xrayDiagProvider); ok {
 		if cfg := p.DiagProbe(); cfg != nil {
 			extra = append(extra, cfg.Password, cfg.Token)

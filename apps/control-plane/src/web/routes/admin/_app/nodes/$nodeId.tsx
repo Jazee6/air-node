@@ -99,7 +99,7 @@ function NodeDetailPage() {
       </div>
     );
   }
-  return <NodeView node={data} tab={tab ?? "overview"} />;
+  return <NodeView key={nodeId} node={data} tab={tab ?? "overview"} />;
 }
 
 function NodeView({ node, tab }: { node: NodeDetail; tab: NodeTab }) {
@@ -262,7 +262,7 @@ function NodeView({ node, tab }: { node: NodeDetail; tab: NodeTab }) {
       </PageHeader>
 
       {(criticalAlerts.length > 0 || node.enrolled || secondaryAlerts.length > 0) && (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3 empty:hidden">
           {criticalAlerts}
           {node.enrolled && <AgentUpgradeNotice node={node} />}
           {visibleSecondary}

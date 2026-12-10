@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy": "wrangler deploy --config dist/airnode/wrangler.json && wrangler d1 migrations apply DB --remote --config ../../wrangler.jsonc",
+    "deploy": "wrangler d1 migrations apply DB --remote --config ../../wrangler.jsonc && wrangler deploy --config dist/airnode/wrangler.json",
     "typecheck": "bun run i18n:compile && tsc -b",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",

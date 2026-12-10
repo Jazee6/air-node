@@ -134,6 +134,13 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("self-signed certificate: %w", err)
 	}
 	certs := &tlscert.ACME{Dir: filepath.Join(*stateDir, "tls")}
+	book, err := ledger.Open(filepath.Join(*stateDir, "ledger.db"))
+	if err != nil {
+		return fmt.Errorf("open usage ledger: %w", err)
+	}
+	// LIFO：先等待 Agent 退出并停止 Xray，最后再关闭本地账本，避免停机期间写盘竞争
+	defer book.Close()
+	log.Info("usage ledger opened", "epoch", book.Epoch())
 	mgr := &xray.Manager{
 		Installer:       &xray.Installer{Dir: filepath.Join(*stateDir, "xray"), ReleaseBase: *xrayRelease},
 		ConfigPath:      filepath.Join(*stateDir, "xray-config.json"),
@@ -143,12 +150,6 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		Certs:           certs,
 	}
 	defer mgr.Stop()
-	book, err := ledger.Open(filepath.Join(*stateDir, "ledger.db"))
-	if err != nil {
-		return fmt.Errorf("open usage ledger: %w", err)
-	}
-	defer book.Close()
-	log.Info("usage ledger opened", "epoch", book.Epoch())
 	a := &agent.Agent{
 		ID: id, StateDir: *stateDir, Xray: mgr, Log: log, AgentLogs: agentLogBuf, Ledger: book, Traffic: mgr, Online: mgr,
 		SelfSigned: &protocol.SelfSignedCertificate{PEM: cert.PEM, ServerName: cert.ServerName},

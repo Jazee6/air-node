@@ -16,6 +16,11 @@ jobs:
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.sum
+      - name: Test
+        working-directory: agent
+        run: |
+          go vet ./...
+          go test -race ./...
       - name: Build
         working-directory: agent
         env:
@@ -45,4 +50,10 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
+        run: |
+          flags=(--draft --generate-notes --verify-tag)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}"
+          gh release edit "$GITHUB_REF_NAME" --draft=false

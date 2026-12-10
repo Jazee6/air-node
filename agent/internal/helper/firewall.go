@@ -402,10 +402,11 @@ func (h *Helper) syncNft(ctx context.Context, rec *record, rs *nftRuleset, want 
 			fmt.Fprintf(&script, "delete rule %s %s %s handle %d\n", r.Family, r.Table, r.Chain, r.Handle)
 		}
 	}
-	// 删除不再有 input chain 的表中遗留的 AirNode chain
+	// 删除不再有 input chain 的表中遗留的 AirNode chain（先 flush 再 delete，兼容旧版 nftables/内核）
 	for _, c := range rs.chains {
 		if c.Name == nftChain && c.Table != hopTable && nftFamilyOK(c.Family) && nftName.MatchString(c.Table) &&
 			(empty || !tables[tableKey{c.Family, c.Table}]) {
+			fmt.Fprintf(&script, "flush chain %s %s %s\n", c.Family, c.Table, nftChain)
 			fmt.Fprintf(&script, "delete chain %s %s %s\n", c.Family, c.Table, nftChain)
 		}
 	}

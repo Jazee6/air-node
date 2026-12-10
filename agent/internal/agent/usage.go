@@ -84,6 +84,12 @@ func (a *Agent) usageLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// 优雅退出前做一次最终流量采集（Xray 此时仍运行），避免重启/升级丢失最多 10 秒用量
+			if !a.capped.Load() {
+				finalCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = a.collectUsage(finalCtx, a.appliedUsers(), a.Now())
+				cancel()
+			}
 			return
 		case ev := <-a.usageEvents:
 			switch {

@@ -4,6 +4,8 @@ import {
   compileNodeRoutingRules,
   computeDomainStrategy,
   isLoopbackHost,
+  isValidRoutingDomain,
+  isValidRoutingIp,
   type RoutingRuleRecord,
 } from "./routing-rules.ts";
 
@@ -99,6 +101,12 @@ describe("computeDomainStrategy", () => {
     expect(computeDomainStrategy([{}, { ips: ["geoip:cn"] }])).toBe("IPIfNonMatch");
     expect(computeDomainStrategy([{ ips: ["1.1.1.1/32"] }])).toBe("IPIfNonMatch");
   });
+
+  it("returns IPIfNonMatch when custom outbounds are present and blockPrivate is enabled", () => {
+    expect(computeDomainStrategy([], { hasCustomOutbounds: true, blockPrivate: true })).toBe("IPIfNonMatch");
+    expect(computeDomainStrategy([], { hasCustomOutbounds: true, blockPrivate: false })).toBe("AsIs");
+    expect(computeDomainStrategy([], { hasCustomOutbounds: false, blockPrivate: true })).toBe("AsIs");
+  });
 });
 
 describe("collectReferencedOutboundIds", () => {
@@ -120,16 +128,24 @@ describe("collectReferencedOutboundIds", () => {
 });
 
 describe("isLoopbackHost", () => {
-  it("identifies loopback hosts and addresses", () => {
+  it("identifies loopback hosts and RFC 4291 variants", () => {
     expect(isLoopbackHost("127.0.0.1")).toBe(true);
     expect(isLoopbackHost("127.255.0.1")).toBe(true);
     expect(isLoopbackHost("0.0.0.0")).toBe(true);
+    expect(isLoopbackHost("0.1.2.3")).toBe(true);
     expect(isLoopbackHost("::1")).toBe(true);
     expect(isLoopbackHost("[::1]")).toBe(true);
+    expect(isLoopbackHost("0::1")).toBe(true);
+    expect(isLoopbackHost("::0001")).toBe(true);
+    expect(isLoopbackHost("0000:0000:0000:0000:0000:0000:0000:0001")).toBe(true);
+    expect(isLoopbackHost("0000::0000")).toBe(true);
     expect(isLoopbackHost("localhost")).toBe(true);
     expect(isLoopbackHost("sub.localhost.")).toBe(true);
     expect(isLoopbackHost("::ffff:127.0.0.1")).toBe(true);
+    expect(isLoopbackHost("0:0:0:0:0:ffff:127.0.0.1")).toBe(true);
     expect(isLoopbackHost("::ffff:7f00:1")).toBe(true);
+    expect(isLoopbackHost("::ffff:0.0.0.0")).toBe(true);
+    expect(isLoopbackHost("::127.0.0.1")).toBe(true);
   });
 
   it("allows public hosts and non-loopback IPs", () => {
@@ -137,5 +153,37 @@ describe("isLoopbackHost", () => {
     expect(isLoopbackHost("proxy.example.com")).toBe(false);
     expect(isLoopbackHost("2606:4700::1")).toBe(false);
     expect(isLoopbackHost("10.0.0.1")).toBe(false);
+  });
+});
+
+describe("isValidRoutingDomain & isValidRoutingIp", () => {
+  it("validates Xray domain matchers", () => {
+    expect(isValidRoutingDomain("geosite:openai")).toBe(true);
+    expect(isValidRoutingDomain("geosite:google@cn")).toBe(true);
+    expect(isValidRoutingDomain("domain:example.com")).toBe(true);
+    expect(isValidRoutingDomain("full:api.example.com")).toBe(true);
+    expect(isValidRoutingDomain("keyword:openai")).toBe(true);
+    expect(isValidRoutingDomain("regexp:^.*\\.example\\.com$")).toBe(true);
+    expect(isValidRoutingDomain("example.com")).toBe(true);
+
+    expect(isValidRoutingDomain("")).toBe(false);
+    expect(isValidRoutingDomain("geosite:")).toBe(false);
+    expect(isValidRoutingDomain("regexp:[unclosed")).toBe(false);
+    expect(isValidRoutingDomain("unknown:foo")).toBe(false);
+    expect(isValidRoutingDomain("has space.com")).toBe(false);
+  });
+
+  it("validates Xray IP/CIDR and geoip matchers", () => {
+    expect(isValidRoutingIp("1.1.1.1")).toBe(true);
+    expect(isValidRoutingIp("10.0.0.0/8")).toBe(true);
+    expect(isValidRoutingIp("2606:4700::/32")).toBe(true);
+    expect(isValidRoutingIp("geoip:cn")).toBe(true);
+    expect(isValidRoutingIp("geoip:!cn")).toBe(true);
+
+    expect(isValidRoutingIp("999.1.1.1")).toBe(false);
+    expect(isValidRoutingIp("1.1.1.1/33")).toBe(false);
+    expect(isValidRoutingIp("::::/64")).toBe(false);
+    expect(isValidRoutingIp("geoip:")).toBe(false);
+    expect(isValidRoutingIp("not-an-ip")).toBe(false);
   });
 });

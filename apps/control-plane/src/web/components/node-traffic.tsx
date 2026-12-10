@@ -107,7 +107,7 @@ export function NodeTrafficSection({ node }: { node: NodeDetail }) {
           {percent === null ? (
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
               <span className="font-medium text-foreground tabular-nums">
-                {m.node_traffic()}：{formatBytes(t.bytes)} · {m.node_traffic_unlimited()}
+                {m.node_traffic()}: {formatBytes(t.bytes)} · {m.node_traffic_unlimited()}
               </span>
               <span className="text-muted-foreground">{meta}</span>
             </div>

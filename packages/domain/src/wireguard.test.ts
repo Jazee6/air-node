@@ -89,5 +89,25 @@ Endpoint = 162.159.192.1:2408
         `[Interface]\nPrivateKey = ${PRIV}\nAddress = 172.16.0.2/32\nMTU = 100\n[Peer]\nPublicKey = ${PUB}\nEndpoint = 1.2.3.4:51820`,
       ),
     ).toEqual({ ok: false, error: "invalid_mtu" });
+    expect(
+      parseWireGuardConfig(
+        `[Interface]\nPrivateKey = ${PRIV}\nAddress = ::::/128\n[Peer]\nPublicKey = ${PUB}\nEndpoint = 1.2.3.4:51820`,
+      ),
+    ).toEqual({ ok: false, error: "invalid_local_address" });
+    expect(
+      parseWireGuardConfig(
+        `[Interface]\nPrivateKey = ${PRIV}\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = ${PUB}\nEndpoint = [::::]:51820`,
+      ),
+    ).toEqual({ ok: false, error: "invalid_endpoint" });
+    expect(
+      parseWireGuardConfig(
+        `[Interface]\nPrivateKey = ${PRIV}\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = ${PUB}\nEndpoint = 127.0.0.1:51820`,
+      ),
+    ).toEqual({ ok: false, error: "invalid_endpoint" });
+    expect(
+      parseWireGuardConfig(
+        `[Interface]\nPrivateKey = ${PRIV}\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = ${PUB}\nEndpoint = [0::1]:51820`,
+      ),
+    ).toEqual({ ok: false, error: "invalid_endpoint" });
   });
 });

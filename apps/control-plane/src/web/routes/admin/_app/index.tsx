@@ -171,7 +171,7 @@ function OverviewContent() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <UserListCard title={m.overview_near_quota()} icon={<GaugeIcon />} users={data.nearQuota}>
           {(u) => {
-            const pct = Math.min(100, (u.usageBytes / Math.max(1, u.quotaBytes ?? 1)) * 100);
+            const pct = u.quotaBytes === 0 ? 100 : Math.min(100, (u.usageBytes / Math.max(1, u.quotaBytes ?? 1)) * 100);
             return (
               <div className="flex shrink-0 items-center gap-3">
                 <span className="text-xs text-muted-foreground tabular-nums">

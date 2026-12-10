@@ -61,9 +61,9 @@ describe("在线 IP 上限（V2-M2，ADR-0013）", () => {
     expect(v2Next.type).toBe("desired_state");
     expect(v2Next.state.ipLimit).toEqual({ graceSeconds: 45, cooldownSeconds: 90 });
 
-    const v1Next = await v1.box.next();
-    expect(v1Next.type).toBe("desired_state");
-    expect(v1Next.state.ipLimit).toBeUndefined();
+    // v1 节点未声明 ip-limit-v2：策略变更不会递增其 revision 或触发冗余推送
+    const v1Detail = (await (await call(`/api/admin/nodes/${v1.agent.nodeId}`, { cookie })).json()) as any;
+    expect(v1Detail.live.desiredRevision).toBe(v1.first.revision);
   });
 
   it("用户 maxOnlineIps 经 patch 下发并在 v1 Agent 裁剪，且在节点详情提示升级", async () => {

@@ -68,11 +68,13 @@ func (r *RingBuffer) Reset() {
 }
 
 var (
-	rePEMKey     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reUUID       = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	reURLCreds   = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+):([^/@\s]+)@`)
-	reAuthHeader = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic)\s+)([^\s"',;]+)`)
-	reKVSecret   = regexp.MustCompile(`(?i)("?(?:password|pass|secret|secretKey|privateKey|token|auth|credential|signature|x-airnode-signature)"?\s*[:=]\s*"?)([^\s"',}\]]+)`)
+	rePEMKey      = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	rePEMKeyStart = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*$`)
+	rePEMKeyEnd   = regexp.MustCompile(`(?s)^.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reUUID        = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	reURLCreds    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+):([^/@\s]+)@`)
+	reAuthHeader  = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic)\s+)([^\s"',;]+)`)
+	reKVSecret    = regexp.MustCompile(`(?i)("?(?:password|pass|secret|secretKey|privateKey|token|auth|credential|signature|x-airnode-signature)"?\s*[:=]\s*"?)([^\s"',}\]]+)`)
 )
 
 // Redact 在日志离开节点前脱敏凭据、UUID、私钥与认证信息，并截断至不超过 MaxDiagnosticLogBytes 字节。
@@ -85,6 +87,8 @@ func Redact(text string, extraSecrets []string) (redacted string, truncated bool
 		}
 	}
 	out = rePEMKey.ReplaceAllString(out, "[REDACTED-KEY]")
+	out = rePEMKeyStart.ReplaceAllString(out, "[REDACTED-KEY]")
+	out = rePEMKeyEnd.ReplaceAllString(out, "[REDACTED-KEY]")
 	out = reURLCreds.ReplaceAllString(out, "${1}[REDACTED]@")
 	out = reAuthHeader.ReplaceAllString(out, "${1}[REDACTED]")
 	out = reKVSecret.ReplaceAllString(out, "${1}[REDACTED]")

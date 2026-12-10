@@ -225,7 +225,7 @@ export function pendingRaw(entries: readonly UsageEntry[], periodStart: number):
 
 /**
  * 管理员查看用户详情时按需拉取（architecture §6 request_live_usage）：
- * 每个可达节点上未落库的实时增量与在线 IP 数。只给管理员使用——每个节点消耗 2 个 DO 请求。
+ * 每个可达节点上未落库的实时增量与在线 IP 数。只给管理员使用——合并为单次 DO RPC，每个节点仅消耗 1 个 DO 请求。
  */
 export async function userLive(
   env: Env,
@@ -256,11 +256,11 @@ export async function userLive(
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const result = await Promise.all(
     nodes.map(async (n): Promise<UserNodeLive> => {
-      const stub = nodeConnection(env, n.id);
-      const [info, entries] = await Promise.all([
-        stub.info().catch(() => null),
-        stub.liveUsage([user.id]).catch(() => null),
-      ]);
+      const res = await nodeConnection(env, n.id)
+        .infoWithLiveUsage([user.id])
+        .catch(() => null);
+      const info = res?.info ?? null;
+      const entries = res?.live ?? null;
       const online = info?.online ?? false;
       const ips = online ? info?.status?.onlineIps : undefined;
       const cooldown = online

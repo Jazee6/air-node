@@ -29,30 +29,32 @@ const (
 	nofile          = 1048576
 )
 
-const limitsContent = `# Managed by AirNode (airnode-agent helper). Revert from the AirNode admin UI.
-* soft nofile 1048576
-* hard nofile 1048576
-root soft nofile 1048576
-root hard nofile 1048576
-`
-
-const systemdLimitsContent = `# Managed by AirNode (airnode-agent helper). Revert from the AirNode admin UI.
-[Manager]
-DefaultLimitNOFILE=1048576
-`
+func (h *Helper) effectiveNofile() int {
+	limit := nofile
+	raw, err := os.ReadFile(h.path("/proc/sys/fs/nr_open"))
+	if err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && n > 0 && n < limit {
+			limit = n
+		}
+	}
+	return limit
+}
 
 func (h *Helper) resources(ctx context.Context, rec *record, enabled bool) protocol.HelperItem {
 	if !enabled {
 		return h.revertResources(ctx, rec)
 	}
-	if err := writeManaged(h.path(limitsConf), limitsContent); err != nil {
+	limit := h.effectiveNofile()
+	limitsBody := fmt.Sprintf("# Managed by AirNode (airnode-agent helper). Revert from the AirNode admin UI.\n* soft nofile %d\n* hard nofile %d\nroot soft nofile %d\nroot hard nofile %d\n", limit, limit, limit, limit)
+	systemdBody := fmt.Sprintf("# Managed by AirNode (airnode-agent helper). Revert from the AirNode admin UI.\n[Manager]\nDefaultLimitNOFILE=%d\n", limit)
+	if err := writeManaged(h.path(limitsConf), limitsBody); err != nil {
 		return failed(err)
 	}
-	if err := writeManaged(h.path(systemdLimitsConf), systemdLimitsContent); err != nil {
+	if err := writeManaged(h.path(systemdLimitsConf), systemdBody); err != nil {
 		return failed(err)
 	}
 	rec.Limits = true
-	msg := fmt.Sprintf("nofile %d", nofile)
+	msg := fmt.Sprintf("nofile %d", limit)
 	swap, err := h.ensureSwap(ctx, rec)
 	if err != nil {
 		return protocol.HelperItem{State: protocol.ItemFailed, Message: tail(msg+"; swap: "+err.Error(), 1000)}

@@ -163,10 +163,12 @@ function NodeEventBadge({ type }: { type: string }) {
       return <Badge variant="success">{m.node_event_cap_restored()}</Badge>;
     case "certificate.failed":
       return <Badge variant="destructive">{m.node_event_certificate_failed()}</Badge>;
+    case "node.online":
+      return <Badge variant="success">{m.node_event_online()}</Badge>;
     case "user.ip_limit_exceeded":
       return <Badge variant="warning">{m.node_event_ip_limit_exceeded()}</Badge>;
     default:
-      return <Badge variant="success">{m.node_event_online()}</Badge>;
+      return <Badge variant="secondary">{type}</Badge>;
   }
 }
 

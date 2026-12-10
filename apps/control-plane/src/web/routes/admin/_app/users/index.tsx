@@ -68,7 +68,6 @@ function UsersPage() {
 
   const groupNames = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
   const userNames = new Map((data ?? []).map((u) => [u.id, u.name]));
-  const selectedIds = (data ?? []).filter((u) => rowSelection[u.id]).map((u) => u.id);
 
   const filtered = useMemo(() => {
     if (!data) return [];
@@ -80,6 +79,8 @@ function UsersPage() {
       return user.name.toLowerCase().includes(q) || user.note.toLowerCase().includes(q);
     });
   }, [data, search, statusFilter, groupFilter]);
+
+  const selectedIds = filtered.filter((u) => rowSelection[u.id]).map((u) => u.id);
 
   const hasFilters = search.trim() !== "" || statusFilter !== "all" || groupFilter !== "all";
 
@@ -182,7 +183,8 @@ function UsersPage() {
       header: ({ column }) => <SortableHeader column={column} label={m.user_usage()} />,
       cell: ({ row }) => {
         const u = row.original;
-        const pct = u.quotaBytes === null ? null : Math.min(100, (u.usageBytes / Math.max(1, u.quotaBytes)) * 100);
+        const pct =
+          u.quotaBytes === null ? null : u.quotaBytes === 0 ? 100 : Math.min(100, (u.usageBytes / u.quotaBytes) * 100);
         return (
           <div className="flex min-w-36 flex-col gap-1">
             <span className="text-xs tabular-nums">
@@ -342,7 +344,11 @@ function UsersPage() {
           }
           renderMobileCard={(user, meta) => {
             const pct =
-              user.quotaBytes === null ? null : Math.min(100, (user.usageBytes / Math.max(1, user.quotaBytes)) * 100);
+              user.quotaBytes === null
+                ? null
+                : user.quotaBytes === 0
+                  ? 100
+                  : Math.min(100, (user.usageBytes / user.quotaBytes) * 100);
             return (
               <Card size="sm" className={meta.selected ? "ring-primary" : undefined}>
                 <CardContent className="flex flex-col gap-3">

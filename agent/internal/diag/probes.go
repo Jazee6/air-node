@@ -14,11 +14,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jazee6/air-node/agent/internal/nodetraffic"
 	"github.com/Jazee6/air-node/agent/internal/protocol"
@@ -262,6 +265,9 @@ func parseCertInfo(pemText string) *protocol.SelfCheckCertInfo {
 	if len(names) == 0 && cert.Subject.CommonName != "" {
 		names = []string{cert.Subject.CommonName}
 	}
+	if names == nil {
+		names = []string{}
+	}
 	if len(names) > 16 {
 		names = names[:16]
 	}
@@ -334,42 +340,50 @@ func RunOutboundPing(ctx context.Context, opts ClientOptions, targets ProbeTarge
 		opts.Timeout = 6 * time.Second
 	}
 	client := NewHTTPClient(opts)
+	defer client.CloseIdleConnections()
 
-	var connStart, reqStart time.Time
+	var traceMu sync.Mutex
+	var connStart time.Time
 	var connectMs, ttfbMs int64
 	var gotConn, gotTTFB bool
 
-	reqStart = time.Now()
+	reqStart := time.Now()
 	trace := &httptrace.ClientTrace{
 		ConnectStart: func(_, _ string) {
+			traceMu.Lock()
 			if connStart.IsZero() {
 				connStart = time.Now()
 			}
+			traceMu.Unlock()
 		},
 		ConnectDone: func(_, _ string, err error) {
+			traceMu.Lock()
 			if err == nil && !connStart.IsZero() && !gotConn {
 				connectMs = time.Since(connStart).Milliseconds()
 				gotConn = true
 			}
+			traceMu.Unlock()
 		},
 		GotFirstResponseByte: func() {
+			traceMu.Lock()
 			if !gotTTFB {
 				ttfbMs = time.Since(reqStart).Milliseconds()
 				gotTTFB = true
 			}
+			traceMu.Unlock()
 		},
 	}
 
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, targets.PingURL, nil)
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = truncateErrN(err, 400)
 		return out
 	}
 	req.Header.Set("User-Agent", probeUserAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		out.Error = truncateErr(err)
+		out.Error = truncateErrN(err, 400)
 		return out
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -378,13 +392,17 @@ func RunOutboundPing(ctx context.Context, opts ClientOptions, targets ProbeTarge
 	code := resp.StatusCode
 	out.StatusCode = &code
 	out.Reachable = code >= 200 && code < 500
-	if gotConn {
-		out.ConnectMs = &connectMs
+	traceMu.Lock()
+	cMs, hasConn := connectMs, gotConn
+	tMs, hasTTFB := ttfbMs, gotTTFB
+	traceMu.Unlock()
+	if hasConn {
+		out.ConnectMs = &cMs
 	}
-	if !gotTTFB {
-		ttfbMs = time.Since(reqStart).Milliseconds()
+	if !hasTTFB {
+		tMs = time.Since(reqStart).Milliseconds()
 	}
-	out.TTFBMs = &ttfbMs
+	out.TTFBMs = &tMs
 
 	// 顺带探测可见出口 IP（尽力而为，不覆盖主探测结果）
 	traceCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
@@ -417,12 +435,31 @@ func fetchTraceInfo(ctx context.Context, client *http.Client, traceURL string, a
 		}
 		switch k {
 		case "ip":
-			ip = strings.TrimSpace(v)
+			cand := strings.TrimSpace(v)
+			if addr, err := netip.ParseAddr(cand); err == nil {
+				norm := addr.Unmap().String()
+				if len(norm) <= 64 {
+					ip = norm
+				}
+			}
 		case "loc":
-			loc = strings.ToUpper(strings.TrimSpace(v))
+			cand := strings.ToUpper(strings.TrimSpace(v))
+			if len(cand) > 0 && len(cand) <= 32 && isValidLocCode(cand) {
+				loc = cand
+			}
 		}
 	}
 	return ip, loc
+}
+
+func isValidLocCode(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // RunStreamingUnlock 对 7 个预设流媒体与 AI 服务平台执行受控并发纯 Go 解锁探测。
@@ -431,6 +468,7 @@ func RunStreamingUnlock(ctx context.Context, opts ClientOptions, targets ProbeTa
 	clientOpts := opts
 	clientOpts.Timeout = StreamingItemTimeout
 	client := NewHTTPClient(clientOpts)
+	defer client.CloseIdleConnections()
 
 	platforms := []string{"netflix", "disney", "youtube", "openai", "claude", "tiktok", "gemini"}
 	items := make([]protocol.StreamingUnlockItem, len(platforms))
@@ -720,6 +758,7 @@ func RunSpeedtest(ctx context.Context, opts ClientOptions, targets ProbeTargets,
 	clientOpts := opts
 	clientOpts.Timeout = 0 // 由外层 totalCtx 与阶段 deadline 精确控制
 	client := NewHTTPClient(clientOpts)
+	defer client.CloseIdleConnections()
 
 	// 1. 下行测速：最多占总时长的 55%，字节上限 <= MaxDownloadBytes 且 <= MaxTotalBytes
 	downBudget := min(limits.MaxDownloadBytes, limits.MaxTotalBytes)
@@ -728,7 +767,7 @@ func RunSpeedtest(ctx context.Context, opts ClientOptions, targets ProbeTargets,
 		downURL = fmt.Sprintf(downURL, downBudget)
 	}
 	if err := validateTargetURL(downURL, opts.AllowLoopbackForTest); err != nil {
-		out.Error = err.Error()
+		out.Error = truncateErrN(err, 400)
 		return out, nil
 	}
 	downDur := time.Duration(float64(limits.MaxDuration) * 0.55)
@@ -740,17 +779,22 @@ func RunSpeedtest(ctx context.Context, opts ClientOptions, targets ProbeTargets,
 	downReq, err := http.NewRequestWithContext(downCtx, http.MethodGet, downURL, nil)
 	if err != nil {
 		cancelDown()
-		out.Error = err.Error()
+		out.Error = truncateErrN(err, 400)
 		return out, nil
 	}
 	downReq.Header.Set("User-Agent", probeUserAgent)
 	downResp, downErr := client.Do(downReq)
 	if downErr == nil {
-		n, _ := io.Copy(io.Discard, io.LimitReader(downResp.Body, downBudget))
+		if downResp.StatusCode >= 200 && downResp.StatusCode < 300 {
+			n, _ := io.Copy(io.Discard, io.LimitReader(downResp.Body, downBudget))
+			out.DownloadBytes = n
+		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(downResp.Body, 4096))
+			out.Error = fmt.Sprintf("download http_%d", downResp.StatusCode)
+		}
 		_ = downResp.Body.Close()
-		out.DownloadBytes = n
 	} else {
-		out.Error = truncateErr(downErr)
+		out.Error = truncateErrN(downErr, 400)
 	}
 	cancelDown()
 	out.DownloadMs = max(int64(1), time.Since(downStart).Milliseconds())
@@ -771,13 +815,22 @@ func RunSpeedtest(ctx context.Context, opts ClientOptions, targets ProbeTargets,
 				upReq.Header.Set("User-Agent", probeUserAgent)
 				upReq.Header.Set("Content-Type", "application/octet-stream")
 				upResp, upErr := client.Do(upReq)
+				sentBytes := cr.read.Load()
 				if upErr == nil {
 					_, _ = io.Copy(io.Discard, io.LimitReader(upResp.Body, 4096))
 					_ = upResp.Body.Close()
-				} else if out.Error == "" && cr.read == 0 {
-					out.Error = truncateErr(upErr)
+					if upResp.StatusCode >= 200 && upResp.StatusCode < 300 {
+						out.UploadBytes = sentBytes
+					} else if out.Error == "" {
+						out.Error = fmt.Sprintf("upload http_%d", upResp.StatusCode)
+					}
+				} else {
+					if totalCtx.Err() != nil && sentBytes > 0 {
+						out.UploadBytes = sentBytes
+					} else if out.Error == "" {
+						out.Error = truncateErrN(upErr, 400)
+					}
 				}
-				out.UploadBytes = cr.read
 				out.UploadMs = max(int64(1), time.Since(upStart).Milliseconds())
 				if out.UploadBytes > 0 {
 					out.UploadBps = float64(out.UploadBytes) / (float64(out.UploadMs) / 1000.0)
@@ -787,25 +840,27 @@ func RunSpeedtest(ctx context.Context, opts ClientOptions, targets ProbeTargets,
 	}
 
 	out.TotalBytes = out.DownloadBytes + out.UploadBytes
-	// 尽力获取出口 IP（不影响已完成的测速数据）
-	traceCtx, cancelTrace := context.WithTimeout(ctx, 2*time.Second)
-	defer cancelTrace()
-	if ip, _ := fetchTraceInfo(traceCtx, client, targets.TraceURL, opts.AllowLoopbackForTest); ip != "" {
-		out.ExitIP = ip
+	// 尽力获取出口 IP（受总时长上下文或最多 2s 限制，避免超出测速硬限）
+	if totalCtx.Err() == nil {
+		traceCtx, cancelTrace := context.WithTimeout(totalCtx, 2*time.Second)
+		defer cancelTrace()
+		if ip, _ := fetchTraceInfo(traceCtx, client, targets.TraceURL, opts.AllowLoopbackForTest); ip != "" {
+			out.ExitIP = ip
+		}
 	}
 	return out, nil
 }
 
-// countingZeroReader 以零拷贝固定缓冲流式生成零字节，并精确统计已发送字节数（受 limit 硬限）。
+// countingZeroReader 以零拷贝固定缓冲流式生成零字节，并原子统计已发送字节数（受 limit 硬限）。
 type countingZeroReader struct {
 	limit int64
-	read  int64
+	read  atomic.Int64
 }
 
 var zeroChunk [32 * 1024]byte
 
 func (r *countingZeroReader) Read(p []byte) (int, error) {
-	rem := r.limit - r.read
+	rem := r.limit - r.read.Load()
 	if rem <= 0 {
 		return 0, io.EOF
 	}
@@ -817,17 +872,32 @@ func (r *countingZeroReader) Read(p []byte) (int, error) {
 		n = len(zeroChunk)
 	}
 	copy(p[:n], zeroChunk[:n])
-	r.read += int64(n)
+	r.read.Add(int64(n))
 	return n, nil
 }
 
+// truncateErr 截断为 <= 256 个字符（合法 UTF-8，匹配 StreamingUnlockItem.detail 协议上限）。
 func truncateErr(err error) string {
+	return truncateErrN(err, 256)
+}
+
+func truncateErrN(err error, maxRunes int) string {
 	if err == nil {
 		return ""
 	}
 	s := strings.TrimSpace(err.Error())
-	if len(s) > 400 {
-		return s[:400] + "…"
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 1 {
+		return "…"
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes-1 {
+			return s[:i] + "…"
+		}
+		count++
 	}
 	return s
 }

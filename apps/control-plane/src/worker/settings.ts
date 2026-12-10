@@ -1,10 +1,17 @@
 import { eq, inArray } from "drizzle-orm";
+import * as v from "valibot";
 import { DEFAULT_ADMIN_PATH } from "../shared/admin-path.ts";
-import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from "../shared/notifications.ts";
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  NOTIFICATION_EVENT_TYPES,
+  type NotificationEventType,
+  type NotificationSettings,
+} from "../shared/notifications.ts";
 import {
   DEFAULT_IP_LIMIT_POLICY,
   DEFAULT_SETTINGS,
   type InstanceSettings,
+  IpLimitPolicy as IpLimitPolicySchema,
   type IpLimitPolicy,
 } from "../shared/settings.ts";
 import { getDb, schema } from "./db/index.ts";
@@ -60,12 +67,33 @@ export async function readAdminPath(d1: D1Database): Promise<string> {
   return (await readSetting<string>(d1, "adminPath")) ?? DEFAULT_ADMIN_PATH;
 }
 
+const VALID_NOTIFICATION_EVENTS = new Set<string>(NOTIFICATION_EVENT_TYPES);
+
 export async function readNotificationSettings(d1: D1Database): Promise<NotificationSettings> {
   const stored = await readSetting<Partial<NotificationSettings>>(d1, "notifications");
-  return { ...DEFAULT_NOTIFICATION_SETTINGS, ...stored };
+  if (!stored || typeof stored !== "object") return DEFAULT_NOTIFICATION_SETTINGS;
+  const rawEmail = stored.email && typeof stored.email === "object" ? stored.email : undefined;
+  const rawPush = stored.push && typeof stored.push === "object" ? stored.push : undefined;
+  const events = Array.isArray(stored.events)
+    ? stored.events.filter((e): e is NotificationEventType => typeof e === "string" && VALID_NOTIFICATION_EVENTS.has(e))
+    : DEFAULT_NOTIFICATION_SETTINGS.events;
+  return {
+    events,
+    aggregate: typeof stored.aggregate === "boolean" ? stored.aggregate : DEFAULT_NOTIFICATION_SETTINGS.aggregate,
+    email: {
+      enabled: typeof rawEmail?.enabled === "boolean" ? rawEmail.enabled : DEFAULT_NOTIFICATION_SETTINGS.email.enabled,
+      to: typeof rawEmail?.to === "string" ? rawEmail.to : DEFAULT_NOTIFICATION_SETTINGS.email.to,
+      from: typeof rawEmail?.from === "string" ? rawEmail.from : DEFAULT_NOTIFICATION_SETTINGS.email.from,
+    },
+    push: {
+      enabled: typeof rawPush?.enabled === "boolean" ? rawPush.enabled : DEFAULT_NOTIFICATION_SETTINGS.push.enabled,
+    },
+  };
 }
 
 export async function readIpLimitPolicy(d1: D1Database): Promise<IpLimitPolicy> {
   const stored = await readSetting<Partial<IpLimitPolicy>>(d1, "ipLimitPolicy");
-  return { ...DEFAULT_IP_LIMIT_POLICY, ...stored };
+  const merged = { ...DEFAULT_IP_LIMIT_POLICY, ...(stored && typeof stored === "object" ? stored : {}) };
+  const parsed = v.safeParse(IpLimitPolicySchema, merged);
+  return parsed.success ? parsed.output : DEFAULT_IP_LIMIT_POLICY;
 }

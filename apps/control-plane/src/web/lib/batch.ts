@@ -15,52 +15,73 @@ function chunk<T>(list: readonly T[], size: number): T[][] {
   return out;
 }
 
-/** 自动分片推送剩余受影响节点，保证单次 Worker 请求严格 ≤ 40 个 DO 子请求 */
-async function flushPendingPushes(pending: readonly string[]) {
+/** 自动分片推送剩余受影响节点，保证单次 Worker 请求严格 ≤ 40 个 DO 子请求，并返回推送失败明细 */
+async function flushPendingPushes(pending: readonly string[]): Promise<BatchFailure[]> {
   const unique = [...new Set(pending)];
+  const failed: BatchFailure[] = [];
   for (const part of chunk(unique, BATCH_DO_PUSH_LIMIT)) {
-    await unwrap(api.admin.nodes["batch-push"].$post({ json: { nodeIds: part } }));
+    try {
+      const res = (await unwrap(api.admin.nodes["batch-push"].$post({ json: { nodeIds: part } }))) as BatchResult;
+      failed.push(...res.failed);
+    } catch {
+      for (const id of part) failed.push({ id, reason: "push_failed" });
+    }
   }
+  return failed;
 }
 
-/** 批量用户操作：按 200 上限自动分片，并在受影响节点 > 40 时自动续推 */
+/** 批量用户操作：按 200 上限自动分片，并在受影响节点 > 40 时自动续推；部分分片失败时仍保留已生效结果 */
 export async function runUserBatch(ids: readonly string[], action: UserBatchAction): Promise<BatchResult> {
   const succeeded: string[] = [];
   const failed: BatchFailure[] = [];
   const pendingPush = new Set<string>();
+  const parts = chunk(ids, BATCH_USER_MAX);
 
-  for (const part of chunk(ids, BATCH_USER_MAX)) {
-    const res = (await unwrap(api.admin.users.batch.$post({ json: { ids: part, action } }))) as BatchResult;
-    succeeded.push(...res.succeeded);
-    failed.push(...res.failed);
-    if (res.pendingPushNodeIds) {
-      for (const nid of res.pendingPushNodeIds) pendingPush.add(nid);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    try {
+      const res = (await unwrap(api.admin.users.batch.$post({ json: { ids: part, action } }))) as BatchResult;
+      succeeded.push(...res.succeeded);
+      failed.push(...res.failed);
+      if (res.pendingPushNodeIds) {
+        for (const nid of res.pendingPushNodeIds) pendingPush.add(nid);
+      }
+    } catch (error) {
+      if (i === 0 && succeeded.length === 0) throw error;
+      for (const id of part) failed.push({ id, reason: "request_failed" });
     }
   }
 
   if (pendingPush.size > 0) {
-    await flushPendingPushes([...pendingPush]);
+    failed.push(...(await flushPendingPushes([...pendingPush])));
   }
   return { succeeded, failed };
 }
 
-/** 批量节点操作：按 40 上限自动分片，严格遵守单次请求 ≤ 40 个 DO 子请求约束 */
+/** 批量节点操作：按 40 上限自动分片，严格遵守单次请求 ≤ 40 个 DO 子请求约束；部分分片失败时仍保留已生效结果 */
 export async function runNodeBatch(ids: readonly string[], action: NodeBatchAction): Promise<BatchResult> {
   const succeeded: string[] = [];
   const failed: BatchFailure[] = [];
   const pendingPush = new Set<string>();
+  const parts = chunk(ids, BATCH_DO_PUSH_LIMIT);
 
-  for (const part of chunk(ids, BATCH_DO_PUSH_LIMIT)) {
-    const res = (await unwrap(api.admin.nodes.batch.$post({ json: { ids: part, action } }))) as BatchResult;
-    succeeded.push(...res.succeeded);
-    failed.push(...res.failed);
-    if (res.pendingPushNodeIds) {
-      for (const nid of res.pendingPushNodeIds) pendingPush.add(nid);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    try {
+      const res = (await unwrap(api.admin.nodes.batch.$post({ json: { ids: part, action } }))) as BatchResult;
+      succeeded.push(...res.succeeded);
+      failed.push(...res.failed);
+      if (res.pendingPushNodeIds) {
+        for (const nid of res.pendingPushNodeIds) pendingPush.add(nid);
+      }
+    } catch (error) {
+      if (i === 0 && succeeded.length === 0) throw error;
+      for (const id of part) failed.push({ id, reason: "request_failed" });
     }
   }
 
   if (pendingPush.size > 0) {
-    await flushPendingPushes([...pendingPush]);
+    failed.push(...(await flushPendingPushes([...pendingPush])));
   }
   return { succeeded, failed };
 }

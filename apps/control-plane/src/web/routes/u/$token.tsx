@@ -84,7 +84,9 @@ function PortalPage() {
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               {data.quotaBytes !== null && (
-                <Progress value={Math.min(100, (data.usageBytes / Math.max(1, data.quotaBytes)) * 100)}>
+                <Progress
+                  value={data.quotaBytes === 0 ? 100 : Math.min(100, (data.usageBytes / data.quotaBytes) * 100)}
+                >
                   <ProgressLabel>{m.user_usage()}</ProgressLabel>
                   <ProgressValue className="tabular-nums">
                     {() => `${formatBytes(data.usageBytes)} / ${formatBytes(data.quotaBytes!)}`}

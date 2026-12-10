@@ -24,7 +24,7 @@ export function NodeGroupDialog({
 }) {
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={group ? m.node_group_edit() : m.node_group_add()}>
-      <NodeGroupForm group={group} onDone={() => onOpenChange(false)} />
+      <NodeGroupForm key={group?.id ?? "new"} group={group} onDone={() => onOpenChange(false)} />
     </ResponsiveDialog>
   );
 }
@@ -36,7 +36,12 @@ function NodeGroupForm({ group, onDone }: { group?: NodeGroupItem; onDone: () =>
     defaultValues: { name: group?.name ?? "", nodeIds: group?.nodeIds ?? [] },
     validators: {
       onSubmit: v.object({
-        name: v.pipe(v.string(), v.trim(), v.nonEmpty(m.name_required()), v.maxLength(64)),
+        name: v.pipe(
+          v.string(),
+          v.trim(),
+          v.nonEmpty(m.name_required()),
+          v.maxLength(64, m.validation_max_length({ max: "64" })),
+        ),
         nodeIds: v.array(v.string()),
       }),
     },

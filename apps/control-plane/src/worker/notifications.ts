@@ -166,21 +166,28 @@ async function deliverImmediate(env: Env, ids: string[], now = Date.now()) {
     let channel: NotificationChannel;
     if (delivery.target === "email") {
       channel = "email";
+      if (!settings.email.enabled) {
+        await db.delete(d).where(eq(d.id, delivery.id));
+        continue;
+      }
       result = await sendEmail(env, settings, renderEmailPayload(input, ctx));
     } else {
       channel = "push";
+      if (!settings.push.enabled) {
+        await db.delete(d).where(eq(d.id, delivery.id));
+        continue;
+      }
       const device = deviceById.get(delivery.target.slice("push:".length));
-      result =
-        device && vapid
-          ? await pushTo(device, vapid, ctx.origin, renderPushPayload(input, ctx))
-          : { ok: false, error: "device_removed", gone: true };
+      if (!device) {
+        await db.delete(d).where(eq(d.id, delivery.id));
+        continue;
+      }
+      result = vapid
+        ? await pushTo(device, vapid, ctx.origin, renderPushPayload(input, ctx))
+        : { ok: false, error: "vapid_not_configured" };
       if (!result.ok && result.gone) {
-        if (device) {
-          deviceById.delete(device.id);
-          await removePushDevice(env.DB, device.id);
-        } else {
-          await db.delete(d).where(eq(d.id, delivery.id));
-        }
+        deviceById.delete(device.id);
+        await removePushDevice(env.DB, device.id);
         continue;
       }
     }
@@ -206,7 +213,7 @@ async function deliverAggregated(env: Env, settings: NotificationSettings, now =
     .select({ delivery: d, event: schema.events })
     .from(d)
     .innerJoin(schema.events, eq(d.eventId, schema.events.id))
-    .orderBy(asc(schema.events.createdAt), asc(d.id))
+    .orderBy(asc(d.createdAt), asc(d.id))
     .limit(AGGREGATE_READ_LIMIT);
   if (rows.length === 0) return;
 
@@ -245,22 +252,29 @@ async function deliverAggregated(env: Env, settings: NotificationSettings, now =
 
     if (target === "email") {
       channel = "email";
+      if (!settings.email.enabled) {
+        await deleteDeliveries(db, deliveryIds);
+        continue;
+      }
       result = await sendEmail(env, settings, renderEmailPayload(inputs, ctx));
     } else {
       channel = "push";
+      if (!settings.push.enabled) {
+        await deleteDeliveries(db, deliveryIds);
+        continue;
+      }
       const deviceId = target.slice("push:".length);
       const device = deviceById.get(deviceId);
-      result =
-        device && vapid
-          ? await pushTo(device, vapid, ctx.origin, renderPushPayload(inputs, ctx))
-          : { ok: false, error: "device_removed", gone: true };
+      if (!device) {
+        await deleteDeliveries(db, deliveryIds);
+        continue;
+      }
+      result = vapid
+        ? await pushTo(device, vapid, ctx.origin, renderPushPayload(inputs, ctx))
+        : { ok: false, error: "vapid_not_configured" };
       if (!result.ok && result.gone) {
-        if (device) {
-          deviceById.delete(device.id);
-          await removePushDevice(env.DB, device.id);
-        } else {
-          await deleteDeliveries(db, deliveryIds);
-        }
+        deviceById.delete(device.id);
+        await removePushDevice(env.DB, device.id);
         continue;
       }
     }

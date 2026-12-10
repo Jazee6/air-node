@@ -1,4 +1,4 @@
-import { currentPeriod, effectivePeriodStart, startOfDayAt, userStatus } from "@airnode/domain";
+import { currentPeriod, effectivePeriodStart, startOfDayAt, ulidMin, userStatus } from "@airnode/domain";
 import { isNotNull, lt } from "drizzle-orm";
 import { getDb, schema } from "./db/index.ts";
 import { reconcileCertificates } from "./certificates.ts";
@@ -22,11 +22,12 @@ export const EVENTS_RETENTION_MS = 90 * DAY_MS;
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
   switch (controller.cron) {
     case CRON_EVERY_5_MIN:
+      // 先完成周期切换与节点超限解除（可能写入领域事件入队），再执行通知聚合与重试投递
       await Promise.all([
         checkTransitions(env, controller.scheduledTime),
         checkNodePeriods(env, controller.scheduledTime),
-        retryNotifications(env),
       ]);
+      await retryNotifications(env);
       return;
     case CRON_DAILY: {
       const nodes = await enrolledNodeIds(env.DB);
@@ -62,19 +63,26 @@ export async function checkTransitions(env: Env, windowEnd: number) {
     const resetAt = u.usageResetAt?.getTime() ?? null;
     const period = currentPeriod(u.resetCycle, anchor, windowEnd, settings.timezone);
     const expiresAt = u.expiresAt?.getTime() ?? null;
-    if (inWindow(period.start)) {
-      const before = effectivePeriodStart(
-        u.resetCycle,
-        anchor,
-        period.start - 1,
-        settings.timezone,
-        resetAt !== null && resetAt < period.start ? resetAt : null,
-      );
+    const periodChanged = inWindow(period.start);
+    const expiredInWindow = inWindow(expiresAt);
+    if (periodChanged || expiredInWindow) {
+      const at =
+        periodChanged && expiredInWindow
+          ? Math.min(period.start, expiresAt!)
+          : periodChanged
+            ? period.start
+            : expiresAt!;
+      const before = periodChanged
+        ? effectivePeriodStart(
+            u.resetCycle,
+            anchor,
+            period.start - 1,
+            settings.timezone,
+            resetAt !== null && resetAt < period.start ? resetAt : null,
+          )
+        : effectivePeriodStart(u.resetCycle, anchor, windowEnd, settings.timezone, resetAt);
       const after = effectivePeriodStart(u.resetCycle, anchor, windowEnd, settings.timezone, resetAt);
-      candidates.push({ user: u, at: period.start, before, after });
-    } else if (inWindow(expiresAt)) {
-      const eff = effectivePeriodStart(u.resetCycle, anchor, windowEnd, settings.timezone, resetAt);
-      candidates.push({ user: u, at: expiresAt!, before: eff, after: eff });
+      candidates.push({ user: u, at, before, after });
     }
   }
   if (candidates.length === 0) return;
@@ -180,7 +188,7 @@ export async function pruneStaleRecords(d1: D1Database, now: number) {
   const cutoff = new Date(now);
   await db.batch([
     db.delete(schema.usageHourly).where(lt(schema.usageHourly.hour, now - HOURLY_RETENTION_MS)),
-    db.delete(schema.events).where(lt(schema.events.createdAt, new Date(now - EVENTS_RETENTION_MS))),
+    db.delete(schema.events).where(lt(schema.events.id, ulidMin(now - EVENTS_RETENTION_MS))),
     db.delete(schema.session).where(lt(schema.session.expiresAt, cutoff)),
     db.delete(schema.enrollmentToken).where(lt(schema.enrollmentToken.expiresAt, cutoff)),
     db.delete(schema.authChallenge).where(lt(schema.authChallenge.expiresAt, cutoff)),

@@ -4,19 +4,26 @@ import { Hono } from "hono";
 import * as v from "valibot";
 import { kindOf } from "../../shared/inbounds.ts";
 import { OutboundCreateInput, OutboundUpdateInput } from "../../shared/outbounds.ts";
-import { NodeDefaultOutboundInput, RoutingRuleInput, RoutingRuleReorderInput } from "../../shared/routing-policy.ts";
+import {
+  NodeDefaultOutboundInput,
+  RoutingRuleInput,
+  RoutingRulePatchInput,
+  RoutingRuleReorderInput,
+} from "../../shared/routing-policy.ts";
 import { getDb, schema } from "../db/index.ts";
-import { enrolledNodeIds, pushDesiredState } from "../desired-state.ts";
+import { enrolledNodeIds, nodeConnection, pushDesiredState } from "../desired-state.ts";
 import { vValidator } from "../lib/validator.ts";
 import {
   affectedNodesByOutbound,
   buildStoredConfig,
   type ChainStatus,
   checkRoutingDag,
+  isForeignKeyError,
   outboundReferences,
   presentOutbound,
   resolveOutbounds,
 } from "../outbounds.ts";
+import { chunks } from "../usage.ts";
 import type { AppEnv } from "../types.ts";
 
 const IdParam = v.object({ id: v.pipe(v.string(), v.minLength(1)) });
@@ -43,12 +50,20 @@ export const outboundRoutes = new Hono<AppEnv>()
     const [rows, nodes, inbounds, rules] = await Promise.all([
       db.select().from(schema.outbound).orderBy(asc(schema.outbound.createdAt)),
       db
-        .select({ id: schema.node.id, name: schema.node.name, defaultOutboundId: schema.node.defaultOutboundId })
+        .select({
+          id: schema.node.id,
+          name: schema.node.name,
+          defaultOutboundId: schema.node.defaultOutboundId,
+          publicIpv4: schema.node.publicIpv4,
+          publicIpv6: schema.node.publicIpv6,
+          dnsLabel: schema.node.dnsLabel,
+          dnsSyncedZone: schema.node.dnsSyncedZone,
+        })
         .from(schema.node),
-      db.select({ id: schema.inbound.id, name: schema.inbound.name }).from(schema.inbound),
+      db.select().from(schema.inbound),
       db.select({ outboundId: schema.routingRule.outboundId }).from(schema.routingRule),
     ]);
-    const resolved = await resolveOutbounds(c.env.DB, rows);
+    const resolved = await resolveOutbounds(c.env.DB, rows, { nodes, inbounds });
     const nodeNames = new Map(nodes.map((n) => [n.id, n.name]));
     const inboundNames = new Map(inbounds.map((i) => [i.id, i.name]));
     const refCounts = new Map<string, number>();
@@ -181,10 +196,10 @@ export const outboundRoutes = new Hono<AppEnv>()
       })
       .where(eq(schema.outbound.id, id));
 
-    // 先推目标落地节点（含新旧目标节点），再推所有引用源节点，避免切换瞬间认证失败
-    const landingNodes = [existing.targetNodeId, targetNodeId].filter((x): x is string => Boolean(x));
-    if (landingNodes.length > 0) {
-      await pushDesiredState(c.env, landingNodes);
+    // 先推目标节点（含新旧目标节点），再推所有引用源节点，避免切换瞬间认证失败
+    const targetNodes = [existing.targetNodeId, targetNodeId].filter((x): x is string => Boolean(x));
+    if (targetNodes.length > 0) {
+      await pushDesiredState(c.env, targetNodes);
     }
     const sources = await affectedNodesByOutbound(c.env.DB, id);
     if (sources.length > 0) {
@@ -192,7 +207,7 @@ export const outboundRoutes = new Hono<AppEnv>()
     }
     return c.json({ ok: true as const });
   })
-  /** 轮换受管链式出站的中继凭据：先推落地节点，再推所有引用源节点 */
+  /** 轮换受管链式出站的中继凭据：先推目标节点并等待 ack 确认生效，再推所有引用源节点；目标离线或失败则回滚拒绝 */
   .post("/outbounds/:id/rotate-credential", vValidator("param", IdParam), async (c) => {
     const { id } = c.req.valid("param");
     const db = getDb(c.env.DB);
@@ -201,11 +216,26 @@ export const outboundRoutes = new Hono<AppEnv>()
     if (existing.type !== "managed_chain" || !existing.targetNodeId) {
       return c.json({ error: "not_managed_chain" }, 400);
     }
+    const targetConn = nodeConnection(c.env, existing.targetNodeId);
+    const targetInfo = await targetConn.info();
+    if (!targetInfo.online) {
+      return c.json({ error: "target_node_offline" }, 409);
+    }
+    const nextCredential = crypto.randomUUID();
     await db
       .update(schema.outbound)
-      .set({ relayCredential: crypto.randomUUID(), updatedAt: new Date() })
+      .set({ relayCredential: nextCredential, updatedAt: new Date() })
       .where(eq(schema.outbound.id, id));
-    await pushDesiredState(c.env, [existing.targetNodeId]);
+    const ack = await targetConn.pushAndWaitAck(existing.targetNodeId);
+    if (!ack.ok) {
+      // 目标节点未确认生效：回滚中继凭据，避免与源节点凭据失步断链
+      await db
+        .update(schema.outbound)
+        .set({ relayCredential: existing.relayCredential, updatedAt: new Date() })
+        .where(eq(schema.outbound.id, id));
+      await pushDesiredState(c.env, [existing.targetNodeId]);
+      return c.json({ error: ack.error === "node_offline" ? "target_node_offline" : ack.error }, 409);
+    }
     const sources = await affectedNodesByOutbound(c.env.DB, id);
     if (sources.length > 0) {
       await pushDesiredState(c.env, sources);
@@ -225,7 +255,14 @@ export const outboundRoutes = new Hono<AppEnv>()
     if (references.nodes.length > 0 || references.rules.length > 0) {
       return c.json({ error: "outbound_in_use", references }, 409);
     }
-    await db.delete(schema.outbound).where(eq(schema.outbound.id, id));
+    try {
+      await db.delete(schema.outbound).where(eq(schema.outbound.id, id));
+    } catch (error) {
+      if (isForeignKeyError(error)) {
+        return c.json({ error: "outbound_in_use", references: await outboundReferences(db, id) }, 409);
+      }
+      throw error;
+    }
     if (existing.type === "managed_chain" && existing.targetNodeId) {
       await pushDesiredState(c.env, [existing.targetNodeId]);
     }
@@ -325,13 +362,19 @@ export const outboundRoutes = new Hono<AppEnv>()
     await pushDesiredState(c.env, nodeId ? [nodeId] : await enrolledNodeIds(c.env.DB));
     return c.json({ id }, 201);
   })
-  .patch("/routing-rules/:id", vValidator("param", IdParam), vValidator("json", RoutingRuleInput), async (c) => {
+  .patch("/routing-rules/:id", vValidator("param", IdParam), vValidator("json", RoutingRulePatchInput), async (c) => {
     const { id } = c.req.valid("param");
     const body = c.req.valid("json");
     const db = getDb(c.env.DB);
     const existing = await db.select().from(schema.routingRule).where(eq(schema.routingRule.id, id)).get();
     if (!existing) return c.json({ error: "not_found" }, 404);
     const nodeId = existing.nodeId;
+    if (body.nodeId !== undefined && body.nodeId !== nodeId) {
+      return c.json({ error: "node_id_mismatch" }, 400);
+    }
+    if (!nodeId && (body.match.inboundIds?.length ?? 0) > 0) {
+      return c.json({ error: "global_rule_no_inbound_match" }, 400);
+    }
     const outboundId = body.action === "outbound" ? (body.outboundId ?? null) : null;
 
     if (nodeId && body.match.inboundIds && body.match.inboundIds.length > 0) {
@@ -351,6 +394,32 @@ export const outboundRoutes = new Hono<AppEnv>()
         .where(eq(schema.outbound.id, outboundId))
         .get();
       if (!out) return c.json({ error: "outbound_not_found" }, 404);
+    }
+
+    // 从禁用切换为启用时，同样检查单节点生效规则条数上限（architecture §8）
+    if (body.enabled && !existing.enabled) {
+      const existingRules = await db
+        .select({ id: schema.routingRule.id, nodeId: schema.routingRule.nodeId, enabled: schema.routingRule.enabled })
+        .from(schema.routingRule)
+        .where(
+          nodeId
+            ? or(eq(schema.routingRule.nodeId, nodeId), isNull(schema.routingRule.nodeId))
+            : eq(schema.routingRule.enabled, true),
+        );
+      if (nodeId) {
+        const count = existingRules.filter((r) => r.enabled && r.id !== id).length;
+        if (count >= MAX_EFFECTIVE_RULES_PER_NODE) return c.json({ error: "too_many_rules" }, 409);
+      } else {
+        const globalCount = existingRules.filter((r) => r.nodeId === null && r.enabled && r.id !== id).length;
+        const maxPerNode = new Map<string, number>();
+        for (const r of existingRules) {
+          if (r.nodeId && r.enabled) maxPerNode.set(r.nodeId, (maxPerNode.get(r.nodeId) ?? 0) + 1);
+        }
+        const highestNode = Math.max(0, ...maxPerNode.values());
+        if (globalCount + highestNode >= MAX_EFFECTIVE_RULES_PER_NODE) {
+          return c.json({ error: "too_many_rules" }, 409);
+        }
+      }
     }
 
     const dag = await checkRoutingDag(db, {
@@ -402,8 +471,8 @@ export const outboundRoutes = new Hono<AppEnv>()
         .set({ priority: (idx + 1) * 10 })
         .where(and(eq(schema.routingRule.id, id), scopeCond)),
     );
-    if (stmts.length > 0) {
-      await db.batch(stmts as [(typeof stmts)[0], ...typeof stmts]);
+    for (const part of chunks(stmts, 100)) {
+      await db.batch(part as [(typeof part)[0], ...typeof part]);
     }
     await pushDesiredState(c.env, nodeId ? [nodeId] : await enrolledNodeIds(c.env.DB));
     return c.json({ ok: true as const });

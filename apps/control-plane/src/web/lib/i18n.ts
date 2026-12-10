@@ -44,6 +44,13 @@ export function chooseLocale(locale: Locale) {
 }
 
 export async function loadInstanceLocale() {
+  // 用户已手动选择过语言时（custom-user 优先于 custom-instance），无需在首屏阻塞等待实例默认语言
+  try {
+    const stored = localStorage.getItem(USER_LOCALE_KEY);
+    if (isLocale(stored)) return;
+  } catch {
+    // 忽略存储异常，继续拉取实例默认语言
+  }
   try {
     const res = await fetch("/api/public/settings");
     if (!res.ok) return;

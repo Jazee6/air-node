@@ -89,7 +89,10 @@ export const events = sqliteTable(
     payload: text("payload", { mode: "json" }).notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("events_type_idx").on(t.type, t.createdAt)],
+  (t) => [
+    index("events_type_idx").on(t.type, t.createdAt),
+    index("events_node_idx").on(sql`json_extract(${t.payload}, '$.nodeId')`, t.createdAt),
+  ],
 );
 
 // ---------------- 通知（ADR-0009） ----------------
@@ -130,72 +133,76 @@ export const notificationDelivery = sqliteTable(
 
 // ---------------- 节点 ----------------
 
-export const node = sqliteTable("node", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  /** Agent 登记时上报的主机名 */
-  hostname: text("hostname"),
-  /** 控制面凭 cf-connecting-ip 验真的公网 IPv4 地址（ADR-0010） */
-  publicIpv4: text("public_ipv4"),
-  /** 控制面凭 cf-connecting-ip 验真的公网 IPv6 地址（ADR-0010） */
-  publicIpv6: text("public_ipv6"),
-  /**
-   * 节点在 DNS Zone 中的随机标识：主机名为 <dnsLabel>.<zone>，经 CDN 的为 <dnsLabel>-cdn.<zone>。
-   * 随机生成而不用节点名称：证书透明度日志会公开所有签发的域名。
-   */
-  dnsLabel: text("dns_label").unique(),
-  /** 已成功同步直连 DNS 记录的 Zone ID；与当前 Zone 一致时 VLESS-Reality 订阅才切换到直连域名 */
-  dnsSyncedZone: text("dns_synced_zone"),
-  /** 最近一次证书签发 Workflow 实例（ADR-0002） */
-  certificateJobId: text("certificate_job_id"),
-  certificateJobAt: integer("certificate_job_at", { mode: "timestamp_ms" }),
-  trafficMultiplier: real("traffic_multiplier").notNull().default(1),
-  /** Ed25519 公钥（原始 32 字节，base64url）；未接入时为空 */
-  agentPublicKey: text("agent_public_key"),
-  enrolledAt: integer("enrolled_at", { mode: "timestamp_ms" }),
-  /** Agent 最近一次建立连接的时刻 */
-  lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
-  agentVersion: text("agent_version"),
-  xrayVersion: text("xray_version"),
-  os: text("os"),
-  arch: text("arch"),
-  /**
-   * 节点调优开关（ADR-0006），随期望状态下发。接入时按安装脚本是否带 --no-tune 初始化，
-   * 之后只由管理界面修改；M5 之前接入的节点默认全部关闭（保持安装时的样子）。
-   */
-  tuning: text("tuning", { mode: "json" })
-    .$type<TuningSwitches>()
-    .notNull()
-    .default(sql`'{"network":false,"resources":false,"timeSync":false,"firewall":false}'`),
-  /** 每次“重新应用”递增，让 helper 即使开关未变也重新执行 */
-  tuningGeneration: integer("tuning_generation").notNull().default(0),
-  /** helper 上报的、已生效的端口跳跃转发：订阅只在转发生效后才写入端口跳跃 */
-  activeHops: text("active_hops", { mode: "json" })
-    .$type<HopRule[]>()
-    .notNull()
-    .default(sql`'[]'`),
-  /** 节点流量上限（字节，ADR-0007），空表示不限（只统计） */
-  trafficCapBytes: integer("traffic_cap_bytes"),
-  /** 计费方向 */
-  trafficDirection: text("traffic_direction", { enum: ["out", "both", "max"] })
-    .$type<NodeTrafficDirection>()
-    .notNull()
-    .default("out"),
-  /** 节点的重置周期，与用户的重置周期互不相关 */
-  trafficResetCycle: text("traffic_reset_cycle", { mode: "json" })
-    .$type<ResetCycle>()
-    .notNull()
-    .default(sql`'{"type":"monthly","day":1}'`),
-  /** every(nDays) 的起算时刻；空表示从节点创建时刻起算 */
-  trafficPeriodAnchor: integer("traffic_period_anchor", { mode: "timestamp_ms" }),
-  /** 管理员对节点流量的最近一次校准，随期望状态下发；Agent 对同一个 id 只应用一次 */
-  trafficCalibration: text("traffic_calibration", { mode: "json" }).$type<NodeTrafficCalibration>(),
-  /** 节点默认出站（可空，空表示内置直连 direct） */
-  defaultOutboundId: text("default_outbound_id").references((): AnySQLiteColumn => outbound.id, {
-    onDelete: "restrict",
-  }),
-  createdAt: createdAt(),
-});
+export const node = sqliteTable(
+  "node",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    /** Agent 登记时上报的主机名 */
+    hostname: text("hostname"),
+    /** 控制面凭 cf-connecting-ip 验真的公网 IPv4 地址（ADR-0010） */
+    publicIpv4: text("public_ipv4"),
+    /** 控制面凭 cf-connecting-ip 验真的公网 IPv6 地址（ADR-0010） */
+    publicIpv6: text("public_ipv6"),
+    /**
+     * 节点在 DNS Zone 中的随机标识：主机名为 <dnsLabel>.<zone>，经 CDN 的为 <dnsLabel>-cdn.<zone>。
+     * 随机生成而不用节点名称：证书透明度日志会公开所有签发的域名。
+     */
+    dnsLabel: text("dns_label").unique(),
+    /** 已成功同步直连 DNS 记录的 Zone ID；与当前 Zone 一致时 VLESS-Reality 订阅才切换到直连域名 */
+    dnsSyncedZone: text("dns_synced_zone"),
+    /** 最近一次证书签发 Workflow 实例（ADR-0002） */
+    certificateJobId: text("certificate_job_id"),
+    certificateJobAt: integer("certificate_job_at", { mode: "timestamp_ms" }),
+    trafficMultiplier: real("traffic_multiplier").notNull().default(1),
+    /** Ed25519 公钥（原始 32 字节，base64url）；未接入时为空 */
+    agentPublicKey: text("agent_public_key"),
+    enrolledAt: integer("enrolled_at", { mode: "timestamp_ms" }),
+    /** Agent 最近一次建立连接的时刻 */
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+    agentVersion: text("agent_version"),
+    xrayVersion: text("xray_version"),
+    os: text("os"),
+    arch: text("arch"),
+    /**
+     * 节点调优开关（ADR-0006），随期望状态下发。接入时按安装脚本是否带 --no-tune 初始化，
+     * 之后只由管理界面修改；M5 之前接入的节点默认全部关闭（保持安装时的样子）。
+     */
+    tuning: text("tuning", { mode: "json" })
+      .$type<TuningSwitches>()
+      .notNull()
+      .default(sql`'{"network":false,"resources":false,"timeSync":false,"firewall":false}'`),
+    /** 每次“重新应用”递增，让 helper 即使开关未变也重新执行 */
+    tuningGeneration: integer("tuning_generation").notNull().default(0),
+    /** helper 上报的、已生效的端口跳跃转发：订阅只在转发生效后才写入端口跳跃 */
+    activeHops: text("active_hops", { mode: "json" })
+      .$type<HopRule[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    /** 节点流量上限（字节，ADR-0007），空表示不限（只统计） */
+    trafficCapBytes: integer("traffic_cap_bytes"),
+    /** 计费方向 */
+    trafficDirection: text("traffic_direction", { enum: ["out", "both", "max"] })
+      .$type<NodeTrafficDirection>()
+      .notNull()
+      .default("out"),
+    /** 节点的重置周期，与用户的重置周期互不相关 */
+    trafficResetCycle: text("traffic_reset_cycle", { mode: "json" })
+      .$type<ResetCycle>()
+      .notNull()
+      .default(sql`'{"type":"monthly","day":1}'`),
+    /** every(nDays) 的起算时刻；空表示从节点创建时刻起算 */
+    trafficPeriodAnchor: integer("traffic_period_anchor", { mode: "timestamp_ms" }),
+    /** 管理员对节点流量的最近一次校准，随期望状态下发；Agent 对同一个 id 只应用一次 */
+    trafficCalibration: text("traffic_calibration", { mode: "json" }).$type<NodeTrafficCalibration>(),
+    /** 节点默认出站（可空，空表示内置直连 direct） */
+    defaultOutboundId: text("default_outbound_id").references((): AnySQLiteColumn => outbound.id, {
+      onDelete: "restrict",
+    }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("node_default_outbound_idx").on(t.defaultOutboundId)],
+);
 
 /**
  * Agent 上报的节点流量（ADR-0007），每个 (节点, 周期) 一行：每小时一次，以及跨过预警线或上限时写入。
