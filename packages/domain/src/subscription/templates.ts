@@ -4,8 +4,8 @@ import type { TemplateFormat } from "./formats.ts";
  * 内置订阅模板：私网直连、国内直连、其余代理。规则集按需远程拉取，保持模板小巧（Worker CPU 10 ms 限制）。
  *
  * 目标客户端版本基线：
- * - mihomo：1.19+（使用 .mrs、fake-ip-filter-mode: rule、direct-nameserver-follow-policy）
- * - sing-box：1.14+（使用 http_clients、route.default_http_client、type: "local" DNS）
+ * - mihomo：1.19+（使用 .mrs、fake-ip-filter-mode: rule、fake-ip-range6、direct-nameserver-follow-policy）
+ * - sing-box：1.14+（使用 type: "fakeip" / "local" DNS、http_clients、route.default_http_client、action: "resolve"）
  * - Xray JSON：v2rayNG / Xray-core（v26.4.15+）
  *
  * 注入约定（管理员覆盖模板时同样适用）：
@@ -44,6 +44,7 @@ dns:
   respect-rules: true
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
+  fake-ip-range6: fc00::/18
   fake-ip-filter-mode: rule
   fake-ip-filter:
     - RULE-SET,private,real-ip
@@ -124,6 +125,7 @@ rule-providers:
 rules:
   - RULE-SET,private,DIRECT
   - RULE-SET,private-ip,DIRECT,no-resolve
+  - DST-PORT,853,REJECT
   - RULE-SET,cn,DIRECT
   - RULE-SET,geolocation-!cn,PROXY
   - RULE-SET,cn-ip,DIRECT
@@ -137,10 +139,16 @@ const singBox = {
       { type: "https", tag: "remote", server: "1.1.1.1", detour: "proxy" },
       { type: "https", tag: "local", server: "223.5.5.5" },
       { type: "local", tag: "system" },
+      { type: "fakeip", tag: "fakeip", inet4_range: "198.18.0.0/15", inet6_range: "fc00::/18" },
     ],
     rules: [
       { rule_set: ["geosite-private"], server: "system" },
       { rule_set: ["geosite-cn"], server: "local" },
+      {
+        domain_suffix: ["msftconnecttest.com", "msftncsi.com", "ntp.org", "time.windows.com", "time.apple.com"],
+        server: "local",
+      },
+      { query_type: ["A", "AAAA"], server: "fakeip" },
     ],
     final: "remote",
     strategy: "prefer_ipv4",
@@ -174,8 +182,10 @@ const singBox = {
       { action: "sniff" },
       { type: "logical", mode: "or", rules: [{ protocol: "dns" }, { port: 53 }], action: "hijack-dns" },
       { ip_is_private: true, outbound: "direct" },
+      { port: 853, action: "reject" },
       { rule_set: ["geosite-private", "geosite-cn"], outbound: "direct" },
       { rule_set: ["geosite-geolocation-!cn"], outbound: "proxy" },
+      { action: "resolve", server: "remote" },
       { rule_set: ["geoip-cn"], outbound: "direct" },
     ],
     rule_set: [
@@ -214,7 +224,7 @@ const singBox = {
     default_http_client: "direct",
   },
   experimental: {
-    cache_file: { enabled: true },
+    cache_file: { enabled: true, store_fakeip: true },
   },
 };
 
@@ -225,7 +235,7 @@ const xray = {
       "https://1.1.1.1/dns-query",
       "https://8.8.8.8/dns-query",
       {
-        address: "https+local://dns.alidns.com/dns-query",
+        address: "https+local://223.5.5.5/dns-query",
         domains: ["geosite:cn"],
         expectIPs: ["geoip:cn"],
         skipFallback: true,
@@ -245,21 +255,27 @@ const xray = {
       port: 10808,
       protocol: "socks",
       settings: { udp: true },
-      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true },
+      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] },
     },
     {
       tag: "http",
       listen: "127.0.0.1",
       port: 10809,
       protocol: "http",
-      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true },
+      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] },
     },
   ],
-  outbounds: [{ tag: "direct", protocol: "freedom" }],
+  outbounds: [
+    { tag: "direct", protocol: "freedom", settings: { domainStrategy: "UseIP" } },
+    { tag: "dns-out", protocol: "dns" },
+    { tag: "block", protocol: "blackhole" },
+  ],
   routing: {
     domainStrategy: "IPIfNonMatch",
     rules: [
+      { inboundTag: ["socks"], port: 53, outboundTag: "dns-out" },
       { ip: ["geoip:private"], outboundTag: "direct" },
+      { port: 853, outboundTag: "block" },
       { domain: ["geosite:private", "geosite:cn"], outboundTag: "direct" },
       { domain: ["geosite:geolocation-!cn"], outboundTag: "proxy" },
       { ip: ["geoip:cn"], outboundTag: "direct" },

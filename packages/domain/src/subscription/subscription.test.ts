@@ -330,11 +330,12 @@ describe("validateTemplate", () => {
     expect(validateTemplate("xray", BUILTIN_TEMPLATES.xray)).toBeNull();
   });
 
-  it("内置模板关键结构：私网直连、DNS 防环路、规则集同源直连下载与缓存", () => {
+  it("内置模板关键结构：私网直连、DNS 防环路与防泄漏、规则集同源直连下载与缓存", () => {
     const mh = parse(BUILTIN_TEMPLATES.mihomo) as any;
     expect(mh.profile).toEqual({ "store-selected": true, "store-fake-ip": true });
     expect(mh.sniffer.enable).toBe(true);
     expect(mh.dns["respect-rules"]).toBe(true);
+    expect(mh.dns["fake-ip-range6"]).toBe("fc00::/18");
     expect(mh.dns["fake-ip-filter-mode"]).toBe("rule");
     expect(mh.dns["proxy-server-nameserver"]).toEqual([
       "https://dns.alidns.com/dns-query",
@@ -357,6 +358,7 @@ describe("validateTemplate", () => {
     expect(mh.rules).toEqual([
       "RULE-SET,private,DIRECT",
       "RULE-SET,private-ip,DIRECT,no-resolve",
+      "DST-PORT,853,REJECT",
       "RULE-SET,cn,DIRECT",
       "RULE-SET,geolocation-!cn,PROXY",
       "RULE-SET,cn-ip,DIRECT",
@@ -365,9 +367,20 @@ describe("validateTemplate", () => {
 
     const sb = JSON.parse(BUILTIN_TEMPLATES["sing-box"]);
     expect(sb.dns.servers).toContainEqual({ type: "local", tag: "system" });
+    expect(sb.dns.servers).toContainEqual({
+      type: "fakeip",
+      tag: "fakeip",
+      inet4_range: "198.18.0.0/15",
+      inet6_range: "fc00::/18",
+    });
     expect(sb.dns.rules).toEqual([
       { rule_set: ["geosite-private"], server: "system" },
       { rule_set: ["geosite-cn"], server: "local" },
+      {
+        domain_suffix: ["msftconnecttest.com", "msftncsi.com", "ntp.org", "time.windows.com", "time.apple.com"],
+        server: "local",
+      },
+      { query_type: ["A", "AAAA"], server: "fakeip" },
     ]);
     expect(sb.outbounds.find((o: any) => o.tag === "auto")).toMatchObject({
       type: "urltest",
@@ -381,15 +394,17 @@ describe("validateTemplate", () => {
       { action: "sniff" },
       { type: "logical", mode: "or", rules: [{ protocol: "dns" }, { port: 53 }], action: "hijack-dns" },
       { ip_is_private: true, outbound: "direct" },
+      { port: 853, action: "reject" },
       { rule_set: ["geosite-private", "geosite-cn"], outbound: "direct" },
       { rule_set: ["geosite-geolocation-!cn"], outbound: "proxy" },
+      { action: "resolve", server: "remote" },
       { rule_set: ["geoip-cn"], outbound: "direct" },
     ]);
     for (const rs of sb.route.rule_set) {
       expect(rs.url).toMatch(/^https:\/\/fastly\.jsdelivr\.net\/gh\/MetaCubeX\/meta-rules-dat@sing\//);
       expect(rs.update_interval).toBe("1d");
     }
-    expect(sb.experimental).toEqual({ cache_file: { enabled: true } });
+    expect(sb.experimental).toEqual({ cache_file: { enabled: true, store_fakeip: true } });
 
     const xr = JSON.parse(BUILTIN_TEMPLATES.xray);
     expect(xr.dns.disableFallbackIfMatch).toBe(true);
@@ -397,7 +412,7 @@ describe("validateTemplate", () => {
       "https://1.1.1.1/dns-query",
       "https://8.8.8.8/dns-query",
       {
-        address: "https+local://dns.alidns.com/dns-query",
+        address: "https+local://223.5.5.5/dns-query",
         domains: ["geosite:cn"],
         expectIPs: ["geoip:cn"],
         skipFallback: true,
@@ -408,9 +423,16 @@ describe("validateTemplate", () => {
         skipFallback: true,
       },
     ]);
-    expect(xr.outbounds).toEqual([{ tag: "direct", protocol: "freedom" }]);
+    expect(xr.inbounds.every((i: any) => i.sniffing.enabled && !i.sniffing.routeOnly)).toBe(true);
+    expect(xr.outbounds).toEqual([
+      { tag: "direct", protocol: "freedom", settings: { domainStrategy: "UseIP" } },
+      { tag: "dns-out", protocol: "dns" },
+      { tag: "block", protocol: "blackhole" },
+    ]);
     expect(xr.routing.rules).toEqual([
+      { inboundTag: ["socks"], port: 53, outboundTag: "dns-out" },
       { ip: ["geoip:private"], outboundTag: "direct" },
+      { port: 853, outboundTag: "block" },
       { domain: ["geosite:private", "geosite:cn"], outboundTag: "direct" },
       { domain: ["geosite:geolocation-!cn"], outboundTag: "proxy" },
       { ip: ["geoip:cn"], outboundTag: "direct" },
