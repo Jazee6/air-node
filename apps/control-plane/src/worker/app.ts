@@ -2,7 +2,6 @@ import { Hono } from "hono";
 import { adminRoutes } from "./routes/admin.ts";
 import { agentRoutes } from "./routes/agent.ts";
 import { authRoutes } from "./routes/auth.ts";
-import { installRoutes } from "./routes/install.ts";
 import { portalRoutes } from "./routes/portal.ts";
 import { publicRoutes } from "./routes/public.ts";
 import { setupRoutes } from "./routes/setup.ts";
@@ -37,7 +36,6 @@ export const app = new Hono<AppEnv>()
   .route("/api", api)
   .route("/agent", agentRoutes)
   .route("/s", subscriptionRoutes)
-  .route("/", installRoutes)
   .all("/api/*", (c) => c.json({ error: "not_found" }, 404))
   .all("/agent/*", (c) => c.json({ error: "not_found" }, 404))
   // 页面与静态文件（ADR-0008）

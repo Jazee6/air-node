@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import signatureFixture from "../../../packages/protocol/fixtures/crypto/ed25519-signature.json";
 import { verifyEd25519 } from "../src/worker/lib/crypto.ts";
 import { TestAgent, hello, inbox } from "./agent-helpers.ts";
-import { ORIGIN, call, setupAdmin } from "./helpers.ts";
+import { call, setupAdmin } from "./helpers.ts";
 
 describe("Ed25519 跨语言签名", () => {
   it("Worker 能验证 Go Agent 生成的签名（共享 fixture）", async () => {
@@ -42,13 +42,8 @@ describe("节点接入", () => {
     expect(list[0]).not.toHaveProperty("agentPublicKey");
   });
 
-  it("安装脚本嵌入控制面地址", async () => {
-    const res = await call("/install.sh");
-    expect(res.status).toBe(200);
-    const script = await res.text();
-    expect(script).toContain(`SERVER="${ORIGIN}"`);
-    expect(script).toContain("AmbientCapabilities=CAP_NET_BIND_SERVICE");
-    expect(script).not.toContain("__AIRNODE_");
+  it("控制面不对外提供安装脚本（脚本随 GitHub Release 发布）", async () => {
+    expect((await call("/install.sh")).status).toBe(404);
   });
 
   it("用错误的令牌接入被拒绝", async () => {

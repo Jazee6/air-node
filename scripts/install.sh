@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# AirNode 节点安装脚本，由控制面渲染下发：
-#   curl -fsSL <控制面>/install.sh | sudo bash -s -- --token <接入令牌>
+# AirNode 节点安装脚本，作为 GitHub Release 附件发布（控制面不对外提供脚本）：
+#   curl -fsSL https://github.com/Jazee6/air-node/releases/latest/download/install.sh | sudo bash -s -- --server <控制面地址> --token <接入令牌>
 # 卸载：
-#   curl -fsSL <控制面>/install.sh | sudo bash -s -- --uninstall
+#   curl -fsSL https://github.com/Jazee6/air-node/releases/latest/download/install.sh | sudo bash -s -- --uninstall
 set -euo pipefail
 
-SERVER="__AIRNODE_SERVER__"
-RELEASE_BASE="__AIRNODE_RELEASE_BASE__"
+# Agent 发布附件的下载前缀；Release 工作流发布时把它固定为本次版本的地址，保证脚本与二进制同版本
+RELEASE_BASE="https://github.com/Jazee6/air-node/releases/latest/download"
+PROJECT_URL="https://github.com/Jazee6/air-node"
 
 AIRNODE_USER="airnode"
 STATE_DIR="/var/lib/airnode"
@@ -17,6 +18,7 @@ HELPER_PATH="/etc/systemd/system/airnode-helper.path"
 HELPER_TIMER="/etc/systemd/system/airnode-helper.timer"
 HELPER_DIR="/var/lib/airnode-helper"
 
+SERVER=""
 TOKEN=""
 BINARY_URL=""
 ACTION="install"
@@ -33,8 +35,9 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<EOF
-Usage: install.sh [--token TOKEN] [--binary-url URL] [--uninstall]
+Usage: install.sh [--server URL --token TOKEN] [--binary-url URL] [--no-tune] [--uninstall]
 
+  --server URL        AirNode control plane URL, e.g. https://panel.example.com (required with --token)
   --token TOKEN       enrollment token shown in the AirNode admin UI
   --binary-url URL    download airnode-agent from URL instead of GitHub Releases
   --no-tune           do not apply node tuning (network, swap and limits, time sync, firewall);
@@ -45,6 +48,9 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --server)
+      [ $# -ge 2 ] || die "--server requires a value"
+      SERVER="$2"; shift 2 ;;
     --token)
       [ $# -ge 2 ] || die "--token requires a value"
       TOKEN="$2"; shift 2 ;;
@@ -57,6 +63,16 @@ while [ $# -gt 0 ]; do
     *) usage >&2; die "unknown option: $1" ;;
   esac
 done
+
+if [ -n "$TOKEN" ]; then
+  [ -n "$SERVER" ] || die "--server is required with --token"
+  case "$SERVER" in
+    https://*|http://*) ;;
+    *) die "--server must be an http(s) URL: $SERVER" ;;
+  esac
+  # 去掉末尾的 /，与控制面的 origin 保持一致
+  while [ "${SERVER%/}" != "$SERVER" ]; do SERVER="${SERVER%/}"; done
+fi
 
 [ "$(id -u)" -eq 0 ] || die "please run as root (use sudo)"
 command -v systemctl >/dev/null 2>&1 || die "systemd is required"
@@ -248,7 +264,7 @@ install_helper_units() {
   cat >"$HELPER_SERVICE" <<EOF
 [Unit]
 Description=AirNode helper (node tuning, firewall and port hopping)
-Documentation=$SERVER
+Documentation=$PROJECT_URL
 After=network-online.target nftables.service firewalld.service ufw.service
 Wants=network-online.target
 
@@ -300,7 +316,7 @@ install_unit() {
   cat >"$UNIT" <<EOF
 [Unit]
 Description=AirNode Agent
-Documentation=$SERVER
+Documentation=$PROJECT_URL
 After=network-online.target
 Wants=network-online.target
 

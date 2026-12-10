@@ -36,7 +36,12 @@ jobs:
             tar -czf "../dist/airnode-agent-linux-$arch.tar.gz" -C "$stage" airnode-agent
             rm -rf "$stage"
           done
-          cd ../dist && sha256sum airnode-agent-linux-*.tar.gz > SHA256SUMS
+          # 安装脚本随 Release 发布（控制面不对外提供脚本），下载前缀固定为本次版本，保证脚本与二进制同版本
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          sed "s|^RELEASE_BASE=.*|RELEASE_BASE=\"${base}\"|" ../scripts/install.sh > ../dist/install.sh
+          grep -qxF "RELEASE_BASE=\"${base}\"" ../dist/install.sh
+          bash -n ../dist/install.sh
+          cd ../dist && sha256sum airnode-agent-linux-*.tar.gz install.sh > SHA256SUMS
       - name: Sign manifest
         # 发布清单用 Ed25519 签名，helper 用内嵌的公钥（agent/internal/release/trusted_keys.txt）验签后才会自升级。
         # 缺少 AGENT_SIGNING_KEY 时发布失败；签名后立即用内嵌公钥验证，避免私钥与公钥不匹配的发布。

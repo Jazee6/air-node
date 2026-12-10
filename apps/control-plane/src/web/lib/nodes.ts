@@ -3,6 +3,7 @@ import type { InferResponseType } from "hono/client";
 import { formatBytes } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
 import type { InboundKind } from "../../shared/inbounds.ts";
+import { INSTALL_SCRIPT_URL } from "../../shared/release.ts";
 import { api, unwrap } from "./api.ts";
 
 export const nodesQuery = queryOptions({
@@ -67,11 +68,11 @@ export function inboundDetails(inbound: InboundItem): string {
 }
 
 export function installCommand(token: string): string {
-  return `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- --token ${token}`;
+  return `curl -fsSL ${INSTALL_SCRIPT_URL} | sudo bash -s -- --server ${location.origin} --token ${token}`;
 }
 
 export function uninstallCommand(): string {
-  return `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- --uninstall`;
+  return `curl -fsSL ${INSTALL_SCRIPT_URL} | sudo bash -s -- --uninstall`;
 }
 
 export type NodeState = "online" | "offline" | "pending" | "over_cap";
