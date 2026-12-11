@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import type { ColumnDef, RowSelectionState } from "@tanstack/react-table";
 import {
+  FunnelXIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
@@ -264,16 +265,24 @@ function NodesPage() {
             </SelectContent>
           </Select>
           {hasFilters && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setSearch("");
-                setStatusFilter("all");
-              }}
-            >
-              {m.filter_reset()}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={m.filter_reset()}
+                    onClick={() => {
+                      setSearch("");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    <FunnelXIcon />
+                  </Button>
+                }
+              />
+              <TooltipContent>{m.filter_reset()}</TooltipContent>
+            </Tooltip>
           )}
           <Button className="ml-auto" onClick={() => setCreating(true)}>
             <PlusIcon />

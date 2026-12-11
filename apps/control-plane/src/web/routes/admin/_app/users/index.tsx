@@ -3,6 +3,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import type { ColumnDef, RowSelectionState } from "@tanstack/react-table";
 import {
   ExternalLinkIcon,
+  FunnelXIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
@@ -281,17 +282,25 @@ function UsersPage() {
             </Select>
           )}
           {hasFilters && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setSearch("");
-                setStatusFilter("all");
-                setGroupFilter("all");
-              }}
-            >
-              {m.filter_reset()}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={m.filter_reset()}
+                    onClick={() => {
+                      setSearch("");
+                      setStatusFilter("all");
+                      setGroupFilter("all");
+                    }}
+                  >
+                    <FunnelXIcon />
+                  </Button>
+                }
+              />
+              <TooltipContent>{m.filter_reset()}</TooltipContent>
+            </Tooltip>
           )}
           <Button className="ml-auto" onClick={() => setCreating(true)}>
             <PlusIcon />
