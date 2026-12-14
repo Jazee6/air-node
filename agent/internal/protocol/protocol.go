@@ -365,8 +365,9 @@ type Status struct {
 	Net    Net        `json:"net"`
 	Uptime float64    `json:"uptime"`
 	Xray   XrayStatus `json:"xray"`
-	// OnlineIPs 是每个用户的在线 IP 数（只含有在线 IP 的用户）
-	OnlineIPs map[string]int `json:"onlineIps,omitempty"`
+	// OnlineIPs 是每个用户的在线 IP 数（只含有在线 IP 的用户）；
+	// nil 表示未采集或查询失败（序列化时省略），指向空 map 表示当前无在线 IP（序列化为 {}）。
+	OnlineIPs *map[string]int `json:"onlineIps,omitempty"`
 	// IPLimitedUsers 是当前处于在线 IP 上限冷却暂停中的用户摘要（ip-limit-v2）
 	IPLimitedUsers []IPLimitedUser `json:"ipLimitedUsers,omitempty"`
 	// Helper 是 helper 最近一次执行的结果；helper 从未运行时为 nil

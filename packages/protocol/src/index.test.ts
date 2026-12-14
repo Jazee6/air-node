@@ -162,6 +162,16 @@ describe("消息校验", () => {
     expect(v.safeParse(AgentMessage, oversize).success).toBe(false);
   });
 
+  it("status 允许空 onlineIps 对象与省略 onlineIps 字段", () => {
+    const empty = structuredClone(fixture("status.json")) as any;
+    empty.onlineIps = {};
+    expect(v.safeParse(AgentMessage, empty).success).toBe(true);
+
+    const omitted = structuredClone(fixture("status.json")) as any;
+    delete omitted.onlineIps;
+    expect(v.safeParse(AgentMessage, omitted).success).toBe(true);
+  });
+
   it("签名内容为 nodeId|timestamp|path", () => {
     expect(signingPayload("n1", 1700000000, "/agent/v1/connect")).toBe("n1|1700000000|/agent/v1/connect");
   });

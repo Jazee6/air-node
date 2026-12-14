@@ -693,18 +693,18 @@ func (a *Agent) status(ctx context.Context) protocol.Status {
 		cancel()
 		if err != nil {
 			a.Log.Warn("query online ips", "err", err)
-		}
-		// 只上报期望状态中的用户：控制面按用户 ID 校验，一个异常的 key 会让整条状态被丢弃
-		users := a.appliedUsers()
-		for email, n := range ips {
-			id := xray.UserIDFromEmail(email)
-			if _, ok := users[id]; !ok {
-				continue
+		} else {
+			online := map[string]int{}
+			// 只上报期望状态中的用户：控制面按用户 ID 校验，一个异常的 key 会让整条状态被丢弃
+			users := a.appliedUsers()
+			for email, n := range ips {
+				id := xray.UserIDFromEmail(email)
+				if _, ok := users[id]; !ok {
+					continue
+				}
+				online[id] += n
 			}
-			if st.OnlineIPs == nil {
-				st.OnlineIPs = map[string]int{}
-			}
-			st.OnlineIPs[id] += n
+			st.OnlineIPs = &online
 		}
 	}
 	if a.ipLimiter != nil {

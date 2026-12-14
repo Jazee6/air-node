@@ -282,6 +282,45 @@ describe("流量视图", () => {
     ws.close();
   });
 
+  it("在线 IP 为空或省略时返回 0，尚无 status 或离线时返回 null", async () => {
+    const { ws, box, agent, userId } = await setupUser();
+    const fetchLive = async () => {
+      const pending = call(`/api/admin/users/${userId}/live`, { cookie });
+      let req = await box.next();
+      while (req.type !== "request_live_usage") req = await box.next();
+      ws.send(JSON.stringify({ type: "live_usage", id: `lu-${req.id}`, requestId: req.id, entries: [] }));
+      return (await (await pending).json()) as any;
+    };
+
+    // 刚连接尚未收到 status：返回 null（前端显示 —）
+    expect((await fetchLive()).nodes[0]).toMatchObject({ id: agent.nodeId, online: true, onlineIps: null });
+
+    const baseStatus = {
+      type: "status",
+      at: Date.now(),
+      cpu: 1,
+      memory: { total: 1, used: 1 },
+      load: [0, 0, 0],
+      net: { rxBps: 0, txBps: 0 },
+      uptime: 1,
+      xray: { running: true, version: "v26.11.9" },
+    };
+
+    // 旧版 Agent 无在线 IP 时省略 onlineIps 字段：按 0 处理
+    ws.send(JSON.stringify({ ...baseStatus, id: "01JDV7Q4ZB8M6N1K2P3R4S5T78" }));
+    expect((await fetchLive()).nodes[0]).toMatchObject({ id: agent.nodeId, online: true, onlineIps: 0 });
+
+    // 新版 Agent 无在线 IP 时上报空对象 {}：按 0 处理
+    ws.send(JSON.stringify({ ...baseStatus, id: "01JDV7Q4ZB8M6N1K2P3R4S5T79", onlineIps: {} }));
+    expect((await fetchLive()).nodes[0]).toMatchObject({ id: agent.nodeId, online: true, onlineIps: 0 });
+
+    // 节点离线：返回 null（前端显示 —）
+    ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+    const offline = (await (await call(`/api/admin/users/${userId}/live`, { cookie })).json()) as any;
+    expect(offline.nodes[0]).toMatchObject({ id: agent.nodeId, online: false, onlineIps: null });
+  });
+
   it("总览与门户趋势", async () => {
     const { ws, box, userId, periodStart } = await setupUser({ quotaBytes: GiB });
     ws.send(flush("ov", [{ userId, periodStart, rawUp: 0, rawDown: 900 * MiB }]));

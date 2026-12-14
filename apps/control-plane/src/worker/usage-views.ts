@@ -210,7 +210,7 @@ export type UserNodeLive = {
   id: string;
   name: string;
   online: boolean;
-  /** 在线 IP 数；节点离线或 Agent 未上报时为 null */
+  /** 在线 IP 数；节点离线或尚未收到状态上报时为 null */
   onlineIps: number | null;
   /** 当前在该节点上处于在线 IP 上限冷却暂停的摘要（读 DO status，不落 D1） */
   ipLimitCooldown: { until: number; activeIps: number; limit: number } | null;
@@ -262,15 +262,15 @@ export async function userLive(
       const info = res?.info ?? null;
       const entries = res?.live ?? null;
       const online = info?.online ?? false;
-      const ips = online ? info?.status?.onlineIps : undefined;
-      const cooldown = online
-        ? (info?.status?.ipLimitedUsers?.find((x) => x.userId === user.id && x.until > now) ?? null)
+      const status = online ? (info?.status ?? null) : null;
+      const cooldown = status
+        ? (status.ipLimitedUsers?.find((x) => x.userId === user.id && x.until > now) ?? null)
         : null;
       return {
         id: n.id,
         name: n.name,
         online,
-        onlineIps: ips ? (ips[user.id] ?? 0) : null,
+        onlineIps: status ? (status.onlineIps?.[user.id] ?? 0) : null,
         ipLimitCooldown: cooldown
           ? { until: cooldown.until, activeIps: cooldown.activeIps, limit: cooldown.limit }
           : null,

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -188,17 +190,61 @@ type fakeOnline map[string]int
 
 func (f fakeOnline) OnlineIPs(context.Context) (map[string]int, error) { return f, nil }
 
+type errOnline struct{ err error }
+
+func (e errOnline) OnlineIPs(context.Context) (map[string]int, error) { return nil, e.err }
+
 func TestStatusReportsOnlineIPsByUserID(t *testing.T) {
 	a := &Agent{Xray: &fakeXray{}, Metrics: &metrics.Sampler{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	// 未配置 Online：不输出 onlineIps 字段
 	if st := a.status(context.Background()); st.OnlineIPs != nil {
 		t.Fatalf("online = %v", st.OnlineIPs)
+	} else if raw, err := json.Marshal(st); err != nil {
+		t.Fatal(err)
+	} else {
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := m["onlineIps"]; ok {
+			t.Fatalf("expected onlineIps omitted when Online is nil, got %s", raw)
+		}
 	}
+
 	st := state(443)
 	st.Users = []protocol.User{{ID: "u1", Credential: "c1", PeriodStart: 1000}}
 	a.applied = applied{Revision: 1, State: &st}
+
+	// 采集成功但无有效在线 IP：序列化为 {}
+	a.Online = fakeOnline{"not-a-user": 1}
+	gotEmpty := a.status(context.Background())
+	if gotEmpty.OnlineIPs == nil || len(*gotEmpty.OnlineIPs) != 0 {
+		t.Fatalf("expected non-nil empty onlineIps, got %v", gotEmpty.OnlineIPs)
+	}
+	rawEmpty, err := json.Marshal(gotEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(rawEmpty, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	ipsField, ok := decoded["onlineIps"].(map[string]any)
+	if !ok || len(ipsField) != 0 {
+		t.Fatalf("expected onlineIps: {}, got %s", rawEmpty)
+	}
+
+	// 采集失败：省略 onlineIps
+	a.Online = errOnline{err: errors.New("boom")}
+	if gotErr := a.status(context.Background()); gotErr.OnlineIPs != nil {
+		t.Fatalf("expected nil onlineIps on query error, got %v", gotErr.OnlineIPs)
+	}
+
+	// 有在线 IP：只保留期望状态内的用户
 	a.Online = fakeOnline{xray.UserEmail("u1"): 2, "not-a-user": 1}
-	if st := a.status(context.Background()); st.OnlineIPs["u1"] != 2 || len(st.OnlineIPs) != 1 {
-		t.Fatalf("online = %v", st.OnlineIPs)
+	got := a.status(context.Background())
+	if got.OnlineIPs == nil || (*got.OnlineIPs)["u1"] != 2 || len(*got.OnlineIPs) != 1 {
+		t.Fatalf("online = %v", got.OnlineIPs)
 	}
 }
 

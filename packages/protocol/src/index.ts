@@ -551,7 +551,7 @@ export const StatusMessage = v.object({
   net: v.object({ rxBps: v.number(), txBps: v.number() }),
   uptime: v.number(),
   xray: v.object({ running: v.boolean(), version: v.nullable(v.string()) }),
-  /** 每个用户的在线 IP 数（只含有在线 IP 的用户）；M2 Agent 不上报 */
+  /** 每个用户的在线 IP 数（只含有在线 IP 的用户）；无在线 IP 时为空对象 {}，未采集或旧版 Agent 省略 */
   onlineIps: v.optional(v.record(Id, v.pipe(v.number(), v.integer(), v.minValue(0)))),
   /** 当前处于在线 IP 上限冷却暂停中的用户摘要（ADR-0013）；v1 Agent 不上报 */
   ipLimitedUsers: v.optional(v.pipe(v.array(IpLimitedUser), v.maxLength(5000))),

@@ -145,6 +145,43 @@ func TestDecodeControl(t *testing.T) {
 	}
 }
 
+func TestStatusOnlineIPsJSON(t *testing.T) {
+	// nil -> 省略 onlineIps
+	rawNil, err := json.Marshal(Status{Type: "status", ID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(rawNil, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["onlineIps"]; ok {
+		t.Fatalf("expected onlineIps omitted, got %s", rawNil)
+	}
+
+	// 指向空 map -> 序列化为 {} 且反序列化回非 nil 空 map
+	empty := map[string]int{}
+	rawEmpty, err := json.Marshal(Status{Type: "status", ID: "s2", OnlineIPs: &empty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = nil
+	if err := json.Unmarshal(rawEmpty, &m); err != nil {
+		t.Fatal(err)
+	}
+	ips, ok := m["onlineIps"].(map[string]any)
+	if !ok || len(ips) != 0 {
+		t.Fatalf("expected onlineIps: {}, got %s", rawEmpty)
+	}
+	var decoded Status
+	if err := json.Unmarshal(rawEmpty, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.OnlineIPs == nil || len(*decoded.OnlineIPs) != 0 {
+		t.Fatalf("expected non-nil empty map after unmarshal, got %#v", decoded.OnlineIPs)
+	}
+}
+
 func TestSigningPayload(t *testing.T) {
 	if got := SigningPayload("n1", 1700000000, ConnectPath); got != "n1|1700000000|/agent/v1/connect" {
 		t.Fatal(got)
